@@ -16,6 +16,9 @@ files:
   - out/**
   - package.json
   - '!**/*.map'
+protocols:
+  - name: Larto web debugger
+    schemes: [opdev]
 asar: true
 compression: maximum
 npmRebuild: false

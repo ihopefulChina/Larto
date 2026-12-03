@@ -33,6 +33,20 @@ describe('JsonStore', () => {
     expect(store.get().windowBounds).toEqual(windowBounds)
   })
 
+  it('preserves unrelated preferences when old location coordinates are out of range', () => {
+    const file = join(dir, 'settings.json')
+    writeFileSync(
+      file,
+      JSON.stringify({ theme: 'dark', mockLocation: { latitude: 95, longitude: 200 } })
+    )
+    const store = new SettingsStore(file)
+    expect(store.get()).toMatchObject({ theme: 'dark', mockLocation: null })
+    expect(() => store.patchWritable({ mockLocation: { latitude: 0, longitude: -181 } })).toThrow()
+    expect(
+      store.patchWritable({ mockLocation: { latitude: -90, longitude: 180 } }).mockLocation
+    ).toEqual({ latitude: -90, longitude: 180 })
+  })
+
   it('keeps valid keys when one field is invalid', () => {
     const file = join(dir, 'settings.json')
     writeFileSync(

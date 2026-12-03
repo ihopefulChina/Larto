@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { WebviewTag } from 'electron'
-import { ENV_ENDPOINTS, GUEST_PARTITION } from '@shared/constants'
+import { ENV_ENDPOINTS } from '@shared/constants'
 import {
   ZOOM_LEVELS,
   buildUserAgent,
@@ -11,7 +11,7 @@ import {
   guestViewport,
   zoomScale
 } from '@shared/devices'
-import { attachJsapiHost, stopGuestStreams } from '@/jsapi/host'
+import { attachJsapiHost } from '@/jsapi/host'
 import { invoke } from '@/lib/bridge'
 import { afterLayout } from '@/lib/layout'
 import { useApp, useT } from '@/store/app'
@@ -26,6 +26,7 @@ import { StatusBar } from './StatusBar'
 const PRELOAD_PLACEHOLDER = 'file:///larto-guest-preload.cjs'
 
 export function Simulator({ columnWidth }: { columnWidth?: number }) {
+  const partition = useApp((s) => s.info!.guestPartition)
   const settings = useApp((s) => s.settings)
   const lang = useApp((s) => s.lang)
   const setSetting = useApp((s) => s.setSetting)
@@ -147,10 +148,8 @@ export function Simulator({ columnWidth }: { columnWidth?: number }) {
         if (!configured) throw new Error('device settings did not settle while attaching guest')
         if (disposed) return
         sim.setWebview(wv, id)
-        // A navigate that arrived while the element had no guest yet (MCP clients fire as soon as
-        // the shell starts) wins over the persisted startup URL. Do not report MCP health ready
-        // until this navigation has committed or failed, otherwise an immediate set_device reload
-        // can cancel it and strand the guest on about:blank.
+        // A shell navigation received before attachment wins over the persisted startup URL.
+        // Report MCP ready after this navigation settles so an immediate device reload uses the real page.
         const launchUrl =
           simulatorActions.takePendingUrl() ||
           launchSettings.lastUrl ||
@@ -180,26 +179,36 @@ export function Simulator({ columnWidth }: { columnWidth?: number }) {
     const onDomReady = attachGuest
     const onStart = () => sim.patch({ loading: true })
     const onStop = () => sim.patch({ loading: false, canGoBack: wv.canGoBack() })
+    let navigation = 0
     const onNavigate = (e: Electron.DidNavigateEvent) => {
       // A new document: nav bar, dialogs, toast, preloader and "closed" state belong to the old
       // one (link clicks and redirects do not go through simulatorActions.loadUrl).
       sim.resetPage()
       sim.patch({ url: e.url, canGoBack: wv.canGoBack() })
+      handlePageMode(e.url)
     }
     const onNavigateInPage = (e: Electron.DidNavigateInPageEvent) => {
+      if (!e.isMainFrame) return
       sim.patch({ url: e.url })
+      handlePageMode(e.url)
+    }
+    const handlePageMode = (url: string) => {
+      const current = ++navigation
+      const notify = (message: string) => {
+        if (!disposed && navigation === current) useApp.getState().showToast(message)
+      }
       // Official page-driven protocol (official tool reference §3): the page can hand
       // its own passport identity to the tool (`#mode=account`) or request the debug identity
       // mode (`#mode=debug`).
-      const mode = guestHashMode(e.url)
+      const mode = guestHashMode(url)
       if (mode === 'account')
         void invoke('account:adoptGuestSession')
-          .then(() => useApp.getState().showToast(t('guest.hashAccountAdopted')))
-          .catch(() => useApp.getState().showToast(t('guest.hashAdoptFailed')))
+          .then(() => notify(t('guest.hashAccountAdopted')))
+          .catch(() => notify(t('guest.hashAdoptFailed')))
       else if (mode === 'debug')
-        void invoke('guest:enableDebugIdentity').then(() =>
-          useApp.getState().showToast(t('guest.hashDebugEnabled'))
-        )
+        void invoke('guest:enableDebugIdentity')
+          .then(() => notify(t('guest.hashDebugEnabled')))
+          .catch(() => notify(t('guest.hashDebugFailed')))
     }
     const onTitle = (e: Electron.PageTitleUpdatedEvent) => {
       sim.patch({ title: e.title })
@@ -227,7 +236,6 @@ export function Simulator({ columnWidth }: { columnWidth?: number }) {
       disposed = true
       attached = true // stop pending retries
       detachJsapi()
-      stopGuestStreams()
       wv.removeEventListener('did-attach', attachGuest)
       wv.removeEventListener('dom-ready', onDomReady)
       wv.removeEventListener('did-start-loading', onStart)
@@ -464,7 +472,7 @@ export function Simulator({ columnWidth }: { columnWidth?: number }) {
               <webview
                 ref={webviewRef}
                 src="about:blank"
-                partition={GUEST_PARTITION}
+                partition={partition}
                 preload={PRELOAD_PLACEHOLDER}
                 useragent={ua}
                 allowpopups

@@ -63,6 +63,26 @@ describe('guest permission policy', () => {
     ).resolves.toBe(false)
   })
 
+  it('invalidates pending decisions when site data is cleared', async () => {
+    const policy = new GuestPermissionPolicy()
+    let answer!: (value: boolean) => void
+    const old = policy.request(
+      'geolocation',
+      'https://one.example',
+      [],
+      () =>
+        new Promise((resolve) => {
+          answer = resolve
+        })
+    )
+    policy.clear()
+    const fresh = policy.request('geolocation', 'https://one.example', [], async () => false)
+    answer(true)
+    expect(await old).toBe(false)
+    expect(await fresh).toBe(false)
+    expect(policy.check('geolocation', 'https://one.example')).toBe(false)
+  })
+
   it('keeps camera and microphone decisions separate', async () => {
     const policy = new GuestPermissionPolicy()
     const confirm = vi.fn(async (_origin: string, permission: string) => permission === 'media')

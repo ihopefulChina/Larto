@@ -80,7 +80,7 @@ jobs:
           mkdir -p "$LARTO_USER_DATA"
           node -e "require('node:fs').writeFileSync(process.argv[1], JSON.stringify({mcp:{enabled:false},autoCheckUpdates:false,lastUrl:process.env.LARTO_SMOKE_URL}))" "$LARTO_USER_DATA/settings.json"
           file dist/mac-arm64/Larto.app/Contents/MacOS/Larto | grep -q arm64
-          dist/mac-arm64/Larto.app/Contents/MacOS/Larto --disable-gpu --smoke-test="$RUNNER_TEMP/packaged-smoke.png"
+          dist/mac-arm64/Larto.app/Contents/MacOS/Larto --use-mock-keychain --disable-gpu --smoke-test="$RUNNER_TEMP/packaged-smoke.png"
           test -s "$RUNNER_TEMP/packaged-smoke.png"
       - run: node scripts/verify-release-assets.mjs dist mac
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -123,7 +123,7 @@ jobs:
           [ "${#archives[@]}" -eq 1 ] || { echo "Expected exactly one macOS x64 ZIP"; exit 1; }
           ditto -x -k "${archives[0]}" "$RUNNER_TEMP/larto-macos-x64"
           file "$RUNNER_TEMP/larto-macos-x64/Larto.app/Contents/MacOS/Larto" | grep -q x86_64
-          "$RUNNER_TEMP/larto-macos-x64/Larto.app/Contents/MacOS/Larto" --disable-gpu --smoke-test="$RUNNER_TEMP/packaged-smoke.png"
+          "$RUNNER_TEMP/larto-macos-x64/Larto.app/Contents/MacOS/Larto" --use-mock-keychain --disable-gpu --smoke-test="$RUNNER_TEMP/packaged-smoke.png"
           test -s "$RUNNER_TEMP/packaged-smoke.png"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
@@ -261,7 +261,19 @@ jobs:
           pattern: release-*
           path: release-assets
           merge-multiple: true
-      - run: node scripts/verify-release-assets.mjs release-assets all
+      - name: Prepare channel metadata
+        run: |
+          VERSION=$(node -p "require('./package.json').version.split('+')[0]")
+          if [[ "$VERSION" == *-* ]]; then
+            CHANNEL=${VERSION#*-}
+            CHANNEL=${CHANNEL%%.*}
+            [[ "$CHANNEL" == latest ]] && exit 0
+            for meta in release-assets/latest*.yml; do
+              name=${meta##*/}
+              mv "$meta" "release-assets/$CHANNEL${name#latest}"
+            done
+          fi
+      - run: node scripts/verify-release-assets.mjs release-assets all --channel
       - run: node scripts/create-checksums.mjs release-assets
       - name: Verify checksums
         working-directory: release-assets
@@ -284,7 +296,13 @@ jobs:
       - name: Publish the verified GitHub Release atomically
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release edit "$GITHUB_REF_NAME" --draft=false --latest
+        run: |
+          VERSION=$(node -p "require('./package.json').version.split('+')[0]")
+          if [[ "$VERSION" == *-* ]]; then
+            gh release edit "$GITHUB_REF_NAME" --draft=false --prerelease --latest=false
+          else
+            gh release edit "$GITHUB_REF_NAME" --draft=false --prerelease=false --latest
+          fi
 
   publish-mcp:
     needs: publish-release
@@ -314,5 +332,7 @@ jobs:
           if [ "$(npm view "$PACKAGE@$VERSION" version 2>/dev/null)" = "$VERSION" ]; then
             echo "$PACKAGE@$VERSION is already published; leaving it unchanged."
           else
-            npm publish --access public
+            DIST_TAG=latest
+            if [[ "${VERSION%%+*}" == *-* ]]; then DIST_TAG=next; fi
+            npm publish --access public --tag "$DIST_TAG"
           fi

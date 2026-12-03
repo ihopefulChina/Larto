@@ -25,7 +25,8 @@ vi.mock('electron', () => ({
   session: { defaultSession: { fetch: vi.fn() } }
 }))
 vi.mock('../src/main/openapi', () => openapi)
-vi.mock('../src/main/consent', () => ({ consentBroker: { ask: vi.fn() } }))
+const consent = vi.hoisted(() => ({ revision: 0, ask: vi.fn() }))
+vi.mock('../src/main/consent', () => ({ consentBroker: consent }))
 vi.mock('../src/main/logger', () => ({
   createLogger: () => logger
 }))
@@ -61,6 +62,26 @@ beforeEach(() => {
 })
 
 describe('JSAPI error logging', () => {
+  it('discards an outstanding authorization lookup after the document changes', async () => {
+    let finish!: () => void
+    openapi.requestAccess.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve({})
+        })
+    )
+    const waiting = handleJsapiBackend(signedInDeps(), {
+      method: 'requestAccess',
+      params: {},
+      url: 'https://example.com/'
+    })
+    consent.revision++
+    finish()
+    expect((await waiting).data).toMatchObject({ errorCode: JSAPI_ERROR.ACCESS_REFUSED })
+    expect(consent.ask).not.toHaveBeenCalled()
+    expect(openapi.confirmAccess).not.toHaveBeenCalled()
+  })
+
   it('logs only an incomplete-response summary, never the authorization payload', async () => {
     const sensitive = 'Private User at Secret Tenant'
     openapi.requestAccess.mockResolvedValueOnce({
@@ -140,6 +161,30 @@ describe('JSAPI session errors', () => {
       data: expect.objectContaining({ errorCode: JSAPI_ERROR.NOT_LOGGED_IN })
     })
   })
+
+  it.each(['config', 'requestAuthCode', 'requestAccess'] as const)(
+    'ignores a late %s session error after the requesting context changes',
+    async (method) => {
+      const fn = method === 'config' ? openapi.verifyJsapiSignature : openapi[method]
+      let reject!: (reason: Error) => void
+      fn.mockImplementationOnce(
+        () =>
+          new Promise((_, fail) => {
+            reject = fail
+          })
+      )
+      const dependencies = signedInDeps()
+      const waiting = handleJsapiBackend(dependencies, {
+        method,
+        params: {},
+        url: 'https://example.com/'
+      })
+      consent.revision++
+      reject(new SessionExpiredError(4401))
+      expect((await waiting).data).toMatchObject({ errorCode: JSAPI_ERROR.ACCESS_REFUSED })
+      expect(dependencies.account.refresh).not.toHaveBeenCalled()
+    }
+  )
 
   it('refreshes the account when requestAuthCode sees an expired session', async () => {
     openapi.requestAuthCode.mockRejectedValueOnce(

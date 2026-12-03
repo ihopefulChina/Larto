@@ -3,14 +3,29 @@ import {
   isPassportApiUrl,
   mergeCookieHeader,
   passportApiOrigins,
+  passportCookiePair,
   rewriteCookieHeader
 } from '../src/main/guest-passport'
 
-const ORIGINS = passportApiOrigins()
+const ORIGINS = passportApiOrigins('feishu')
 const OPEN = ORIGINS.find((o) => o.includes('open.')) ?? 'https://open.feishu.cn'
 const PASSPORT = ORIGINS.find((o) => o.includes('passport.')) ?? 'https://passport.feishu.cn'
 
 describe('isPassportApiUrl', () => {
+  it('scopes requests and cookie pairs to one environment and cookie scope', () => {
+    const cookies = [
+      { name: 'session', value: 'a', domain: '.feishu.cn', path: '/' },
+      { name: 'session_list', value: 'b', domain: '.larksuite.com', path: '/' }
+    ] as Electron.Cookie[]
+    expect(passportCookiePair(cookies, 'feishu')).toBeNull()
+    expect(passportCookiePair(cookies, 'lark')).toBeNull()
+    expect(isPassportApiUrl('https://accounts.larksuite.com/authen/v1/authorize', ORIGINS)).toBe(
+      false
+    )
+    expect(
+      passportCookiePair([...cookies, { ...cookies[1]!, domain: '.feishu.cn' }], 'feishu')
+    ).toEqual({ session: 'a', sessionList: ['b'] })
+  })
   it('matches the OAuth authorize navigation pages redirect to (prefixed)', () => {
     const url =
       `${OPEN}/open-apis/authen/v1/authorize?client_id=cli_x&redirect_uri=` +

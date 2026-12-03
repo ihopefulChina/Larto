@@ -27,10 +27,10 @@ export async function applyProxyToSession(target: Session, proxy: ProxySettings)
 }
 
 /** Keep every Chromium-backed network path on the same effective proxy policy. */
-export async function applyProxy(proxy: ProxySettings): Promise<void> {
+export async function applyProxy(proxy: ProxySettings, partition = GUEST_PARTITION): Promise<void> {
   const results = await Promise.allSettled([
     applyProxyToSession(session.defaultSession, proxy),
-    applyProxyToSession(session.fromPartition(GUEST_PARTITION), proxy),
+    applyProxyToSession(session.fromPartition(partition), proxy),
     // Match electron-updater's own cache:false creation so creating the partition here first
     // does not silently change its cache policy.
     applyProxyToSession(session.fromPartition(UPDATER_PARTITION, { cache: false }), proxy)

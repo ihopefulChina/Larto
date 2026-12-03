@@ -52,9 +52,6 @@ export const ENV_ENDPOINTS: Record<FeishuEnv, EnvEndpoints> = {
   }
 }
 
-/** Official default pages must not be written into the address bar (§7). */
-export const DEFAULT_PAGE_PATTERN = /\/h5_.+\.html$/
-
 export function buildLoginUrl(env: FeishuEnv, lang: 'zh-CN' | 'en-US'): string {
   const ep = ENV_ENDPOINTS[env]
   const redirect = encodeURIComponent(ep.loginSuccessPage)

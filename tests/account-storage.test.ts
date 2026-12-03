@@ -1,6 +1,12 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const storage = vi.hoisted(() => ({
+  profile: '',
+  fetch: vi.fn(),
+  decrypt: vi.fn(),
   available: true,
   failBackendLookup: false,
   backend: 'gnome_libsecret' as Electron.SafeStorage extends {
@@ -11,19 +17,21 @@ const storage = vi.hoisted(() => ({
 }))
 
 vi.mock('electron', () => ({
-  app: { getPath: () => '/tmp' },
+  app: { getPath: () => storage.profile, getVersion: () => 'test' },
   BrowserWindow: class {},
   safeStorage: {
     isEncryptionAvailable: () => storage.available,
+    decryptString: storage.decrypt,
     getSelectedStorageBackend: () => {
       if (storage.failBackendLookup) throw new Error('backend unavailable')
       return storage.backend
     }
   },
-  session: {}
+  session: { defaultSession: { fetch: storage.fetch } }
 }))
 
-const { denyAllSessionPermissions, hasSecureAccountStorage } = await import('../src/main/account')
+const { AccountService, denyAllSessionPermissions, hasSecureAccountStorage } =
+  await import('../src/main/account')
 
 beforeEach(() => {
   storage.available = true
@@ -58,6 +66,59 @@ describe('hasSecureAccountStorage', () => {
       expect(hasSecureAccountStorage('linux')).toBe(true)
     }
   })
+})
+
+it('reports failed identity adoption and discards a pending cookie read across logout', async () => {
+  storage.profile = mkdtempSync(join(tmpdir(), 'larto-adopt-'))
+  try {
+    const account = new AccountService(
+      () => 'feishu',
+      () => 'en-US',
+      () => ({ mode: 'system', url: '', bypass: '' })
+    )
+    const empty = { session: '', sessionList: [], extra: [] }
+    storage.fetch.mockRejectedValueOnce(new Error('offline'))
+    await expect(account.adoptSession(async () => empty)).rejects.toThrow('offline')
+    expect(account.getState()).toEqual({ status: 'signedOut' })
+    let finish!: () => void
+    const pending = account.adoptSession(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve(empty)
+        })
+    )
+    account.logout()
+    finish()
+    await expect(pending).rejects.toThrow('superseded')
+    expect(storage.fetch).toHaveBeenCalledTimes(1)
+  } finally {
+    rmSync(storage.profile, { recursive: true, force: true })
+  }
+})
+
+it('ignores incomplete persisted profile metadata before reading credentials', () => {
+  storage.profile = mkdtempSync(join(tmpdir(), 'larto-profile-'))
+  try {
+    writeFileSync(
+      join(storage.profile, 'account.json'),
+      JSON.stringify({
+        env: 'feishu',
+        sessionEnc: 'unreadable',
+        sessionListEnc: 'unreadable',
+        account: { env: 'feishu' }
+      })
+    )
+    const account = new AccountService(
+      () => 'feishu',
+      () => 'en-US',
+      () => ({ mode: 'system', url: '', bypass: '' })
+    )
+    account.restore()
+    expect(storage.decrypt).not.toHaveBeenCalled()
+    expect(account.getState()).toEqual({ status: 'signedOut' })
+  } finally {
+    rmSync(storage.profile, { recursive: true, force: true })
+  }
 })
 
 describe('login session permissions', () => {

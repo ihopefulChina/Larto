@@ -7,7 +7,7 @@
  */
 import { contextBridge, ipcRenderer } from 'electron'
 import { JSAPI_CHANNEL, type BridgeFlavor, type GuestToHost, type HostToGuest } from '@shared/jsapi'
-import { matchMockRule, type MockRule } from '@shared/mock-rules'
+import { matchMockRule, parseMockRules, type MockRule } from '@shared/mock-rules'
 
 type Callback = (result: Record<string, unknown>) => void
 
@@ -178,7 +178,7 @@ function invoke(
   if (MOCK_SYNC_METHODS.has(name)) {
     // Official internal sync channel: the payload may carry a full mock list.
     const list = args['mockList'] ?? args['mockConfig'] ?? args['data']
-    mockRules = Array.isArray(list) ? (list as MockRule[]) : mockRules
+    mockRules = Array.isArray(list) ? parseMockRules(list) : mockRules
     setTimeout(() => deliver(p, { errMsg: `${name}:ok` }, true), 0)
     return
   }

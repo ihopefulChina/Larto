@@ -11,7 +11,7 @@ export function extractReleaseNotes(changelog, tag) {
   const version = tag.startsWith('v') ? tag.slice(1) : tag
   if (!SEMVER.test(version)) throw new Error(`Invalid release version: ${tag}`)
 
-  const heading = new RegExp(`^##\\s+\\[${escapeRegExp(version)}\\](?:\\s.*)?$`, 'gm')
+  const heading = new RegExp(`^##\\s+\\[${escapeRegExp(version)}\\](?:[ \\t].*)?$`, 'gm')
   const matches = [...changelog.matchAll(heading)]
   if (matches.length !== 1) {
     throw new Error(

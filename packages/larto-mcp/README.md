@@ -10,18 +10,17 @@ Larto serves MCP over Streamable HTTP at `http://127.0.0.1:17331/mcp`. Clients t
 
 Requires Node.js 20 or newer and Larto installed on a supported desktop platform: macOS arm64 / x64, Windows x64 or Linux x64 ([download](https://github.com/ihopefulChina/Larto/releases/latest)).
 
-The current package is `larto-mcp@0.2.1`. The v0.2.1 release workflow did not publish it
-(`publish-mcp` failed on npm Trusted Publishing); a maintainer published that version manually.
+Use `larto-mcp@0.2.2` with Larto 0.2.2.
 If a registry lookup cannot see the version you expect, use the app's local HTTP endpoint
 until it is visible; do not install an identically named package from another source.
 
 ## Install into a client
 
 ```bash
-npx --yes larto-mcp@0.2.1 install cursor          # add --project for ./.cursor/mcp.json
-npx --yes larto-mcp@0.2.1 install claude-code
-npx --yes larto-mcp@0.2.1 install claude-desktop  # writes the native config path for this OS
-npx --yes larto-mcp@0.2.1 install codex
+npx --yes larto-mcp@0.2.2 install cursor          # add --project for ./.cursor/mcp.json
+npx --yes larto-mcp@0.2.2 install claude-code
+npx --yes larto-mcp@0.2.2 install claude-desktop  # writes the native config path for this OS
+npx --yes larto-mcp@0.2.2 install codex
 ```
 
 Each of these registers a server named `larto` that runs `npx --yes larto-mcp@latest`. To see the entry without writing it:
@@ -57,7 +56,7 @@ instead of silently writing a user-level configuration.
 
 ## Tools
 
-The bridge includes a local tool catalog for Larto 0.2.1: `get_state`, `navigate`, `reload`, `list_devices`, `set_device`, `set_zoom`, `set_theme`, `toggle_devtools`, `clear_cache`, `screenshot`, `evaluate`, `get_dom`, `click`, `fill`, `get_console`, `clear_console`, `get_jsapi_log` and `focus_window`. The catalog is checked against the desktop app's tool contract by automated tests, so discovery works without starting the app. See the [project README](https://github.com/ihopefulChina/Larto#mcp) for details.
+The bridge includes a local tool catalog for Larto 0.2.2: `get_state`, `navigate`, `reload`, `list_devices`, `set_device`, `set_zoom`, `set_theme`, `toggle_devtools`, `clear_cache`, `screenshot`, `evaluate`, `get_dom`, `click`, `fill`, `get_console`, `clear_console`, `get_jsapi_log` and `focus_window`. The catalog is checked against the desktop app's tool contract by automated tests, so discovery works without starting the app. See the [project README](https://github.com/ihopefulChina/Larto#mcp) for details.
 
 ## How it works
 

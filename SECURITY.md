@@ -8,8 +8,8 @@ boundaries below before using it with a real account.
 
 | Version | Security updates |
 | --- | --- |
-| 0.2.1 | Supported |
-| 0.2.0 and earlier | Not supported; upgrade to the latest release |
+| 0.2.2 | Supported |
+| 0.2.1 and earlier | Not supported; upgrade to the latest release |
 
 ## Report a vulnerability
 
@@ -38,11 +38,11 @@ coordinate disclosure after the issue has been reproduced and a fix is available
   provides a protected backend. On Linux, `basic_text`, `unknown`, and unavailable keyring backends
   are treated as insecure: new session cookies are not written to disk and remain valid only in the
   current application process.
-- When an account is signed in, guest requests to the passport, accounts, and open origins on the
+- When an account is signed in, guest requests to the active brand's passport, accounts, and open origins on the
   official auth path table receive that account's `session` / `session_list` cookies and
-  `X-Device-Info: platform=websdk`. The same cookies are adopted into the guest partition when the
-  account changes. This forwards the real session; it does not manufacture Open Platform success
-  responses. Treat the guest partition as holding that session until logout, expiry, or cache clear.
+  `X-Device-Info: platform=websdk`. Account changes synchronize session-scoped cookies into the guest partition. Without
+  protected storage the guest uses a memory partition and clears legacy Feishu/Lark cookies from disk. This forwards the real session; it does not manufacture Open Platform success
+  responses. Treat the guest partition as holding that session until logout or expiry. Clearing the cache restores the active account's cookies.
 - The optional Chromium remote-debugging port (`17332`) is off by default. When enabled it is
   requested before ready and Chromium binds it to `127.0.0.1` only; a settings change applies on
   the next launch. Do not forward it.
@@ -56,7 +56,7 @@ coordinate disclosure after the issue has been reproduced and a fix is available
   navigate, inspect, and evaluate code in the current guest page. Any process running as the same
   local user may be able to call it; disable MCP in Settings when it is not needed and do not
   forward its port.
-- Version 0.2.1 is an early release: the `.app` inside each macOS DMG/ZIP is ad-hoc signed and not
+- Version 0.2.2 is an early release: the `.app` inside each macOS DMG/ZIP is ad-hoc signed and not
   notarized, while the download containers have no Developer ID signature. Windows and Linux
   artifacts are unsigned. This is disclosed in the README, website, and Release.
 - Automated tests and packaged smoke checks do not establish real-account UAT, tenant-specific
@@ -65,15 +65,12 @@ coordinate disclosure after the issue has been reproduced and a fix is available
 ## Verify a release
 
 Download artifacts only from this repository's
-[GitHub Releases](https://github.com/ihopefulChina/Larto/releases). The 0.2.1 release
-workflow is configured to publish `SHA256SUMS.txt` and GitHub artifact attestations. The package
-and `publish-release` jobs for that tag succeeded; `publish-mcp` failed and the npm package was
-published manually. Before trusting a download, confirm that the asset you fetched is on that
+[GitHub Releases](https://github.com/ihopefulChina/Larto/releases). The release workflow generates a SHA-256 manifest and GitHub artifact attestations. Before trusting a download, confirm that the asset you fetched is on that
 Release, the checksum file is present, and attestation verification succeeds.
 
 ```bash
-sha256sum Larto-0.2.1-linux-x64.AppImage
-gh attestation verify Larto-0.2.1-mac-arm64.dmg \
+sha256sum Larto-0.2.2-linux-x64.AppImage
+gh attestation verify Larto-0.2.2-mac-arm64.dmg \
   --repo ihopefulChina/Larto
 ```
 

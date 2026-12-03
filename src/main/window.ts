@@ -113,10 +113,11 @@ export function sendToRenderer<C extends IpcEventChannel>(channel: C, payload: I
   if (win) win.webContents.send(channel, payload)
 }
 
-export function createMainWindow(settings: SettingsStore): BrowserWindow {
+export function createMainWindow(settings: SettingsStore, onShown?: () => void): BrowserWindow {
   const existing = getMainWindow()
   if (existing) {
     existing.show()
+    onShown?.()
     existing.focus()
     return existing
   }
@@ -151,11 +152,17 @@ export function createMainWindow(settings: SettingsStore): BrowserWindow {
   })
   mainWindow = win
 
-  win.once('ready-to-show', () => win.show())
-  // ready-to-show can be delayed or missed if a child WebContentsView stalls first paint.
-  setTimeout(() => {
-    if (!win.isDestroyed() && !win.isVisible()) win.show()
-  }, 2500)
+  // App startup waits for the first show attempt. macOS can deliver ready-to-show and
+  // complete show() without emitting a separate visibility transition.
+  const show = () => {
+    clearTimeout(fallback)
+    win.off('ready-to-show', show)
+    if (win.isDestroyed()) return
+    win.show()
+    onShown?.()
+  }
+  const fallback = setTimeout(show, 2500)
+  win.once('ready-to-show', show)
   win.on('close', () => persistBounds(win, settings))
   win.on('closed', () => {
     mainWindow = null

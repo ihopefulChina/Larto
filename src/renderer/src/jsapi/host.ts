@@ -115,12 +115,6 @@ function locationPayload(): Record<string, unknown> | null {
 function cancelGuestJsapi(): void {
   documents.begin()
   stopAllGeoStreams()
-  void invoke('jsapi:cancelPending').catch(() => undefined)
-}
-
-/** Stops every streaming push (simulator closed / webview replaced without a navigation). */
-export function stopGuestStreams(): void {
-  stopAllGeoStreams()
 }
 
 export function attachJsapiHost(webview: WebviewTag): () => void {
@@ -144,6 +138,7 @@ export function attachJsapiHost(webview: WebviewTag): () => void {
   webview.addEventListener('ipc-message', onMessage)
   webview.addEventListener('did-navigate', onNavigate)
   return () => {
+    cancelGuestJsapi()
     webview.removeEventListener('ipc-message', onMessage)
     webview.removeEventListener('did-navigate', onNavigate)
   }

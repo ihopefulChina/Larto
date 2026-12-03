@@ -27,6 +27,10 @@ test('extractReleaseNotes selects only the exact tagged section', () => {
   )
 })
 
+test('preserves the first line after an undated heading', () => {
+  assert.equal(extractReleaseNotes('## [1.0.0]\nRelease summary.\n', '1.0.0'), 'Release summary.\n')
+})
+
 test('extractReleaseNotes accepts a version without the v prefix', () => {
   assert.equal(extractReleaseNotes(changelog, '0.1.0'), 'Older notes.\n')
 })

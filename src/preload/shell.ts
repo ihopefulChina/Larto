@@ -5,58 +5,60 @@ import type { IpcArgs, IpcEventChannel, IpcEvents, IpcRequestChannel, IpcResult 
  * Shell renderer bridge. Exposes a tiny typed surface (`window.larto`) — the renderer
  * never touches ipcRenderer directly. Channel names are validated against the shared contract.
  */
-const REQUEST_CHANNELS: ReadonlySet<string> = new Set<IpcRequestChannel>([
-  'app:getInfo',
-  'app:openExternal',
-  'app:openLogFolder',
-  'app:relaunch',
-  'app:copyText',
-  'settings:get',
-  'settings:set',
-  'settings:pushHistory',
-  'settings:clearHistory',
-  'theme:resolve',
-  'devices:list',
-  'guest:attach',
-  'guest:ready',
-  'guest:setDevice',
-  'guest:deviceCommandFailed',
-  'guest:clearCache',
-  'guest:openDevTools',
-  'guest:setDevToolsBounds',
-  'guest:closeDevTools',
-  'guest:snapshotDevTools',
-  'split:setLayout',
-  'split:pointer',
-  'account:getState',
-  'account:login',
-  'account:logout',
-  'account:switchTenant',
-  'preview:mobileQr',
-  'preview:pushPc',
-  'jsapi:backend',
-  'jsapi:consentDecision',
-  'jsapi:cancelPending',
-  'jsapi:log',
-  'update:check',
-  'update:download',
-  'update:install',
-  'update:skip',
-  'update:getState',
-  'mcp:getStatus'
-])
+const REQUEST_CHANNELS = {
+  'app:getInfo': true,
+  'app:openExternal': true,
+  'app:openLogFolder': true,
+  'app:relaunch': true,
+  'app:copyText': true,
+  'settings:get': true,
+  'settings:set': true,
+  'settings:pushHistory': true,
+  'settings:clearHistory': true,
+  'theme:resolve': true,
+  'devices:list': true,
+  'guest:attach': true,
+  'guest:ready': true,
+  'guest:setDevice': true,
+  'guest:deviceCommandFailed': true,
+  'guest:clearCache': true,
+  'guest:openDevTools': true,
+  'guest:setDevToolsBounds': true,
+  'guest:closeDevTools': true,
+  'guest:snapshotDevTools': true,
+  'split:setLayout': true,
+  'split:pointer': true,
+  'account:getState': true,
+  'account:login': true,
+  'account:logout': true,
+  'account:switchTenant': true,
+  'account:adoptGuestSession': true,
+  'guest:enableDebugIdentity': true,
+  'preview:mobileQr': true,
+  'preview:pushPc': true,
+  'jsapi:backend': true,
+  'jsapi:consentDecision': true,
+  'jsapi:cancelPending': true,
+  'jsapi:log': true,
+  'update:check': true,
+  'update:download': true,
+  'update:install': true,
+  'update:skip': true,
+  'update:getState': true,
+  'mcp:getStatus': true
+} satisfies Record<IpcRequestChannel, true>
 
-const EVENT_CHANNELS: ReadonlySet<string> = new Set<IpcEventChannel>([
-  'settings:changed',
-  'theme:changed',
-  'account:changed',
-  'update:state',
-  'shell:command',
-  'guest:titleChanged',
-  'jsapi:consent',
-  'jsapi:consentClosed',
-  'split:changed'
-])
+const EVENT_CHANNELS = {
+  'settings:changed': true,
+  'theme:changed': true,
+  'account:changed': true,
+  'update:state': true,
+  'shell:command': true,
+  'guest:titleChanged': true,
+  'jsapi:consent': true,
+  'jsapi:consentClosed': true,
+  'split:changed': true
+} satisfies Record<IpcEventChannel, true>
 
 export interface ShellBridge {
   invoke<C extends IpcRequestChannel>(channel: C, ...args: IpcArgs<C>): Promise<IpcResult<C>>
@@ -66,12 +68,12 @@ export interface ShellBridge {
 
 const bridge: ShellBridge = {
   invoke(channel, ...args) {
-    if (!REQUEST_CHANNELS.has(channel))
+    if (!Object.hasOwn(REQUEST_CHANNELS, channel))
       return Promise.reject(new Error(`unknown ipc channel ${channel}`))
     return ipcRenderer.invoke(channel, ...args)
   },
   on(channel, listener) {
-    if (!EVENT_CHANNELS.has(channel)) throw new Error(`unknown ipc event ${channel}`)
+    if (!Object.hasOwn(EVENT_CHANNELS, channel)) throw new Error(`unknown ipc event ${channel}`)
     const wrapped = (_e: Electron.IpcRendererEvent, payload: unknown) => listener(payload as never)
     ipcRenderer.on(channel, wrapped)
     return () => ipcRenderer.off(channel, wrapped)

@@ -23,9 +23,15 @@ export function App() {
   const setSetting = useApp((s) => s.setSetting)
   const [focusSignal, setFocusSignal] = useState(0)
 
-  useEffect(() => {
-    void useApp.getState().init()
+  const [startupFailed, setStartupFailed] = useState(false)
+  const initialize = useCallback(() => {
+    setStartupFailed(false)
+    void useApp
+      .getState()
+      .init()
+      .catch(() => setStartupFailed(true))
   }, [])
+  useEffect(initialize, [initialize])
 
   useEffect(() => {
     document.documentElement.dataset['theme'] = dark ? 'dark' : 'light'
@@ -34,9 +40,12 @@ export function App() {
   const clearCache = useCallback(async () => {
     const id = useSimulator.getState().webContentsId
     if (id === null) return
-    await invoke('guest:clearCache', id)
-    simulatorActions.reload()
-    useApp.getState().showToast(t('cache.cleared'), 1500)
+    try {
+      await invoke('guest:clearCache', id)
+      useApp.getState().showToast(t('cache.cleared'), 1500)
+    } catch {
+      useApp.getState().showToast(t('cache.failed'))
+    }
   }, [t])
 
   const toggleDevTools = useCallback(
@@ -88,7 +97,19 @@ export function App() {
     })
   }, [clearCache, setSetting, toggleDevTools])
 
-  if (!ready) return <div className="main" />
+  if (!ready)
+    return (
+      <div className="main">
+        {startupFailed && (
+          <div role="alert">
+            <p>{t('app.startupFailed')}</p>
+            <button type="button" className="btn" onClick={initialize}>
+              {t('simulator.retry')}
+            </button>
+          </div>
+        )}
+      </div>
+    )
 
   return (
     <div className="main">

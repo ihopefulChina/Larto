@@ -6,17 +6,20 @@ import { APP_ID, APP_NAME, REMOTE_DEBUGGING_PORT, URL_SCHEME } from '@shared/con
 import { resolveLanguage } from '@shared/i18n'
 import type { ShellCommand } from '@shared/ipc'
 import {
+  MAX_URL_LENGTH,
   DEFAULT_SETTINGS,
   type ProxySettings,
   type ResolvedLanguage,
   type Settings
 } from '@shared/settings'
 import { parseOpdevDeepLink } from '@shared/url'
-import { AccountService } from './account'
+import { consentBroker } from './consent'
+import { AccountService, hasSecureAccountStorage } from './account'
 import { devToolsDock } from './devtools-dock'
 import { guestManager } from './guest'
 import { getAppInfo, registerIpc } from './ipc'
 import { createLogger, initLogger } from './logger'
+import { summarizeErrorForLog } from './log-summary'
 import { McpService } from './mcp'
 import { buildMenu, showErrorDialog } from './menu'
 import { applyProxy } from './proxy'
@@ -90,21 +93,28 @@ async function bootstrap(): Promise<void> {
 
   // Official `opdev://` deep links: register the scheme and route wrapped http(s) targets
   // into the simulator (macOS delivers via open-url, Windows/Linux via second-instance argv).
-  if (process.defaultApp && process.argv.length >= 2)
-    app.setAsDefaultProtocolClient(URL_SCHEME, process.execPath, [resolve(process.argv[1] ?? '.')])
-  else app.setAsDefaultProtocolClient(URL_SCHEME)
+  // Scratch profiles run alongside the installed application without changing the OS handler.
+  if (!smoke && !userDataOverride) {
+    if (process.defaultApp && process.argv.length >= 2)
+      app.setAsDefaultProtocolClient(URL_SCHEME, process.execPath, [
+        resolve(process.argv[1] ?? '.')
+      ])
+    else app.setAsDefaultProtocolClient(URL_SCHEME)
+  }
   const handleDeepLink = (raw: string): void => {
     const target = parseOpdevDeepLink(raw)
-    if (!target) {
+    if (!target || target.length > MAX_URL_LENGTH) {
       log.warn('ignored unsupported deep link')
       return
     }
-    log.info(`deep link navigate: ${target}`)
-    if (getMainWindow()) sendCommand({ type: 'navigate', url: target })
+    if (guestManager.state.attached && getMainWindow())
+      sendCommand({ type: 'navigate', url: target })
     else pendingDeepLink = target // cold start: delivered once the shell is up
   }
   /** Deep link received before the shell window existed (macOS cold launch). */
   let pendingDeepLink: string | null = null
+  const initialLink = process.argv.find((arg) => arg.startsWith(`${URL_SCHEME}://`))
+  if (initialLink) handleDeepLink(initialLink)
   const flushPendingDeepLink = (): void => {
     if (!pendingDeepLink) return
     const target = pendingDeepLink
@@ -125,6 +135,7 @@ async function bootstrap(): Promise<void> {
   const sendCommand = (cmd: ShellCommand) => sendToRenderer('shell:command', cmd)
   const mcp = new McpService({ settings, account, sendCommand })
   let appliedProxy = settings.get().proxy
+  let proxyApplied = false
   let proxyReady = false
   let proxyQueue = Promise.resolve()
   let startupProxyError: string | null = null
@@ -132,8 +143,10 @@ async function bootstrap(): Promise<void> {
   const sameProxy = (a: ProxySettings, b: ProxySettings) =>
     a.mode === b.mode && a.url === b.url && a.bypass === b.bypass
   const applyProxyEverywhere = async (proxy: ProxySettings) => {
-    await applyProxy(proxy)
+    proxyApplied = false
+    await applyProxy(proxy, guestManager.partition)
     await account.applyProxy(proxy)
+    proxyApplied = true
   }
   const showProxyFailure = (message: string) =>
     showErrorDialog(
@@ -220,7 +233,6 @@ async function bootstrap(): Promise<void> {
     )
       rebuildMenu()
   })
-  account.on('change', (state) => sendToRenderer('account:changed', state))
   updater.on('state', (state) => sendToRenderer('update:state', state))
   onThemeUpdated(() => {
     const theme = resolveTheme()
@@ -235,6 +247,7 @@ async function bootstrap(): Promise<void> {
       .catch((err) => log.warn('could not update inspect-mode emulation', err))
   })
 
+  let windowsReady = false
   app.on('second-instance', (_event, commandLine) => {
     // The deep link arrives in the *second* process's command line, delivered here.
     const link = commandLine.find((a) => a.startsWith(`${URL_SCHEME}://`))
@@ -244,39 +257,88 @@ async function bootstrap(): Promise<void> {
       if (win.isMinimized()) win.restore()
       if (!win.isVisible()) win.show()
       win.focus()
-    } else {
+    } else if (windowsReady) {
       openWindow()
     }
   })
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) openWindow()
+    if (windowsReady && BrowserWindow.getAllWindows().length === 0) openWindow()
   })
   app.on('window-all-closed', () => app.quit())
   app.on('before-quit', () => void mcp.stop())
 
   await app.whenReady()
-  guestManager.setAccountCookieProvider(() => account.getCookie())
-  guestManager.setAdoptProvider(() => account.getAdoptCookies())
-  guestManager.setDebugIdentityOptions({
-    preferGuestSession: () => settings.get().guestDebugIdentity
+  // Paint the shell before the OS can ask the user to unlock its credential store.
+  const sessionReady = new Promise<void>((resolve) => openWindow(resolve)).then(async () => {
+    await guestManager
+      .configureSession(hasSecureAccountStorage(), () => settings.get().env)
+      .catch((err) => {
+        // The active guest is already isolated in memory. Retry the legacy cleanup on next launch.
+        log.error('could not clear legacy guest cookies', summarizeErrorForLog(err))
+        const zh = getLang() === 'zh-CN'
+        showErrorDialog(
+          zh ? '旧会话清理失败' : 'Previous session cleanup failed',
+          zh
+            ? '当前会话使用内存存储。重启后将重新尝试清理旧的登录 Cookie。'
+            : 'This session uses memory storage. Restart to retry clearing previous login cookies.'
+        )
+      })
+    guestManager.setAccountCookieProvider(() => account.getCookie())
+    guestManager.setAdoptProvider(() => account.getAdoptCookies())
+    guestManager.setDebugIdentityOptions({
+      preferGuestSession: () => settings.get().guestDebugIdentity
+    })
+    // Chrome-parity jar: whenever the account changes, mirror its login cookies into the guest
+    // partition (login/switch adopt, logout/expired clear).
+    guestManager.installGlobalHooks()
+    account.restore()
+    let consentSession = account.getSession()
+    account.on('change', (state) => {
+      const next = account.getSession()
+      if (next !== consentSession) consentBroker.cancelAll()
+      consentSession = next
+      void guestManager
+        .adoptAccountCookies()
+        .catch((err) => log.error('guest cookie sync failed', summarizeErrorForLog(err)))
+        .then(() => {
+          if (account.getState() === state) sendToRenderer('account:changed', state)
+        })
+    })
+    await guestManager
+      .adoptAccountCookies()
+      .catch((err) => log.error('could not restore guest cookies', summarizeErrorForLog(err)))
   })
-  // Chrome-parity jar: whenever the account changes, mirror its login cookies into the guest
-  // partition (login/switch adopt, logout/expired clear).
-  account.on('change', () => {
-    void guestManager.adoptAccountCookies()
-  })
-  guestManager.installGlobalHooks()
-  account.restore()
-  await guestManager.adoptAccountCookies()
-  registerIpc({ settings, account, updater, mcp, getLang, remoteDebuggingActive })
-  rebuildMenu()
-  // Show the window before proxy/MCP settle. A hung system PAC or listen() used to leave
-  // Dock/second-instance focused on a process that had never painted.
-  openWindow()
-  void mcp.start()
-  void applyStartupProxy().then(() => {
+  const networkReady = sessionReady.then(async () => {
+    const restoredState = account.getState()
+    await applyStartupProxy()
     if (startupProxyError) showProxyFailure(startupProxyError)
+    if (!sameProxy(settings.get().proxy, appliedProxy)) queueProxyChange(settings.get().proxy)
+    await proxyQueue
+    if (proxyApplied && restoredState.status === 'signedIn' && account.getState() === restoredState)
+      void account
+        .refresh()
+        .catch((err) => log.warn('restored account refresh failed', summarizeErrorForLog(err)))
   })
+  const mcpReady = networkReady.then(() => mcp.start())
+  const waitForGuestNetwork = async () => {
+    await networkReady
+    await proxyQueue
+    if (!proxyApplied) throw new Error('could not configure the guest network proxy')
+  }
+  registerIpc({
+    settings,
+    account,
+    updater,
+    mcp,
+    getLang,
+    remoteDebuggingActive,
+    sessionReady,
+    mcpReady,
+    waitForGuestNetwork
+  })
+  windowsReady = true
+  rebuildMenu()
+  await networkReady
   if (app.isPackaged) {
     setTimeout(() => {
       // Re-check the live preference and state: the user may disable auto-check or complete a
@@ -288,8 +350,9 @@ async function bootstrap(): Promise<void> {
   }
 
   async function applyStartupProxy(): Promise<void> {
+    const saved = appliedProxy
     try {
-      await applyProxyEverywhere(appliedProxy)
+      await applyProxyEverywhere(saved)
     } catch (err) {
       startupProxyError = err instanceof Error ? err.message : String(err)
       log.error('could not apply saved proxy settings at startup', err)
@@ -298,7 +361,7 @@ async function bootstrap(): Promise<void> {
         try {
           await applyProxyEverywhere(fallback)
           appliedProxy = fallback
-          settings.patch({ proxy: fallback })
+          if (sameProxy(settings.get().proxy, saved)) settings.patch({ proxy: fallback })
         } catch (fallbackError) {
           log.error('could not apply system proxy fallback', fallbackError)
         }
@@ -307,9 +370,14 @@ async function bootstrap(): Promise<void> {
     proxyReady = true
   }
 
-  function openWindow(): void {
+  function openWindow(onShown?: () => void): BrowserWindow {
+    // Prefer a cold-launch link over a possibly unreachable saved page on the first load.
+    if (pendingDeepLink && !getMainWindow()) {
+      settings.pushHistory(pendingDeepLink)
+      pendingDeepLink = null
+    }
     guestManager.presetDevice(settings.get().deviceId)
-    const win = createMainWindow(settings)
+    const win = createMainWindow(settings, onShown)
     // Restored bounds may predate a taller preset or zoom (or this rule); grow to fit once.
     fitWindowToDevice(guestManager.currentDevice, settings.get().zoom)
     win.webContents.on('will-attach-webview', (_event, webPreferences, params) => {
@@ -323,10 +391,9 @@ async function bootstrap(): Promise<void> {
         .attach(guest.id)
         .catch((err) => log.warn('initial guest emulation failed; renderer will retry', err))
     })
-    // A cold-start deep link waits here: did-finish-load means the shell bundle is running;
-    // the small delay lets App's shell:command subscription mount first.
-    win.webContents.on('did-finish-load', () => setTimeout(flushPendingDeepLink, 300))
+    guestManager.once('attached', flushPendingDeepLink)
     runSmokeTestIfRequested(win)
+    return win
   }
 
   /**
@@ -358,9 +425,23 @@ async function bootstrap(): Promise<void> {
         // teardown after the screenshot is complete (notably under Rosetta), so exit deterministically.
         .finally(() => process.exit(exitCode))
     }
-    guestManager.once('attached', () =>
-      setTimeout(() => finish(true, `guest url=${guestManager.state.url}`), 4000)
-    )
+    guestManager.once('loadFailed', ({ code }) => finish(false, 'guest load failed: ' + code))
+    guestManager.once('attached', async (contents) => {
+      try {
+        const expected = process.env.LARTO_SMOKE_URL
+        const document = (await contents.executeJavaScript(
+          '({ready: document.readyState, uri: document.documentURI, title: document.title})'
+        )) as { ready: string; uri: string; title: string }
+        const valid =
+          document.ready === 'complete' &&
+          document.uri !== 'chrome-error://chromewebdata/' &&
+          document.uri !== 'about:blank' &&
+          (!expected || (document.uri === expected && document.title === 'Larto Smoke'))
+        finish(Boolean(valid), valid ? 'guest document loaded' : 'unexpected guest document')
+      } catch {
+        finish(false, 'could not verify guest document')
+      }
+    })
   }
 }
 

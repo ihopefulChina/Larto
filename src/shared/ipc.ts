@@ -61,6 +61,7 @@ export interface AppInfo {
   isPackaged: boolean
   userDataPath: string
   logPath: string
+  guestPartition: string
   accountStorage: 'protected' | 'memoryOnly'
   /** Remote-debugging (CDP) exposure: persisted preference vs active for this run. */
   remoteDebugging: { setting: boolean; active: boolean; port: number }

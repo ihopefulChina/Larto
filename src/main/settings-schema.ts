@@ -41,7 +41,10 @@ export const SettingsSchema: z.ZodType<Settings, unknown> = z.object({
   mcp: McpSettingsSchema.default(() => ({ ...d.mcp })),
   autoCheckUpdates: z.boolean().default(d.autoCheckUpdates),
   skippedUpdateVersion: z.string().nullable().default(null),
-  mockLocation: z.object({ latitude: z.number(), longitude: z.number() }).nullable().default(null),
+  mockLocation: z
+    .object({ latitude: z.number().min(-90).max(90), longitude: z.number().min(-180).max(180) })
+    .nullable()
+    .default(null),
   /** Malformed rules are dropped entry-by-entry via the tolerant normaliser. */
   mockRules: z
     .array(z.unknown())

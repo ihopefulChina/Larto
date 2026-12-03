@@ -8,7 +8,7 @@ import { useApp, useCoversDevTools, useT } from '@/store/app'
 import { simulatorActions, useSimulator } from '@/store/simulator'
 import { ChevronDown, RefreshIcon } from './icons'
 
-/** Called by the toolbar and by menu/MCP `navigate` commands so history stays in sync. */
+/** Shared by toolbar navigation and shell commands from the menu and protocol handler. */
 export async function navigateTo(raw: string): Promise<void> {
   const url = normalizeUrl(raw)
   if (!url) {
@@ -30,8 +30,7 @@ export async function navigateTo(raw: string): Promise<void> {
       }
     })
   }
-  const history = await invoke('settings:pushHistory', url)
-  useApp.setState((s) => ({ settings: { ...s.settings, urlHistory: history, lastUrl: url } }))
+  await invoke('settings:pushHistory', url)
 }
 
 export function UrlBar({ focusSignal }: { focusSignal: number }) {

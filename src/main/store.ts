@@ -33,11 +33,15 @@ export class JsonStore<T> {
     try {
       raw = JSON.parse(readFileSync(this.file, 'utf8'))
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') log.warn(`unreadable ${this.file}`, err)
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT')
+        log.warn(`unreadable ${this.file}`, (err as NodeJS.ErrnoException).code ?? 'invalid JSON')
     }
     let result = this.schema.safeParse(raw)
     if (result.success) return result.data
-    log.warn(`invalid ${this.file}, dropping offending keys`, result.error.message)
+    log.warn(
+      `invalid ${this.file}, dropping invalid fields`,
+      result.error.issues.map((issue) => issue.code)
+    )
     // Drop only the offending top-level keys (they get their defaults) instead of resetting
     // every setting because of one bad field.
     if (raw && typeof raw === 'object' && !Array.isArray(raw)) {

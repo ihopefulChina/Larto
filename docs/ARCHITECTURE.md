@@ -36,7 +36,7 @@ Electron 44 · electron-vite 5 · React 19 · TypeScript 5.9（strict）· zusta
 │ store/app.ts        设置、主题、账号、更新、MCP 状态、当前 modal          │
 │ store/simulator.ts  webview 引用、URL/标题/加载态、导航栏、JSAPI 覆盖层状态 │
 │ jsapi/host.ts       监听 <webview> ipc-message，路由 main/shell/mock，记日志 │
-│ components/Simulator.tsx  <webview partition="persist:h5-guest" preload=guest> │
+│ components/Simulator.tsx  <webview partition={info.guestPartition} preload=guest> │
 └─────────────────────────────────────────────────────────┘
           ▲ ipcRenderer.sendToHost / webview.send（channel larto:jsapi）
 ┌──────── preload/guest.ts (CJS, sandbox, contextIsolation) ────────┐
@@ -50,7 +50,7 @@ Electron 44 · electron-vite 5 · React 19 · TypeScript 5.9（strict）· zusta
 
 ### 2.1 加载 URL
 
-模拟器顶部 UrlBar 回车 → `normalizeUrl()`（`shared/url.ts`）→ `UrlBar.navigateTo()` → `simulatorActions.loadUrl()` + `settings:pushHistory`（最多 10 条，最近优先）→ `did-navigate` 更新 `lastUrl`。无效 URL 会在 shell 中提示且不会写入历史；官方默认页（`/h5_*.html`）不会写入地址栏（`displayUrl`）。
+模拟器顶部 UrlBar 回车 → `normalizeUrl()`（`shared/url.ts`）→ `UrlBar.navigateTo()` → `simulatorActions.loadUrl()` + `settings:pushHistory`（最多 10 条，最近优先）→ `did-navigate` 更新 `lastUrl`。无效 URL 会在 shell 中提示且不会写入历史；两个环境在 `ENV_ENDPOINTS` 声明的官方默认页不会写入地址栏（`displayUrl`）。
 
 ### 2.2 机型切换
 
@@ -75,13 +75,13 @@ Toolbar「调试器」→ `settings.showDevTools` → 渲染 `DevToolsPane`（�
 页面 `WebViewJavascriptBridge.callHandler(method, params, cb)` → preload 生成 `callbackId`，`sendToHost('larto:jsapi', {type:'invoke', ...})` → `jsapi/host.ts`：`classifyJsapi(method)`
 - `main`：`invoke('jsapi:backend', ...)` → `jsapi-backend.ts`（`config` → `openapi.verifyJsapiSignature`，需要登录；未登录返回 `99991691`）。`requestAccess` 先 `POST /authen/v1/get_auth_info_inner`：`auto_confirm && code` 直接返回；否则 `consent.ts#ConsentBroker.ask()` 发事件 `jsapi:consent {id, info}` 让 shell 渲染 `ConsentModal`（与官方 passport `AuthzModal` 同款），用户点「授权」→ `jsapi:consentDecision {id, accept}` → `POST /authen/v1/confirm_inner`（同一份参数）取 `code`；取消/Esc/180 s 超时/窗口关闭 → `20047`。
 - `shell`：写入 `useSimulator` 状态 → `JsapiOverlays`/`NavBar` 渲染，用户操作后回结果。
-- `mock`：`jsapi-mocks.ts` 固定值（与官方一致）。
+- `mock`：`jsapi-mocks.ts` 固定值（与官方一致）。`config`、`requestAuthCode` 和 `requestAccess` 保留给真实鉴权，导入规则和 guest 的规则分发均检查这三个方法。
 
-结果经 `webview.send('larto:jsapi', {type:'result', callbackId, data})` 回 preload → 调 cb。每次调用 `invoke('jsapi:log', entry)` 进入主进程环形缓冲（MCP `get_jsapi_log`）。`<webview>` `did-navigate` 会提升 document generation 并 `jsapi:cancelPending`：未完成的结果不再发给新文档，进行中的 `requestAccess` 弹窗按拒绝结算。开放平台 HTTP 401 / passport 过期码映射为 `99991691` 并触发 `account.refresh()`，不再伪装成网络错误 `1014`。
+结果经 `webview.send('larto:jsapi', {type:'result', callbackId, data})` 回 preload → 调 cb。每次调用 `invoke('jsapi:log', entry)` 进入主进程环形缓冲（MCP `get_jsapi_log`）。顶层文档提交时，renderer 提升 document generation，主进程同时作废旧授权请求（包括仍在等待授权信息的请求）：未完成的结果不再发给新文档，进行中的 `requestAccess` 弹窗按拒绝结算。开放平台 HTTP 401 / passport 过期码映射为 `99991691` 并触发 `account.refresh()`，不再伪装成网络错误 `1014`。
 
 ### 2.5 登录
 
-未登录时 AccountMenu 只是一个「登录」按钮，点击直接 `account:login`（不再先展开菜单）→ `account.ts#login()`：子 `BrowserWindow`（`parent` = 主窗口，独立临时 partition `login-*`）加载 `buildLoginUrl(env, lang)`，注入官方相同的 CSS 让扫码区适配窄窗；监听导航到 `loginSuccessPage` → 读取该 partition 的 Cookie（`session`、`sessionList`）→ `loadAccount()` 调 `passport /accounts/web/user`（当前身份）、`/accounts/security/user/web_list`（已登录身份）、`/accounts/security/user/user_center`（全部绑定身份，未登录的标 `isLogin:false`）得到用户与租户 → `safeStorage` 加密写 `account.json` → 广播 `account:changed`。
+未登录时 AccountMenu 只是一个「登录」按钮，点击直接 `account:login`（不再先展开菜单）→ `account.ts#login()`：子 `BrowserWindow`（`parent` = 主窗口，独立临时 partition `login-*`）加载 `buildLoginUrl(env, lang)`，注入官方相同的 CSS 让扫码区适配窄窗；监听导航到 `loginSuccessPage` → 读取该 partition 的 Cookie（`session`、`sessionList`）→ `loadAccount()` 调 `passport /accounts/web/user`（当前身份）、`/accounts/security/user/web_list`（已登录身份）、`/accounts/security/user/user_center`（全部绑定身份，未登录的标 `isLogin:false`）得到用户与租户 → `safeStorage` 加密写 `account.json` → 同步当前 guest Cookie → 广播 `account:changed`。顶层页面通过 `#mode=account` 接管时，在当前品牌的同一 Cookie 域和路径读取凭证对，读取及校验期间会核对账号代次、环境和发起接管的顶层文档；profile 成功返回后才提交。接管的原始 Cookie 作用域和根域镜像一同随账号轮换、退出清理。
 
 passport 所有接口的响应体都是信封 `{ code, message, data }`（`http.ts#requestJson` 只拆 HTTP 层，信封由 `passport.ts#unwrapPassport()` 拆）；`code ∈ {34, 4401}` 或 HTTP 401 视为会话过期（`SessionExpiredError`）；`/accounts/web/user` 在已登录时也把 code `4` 当过期，租户列表接口的 code `4` 只当缺列表。过期 → `refresh()` / `markExpired()` 把状态置为 `expired`（保留头像原色，只用琥珀描边提示过期，菜单里给「登录」入口），其它错误（离线等）不改状态。`refresh` / `login` / `switchTenant` / `logout` 共用 `accountGeneration`：await 之后若 generation、secrets 或 `signedOut`/`signingIn` 已变，禁止把旧资料写回或把新 cookie 配上旧档案。`http.ts` 通过 `session.defaultSession.fetch(..., { credentials: 'omit' })` 发送显式 `session/session_list` Cookie，避免默认 Session 的同名 Cookie 覆盖扫码分区刚取到的会话，同时仍沿用 Electron 代理。`switchTenant` 用目标身份的 `user_id + credential_id` 调 `/accounts/web/switch`，从 `Set-Cookie` 取新 `session`/`session_list`（解析器也接受拼在一条里的 header）；401 / 过期码会标成 `expired` 而不是只 toast。登录中再点头像只是聚焦已打开的登录窗口；取消重新登录不会丢掉仍有效的旧会话。
 
@@ -91,13 +91,13 @@ passport 所有接口的响应体都是信封 `{ code, message, data }`（`http.
 
 ### 2.7 网络代理
 
-`settings.proxy`（系统 / 直连 / 手动）→ `proxy.ts#applyProxy()`，同时更新 `session.defaultSession`、`persist:h5-guest` 与 electron-updater 分区，并关闭旧连接池，保证下一次请求立即采用新策略；登录子窗口每次新建临时 Session 后也先套用同一策略再加载扫码页，窗口打开期间切换策略会重配该临时 Session 并刷新登录页。手动模式的空地址只作为设置页草稿，不能落盘或静默退回系统代理。运行时修改按顺序应用；一次应用会等全部 Session settle 后才报告部分失败，随后恢复所有网络路径与持久设置到上一条已成功策略，避免迟到的原操作反向覆盖回滚；启动应用代理失败只记录并提示，不阻断主窗口。Passport / Open Platform 的 `http.ts#requestJson()` 使用 `session.defaultSession.fetch()`，因此不再绕开 Electron 代理；代理仍不读取或记录 Cookie。
+`settings.proxy`（系统 / 直连 / 手动）→ `proxy.ts#applyProxy()`，恢复的账号在代理配置完成后刷新资料。代理同时应用到 `session.defaultSession`、当前 guest 分区与 electron-updater 分区，并关闭旧连接池，保证下一次请求立即采用新策略；登录子窗口每次新建临时 Session 后也先套用同一策略再加载扫码页，窗口打开期间切换策略会重配该临时 Session 并刷新登录页。手动模式的空地址只作为设置页草稿，不能落盘或静默退回系统代理。运行时修改按顺序应用；一次应用会等全部 Session settle 后才报告部分失败，随后恢复所有网络路径与持久设置到上一条已成功策略，避免迟到的原操作反向覆盖回滚；启动应用代理失败只记录并提示，不阻断主窗口。Passport / Open Platform 的 `http.ts#requestJson()` 使用 `session.defaultSession.fetch()`，因此不再绕开 Electron 代理；代理仍不读取或记录 Cookie。
 
 ### 2.8 MCP
 
-`mcp.ts` 用 `McpServer.registerTool` 注册工具（列表见 README），每个 HTTP 请求新建 `StreamableHTTPServerTransport`（无会话），只绑定回环地址。端口启停经串行生命周期队列执行，并以 generation 淘汰被新设置覆盖的旧监听，避免连续修改开关或端口时并发占用、旧回调覆盖状态。工具通过 `guestManager`（主进程直接操控 guest WebContents：`loadURL`、`executeJavaScript`、`capturePage`、console 缓冲）与 `shell:command` 事件（让渲染层执行 UI 级操作：导航/切机型/缩放/DevTools/主题）完成。`set_device` 为每次调用生成 request id，在发命令前订阅完全匹配的 `guestManager.deviceApplied/deviceFailed`（默认等 30s，覆盖停当前加载 5s + 新 reload 15s + CDP）；新的 MCP 切机调用会在主进程先 `failDeviceRequest`（提升 generation 并打断 reload）再发新命令，renderer 的任何更新切机操作也会立即淘汰其尚未结束的带 id 请求，防止改 UA 让旧 reload 提前停止并误报成功。主进程完成 CDP、相关页面 reload 停止后才确认当前调用，不会被同机型的 ResizeObserver 事件误满足。离开 PC 后已排队的 ResizeObserver 回调会校验当前机型并退出，不能再覆盖新设备。`/health` 只在 renderer 真正就绪且首导航已完成尝试后返回 `guest.attached=true`。
+`mcp.ts` 用 `McpServer.registerTool` 注册工具（列表见 README），每个 HTTP 请求新建 `StreamableHTTPServerTransport`（无会话），只绑定回环地址。端口启停经串行生命周期队列执行，并以 generation 淘汰被新设置覆盖的旧监听，避免连续修改开关或端口时并发占用、旧回调覆盖状态。工具通过 `guestManager`（主进程直接操控 guest WebContents：`loadURL`、`executeJavaScript`、`capturePage`、console 缓冲）与 `shell:command` 事件（让渲染层执行 UI 级操作：切机型/缩放/DevTools/主题）完成。`set_device` 为每次调用生成 request id，在发命令前订阅完全匹配的 `guestManager.deviceApplied/deviceFailed`（默认等 30s，覆盖停当前加载 5s + 新 reload 15s + CDP）；新的 MCP 切机调用会在主进程先 `failDeviceRequest`（提升 generation 并打断 reload）再发新命令，renderer 的任何更新切机操作也会立即淘汰其尚未结束的带 id 请求，防止改 UA 让旧 reload 提前停止并误报成功。主进程完成 CDP、相关页面 reload 停止后才确认当前调用，不会被同机型的 ResizeObserver 事件误满足。离开 PC 后已排队的 ResizeObserver 回调会校验当前机型并退出，不能再覆盖新设备。`/health` 只在 renderer 真正就绪且首导航已完成尝试后返回 `guest.attached=true`。
 
-`navigate` 走 `shell:command` → `navigateTo()` → `simulatorActions.loadUrl()`（写入地址栏历史）。渲染层 `<webview>` 元素拿到 guest id 会比主进程 `did-attach-webview` 晚一拍：Electron 把 `did-attach` 作为普通消息派发，可能先于元素自己 create-and-attach 调用的回包到达，此时 `getWebContentsId()` 抛错。因此 `Simulator.tsx#attachGuest` 失败后每 20ms 重试（`dom-ready` 仍是兜底），`loadUrl()` 在还没有 webview 时把 URL 记为 `pendingUrl`；attach 完成后用 `takePendingUrl()` 取出，并由 `loadUrlAndWait()` 等到导航完成或失败后才发 `guest:ready`。这样 `/health` 就绪后立刻 `navigate` 不会被静默吞掉，紧接着的 `set_device` 也不会取消启动导航并把页面留在 `about:blank`。
+`navigate` 在 guest 就绪后写入地址栏历史，并等待该次 `WebContents.loadURL()` 完成；导航失败或被取代时，调用收到错误。渲染层 `<webview>` 元素拿到 guest id 会比主进程 `did-attach-webview` 晚一拍：Electron 把 `did-attach` 作为普通消息派发，可能先于元素自己 create-and-attach 调用的回包到达，此时 `getWebContentsId()` 抛错。因此 `Simulator.tsx#attachGuest` 失败后每 20ms 重试（`dom-ready` 仍是兜底），`loadUrl()` 在还没有 webview 时把 URL 记为 `pendingUrl`；attach 完成后用 `takePendingUrl()` 取出，并由 `loadUrlAndWait()` 等到导航完成或失败后才发 `guest:ready`。这样 `/health` 就绪后立刻 `navigate` 不会被静默吞掉，紧接着的 `set_device` 也不会取消启动导航并把页面留在 `about:blank`。
 
 **stdio 桥（`packages/larto-mcp`，npm）**：面向只支持 stdio 的客户端与“由 AI 调用工具时拉起应用”的场景。`bin.mjs` 只启动 stdin 处理；`server.mjs` 在本地响应 `initialize`、`ping`、`tools/list` 与空资源/提示词列表，后台连接、枚举、重连和通知都不会探测或拉起应用。`src/tools.json` 保存完整的公开工具目录；`tests/mcp.test.ts` 启动隔离的真实 `McpService` HTTP 服务，严格比对目录与 `tools/list` 全量响应，防止工具参数漂移。变更工具后可通过 `LARTO_UPDATE_MCP_TOOLS=1 pnpm exec vitest run tests/mcp.test.ts -t 'complete HTTP tools/list'` 重新生成，再格式化目录文件。
 
@@ -108,7 +108,7 @@ passport 所有接口的响应体都是信封 `{ code, message, data }`（`http.
 - 渲染层无 Node；shell preload 只暴露 `invoke(channel ∈ 白名单)` 与 `on(event ∈ 白名单)`。
 - guest `<webview>`：`will-attach-webview` 强制使用项目内 guest preload，并固定 `nodeIntegration=false`、`contextIsolation=true`、`sandbox=true`、`webSecurity=true`；启动入口检测到任何 `--no-sandbox` 参数、Electron 实际开关或 `ELECTRON_DISABLE_SANDBOX` 环境变量即报错退出。AppImage 的 desktop entry 不携带该参数，Linux 原生构建还会解包检查实际 `Exec=` 行，避免打包器升级后静默降级隔离。自签名证书例外仅适用于实际解析为 loopback / RFC1918 的 IP、`localhost` / `*.localhost` 与 mDNS `.local` 名称；字符前缀相似的公网域名不会进入例外。
 - guest Session 同时安装 Electron 的 permission check/request handler：仅 sanitized clipboard write 自动允许；剪贴板读取、摄像头/麦克风、定位、通知、全屏与 pointer lock 按 HTTP(S) origin 弹原生确认，选择仅保留到本次进程；未知权限与非 Web origin 默认拒绝，清缓存同时清除选择。注入桥的 JSAPI 剪贴板读写也复用同一策略，主进程从当前 guest WebContents 取 origin，忽略请求携带的 URL。Passport 登录窗口使用独立临时分区并拒绝全部 Web 权限。
-- 账号 Cookie（`session`/`sessionList`）只在主进程内存与受保护的 `safeStorage` 密文中；Linux 检测到 `basic_text`/未知后端时绝不落盘，设置页明确提示会话仅在当前进程有效。渲染层只拿到 `AccountState`（姓名/头像/租户列表）。已登录时，guest 发往 passport、accounts 与 open 的鉴权路径（`guest-passport.ts`）会注入账号 `session`/`session_list` 并改写 `X-Device-Info`；账号变化时同一套 Cookie 会采纳进 `persist:h5-guest`。这是转发真实会话，不是伪造 open-apis 成功响应。
+- 账号 Cookie（`session`/`sessionList`）只在主进程内存与受保护的 `safeStorage` 密文中；Linux 检测到 `basic_text`/未知后端时绝不落盘，设置页明确提示会话仅在当前进程有效。渲染层只拿到 `AccountState`（姓名/头像/租户列表）。已登录时，guest 发往当前品牌 passport、accounts 与 open 的鉴权路径（`guest-passport.ts`）会注入账号 `session`/`session_list` 并改写 `X-Device-Info`；账号变化时串行同步会话级 Cookie；无受保护存储时 guest 使用内存分区，并清理旧持久分区中的品牌 Cookie。这是转发真实会话，不是伪造 open-apis 成功响应。
 - 远程调试端口默认关闭。开启后在 `ready` 之前请求，Chromium 只绑 `127.0.0.1:17332`，设置变更下次启动生效。`native-resource://` 只服务本次进程登记过的 token，不是任意读文件。
 - 外链 `app:openExternal` 只允许 `http(s):`、`mailto:`、`lark:`；shell 窗口与 guest 的 `window.open` 分别由 `window.ts`/`guest.ts` 的 `setWindowOpenHandler` 接管。生产 shell 顶层导航只接受精确的打包 renderer 入口，开发 shell 只接受配置的同源页面；IPC 还必须来自主窗口的 main frame 且当前 URL 可信。
 
@@ -119,7 +119,7 @@ passport 所有接口的响应体都是信封 `{ code, message, data }`（`http.
 - `account.json`：仅在系统提供受保护的 `safeStorage` 后端时存在；`sessionEnc` / `sessionListEnc` 是加密后的 base64。Linux `basic_text`/未知后端只使用内存，不写会话文件。
 - 环境变量 `LARTO_USER_DATA=<dir>` 可把 userData / sessionData 整体指到别处（`scripts/e2e.mjs` 用临时目录，避免测试污染真实设置）。
 - `logs/main.log`：超过 5MB 轮转为 `main.log.1`。
-- `Partitions/h5-guest/`：H5 会话 `persist:h5-guest`（清缓存会 `clearStorageData` + `clearCache`）。
+- `Partitions/h5-guest/`：受保护存储可用时的 H5 会话 `persist:h5-guest`（清缓存会 `clearStorageData` + `clearCache`）。
 - 登录子窗口使用非持久分区 `login-<timestamp>`，关闭即丢弃。
 
 ## 5. 构建

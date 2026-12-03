@@ -14,6 +14,8 @@ const { version } = JSON.parse(
 )
 const prefix = `Larto-${version}`
 
+const prerelease = /^[^-+]+-([a-zA-Z0-9-]+)/.exec(version)?.[1]
+const channel = process.argv.includes('--channel') && prerelease ? prerelease : 'latest'
 const expected = {
   mac: [
     `${prefix}-mac-arm64.dmg`,
@@ -24,21 +26,21 @@ const expected = {
     `${prefix}-mac-x64.dmg.blockmap`,
     `${prefix}-mac-x64.zip`,
     `${prefix}-mac-x64.zip.blockmap`,
-    'latest-mac.yml'
+    `${channel}-mac.yml`
   ],
   windows: [
     `${prefix}-windows-x64-setup.exe`,
     `${prefix}-windows-x64-setup.exe.blockmap`,
     `${prefix}-windows-x64-portable.exe`,
     `${prefix}-windows-x64.zip`,
-    'latest.yml'
+    `${channel}.yml`
   ],
   linux: [
     `${prefix}-linux-x64.AppImage`,
     `${prefix}-linux-x64.deb`,
     `${prefix}-linux-x64.rpm`,
     `${prefix}-linux-x64.tar.gz`,
-    'latest-linux.yml'
+    `${channel}-linux.yml`
   ]
 }
 
@@ -52,15 +54,30 @@ const missing = required.filter((name) => !actual.has(name))
 if (missing.length > 0) throw new Error(`Missing release assets:\n${missing.join('\n')}`)
 
 const metadataChecks = {
-  'latest-mac.yml': [`${prefix}-mac-arm64.zip`, `${prefix}-mac-x64.zip`],
-  'latest.yml': [`${prefix}-windows-x64-setup.exe`],
-  'latest-linux.yml': [`${prefix}-linux-x64.AppImage`]
+  [`${channel}-mac.yml`]: [`${prefix}-mac-arm64.zip`, `${prefix}-mac-x64.zip`],
+  [`${channel}.yml`]: [`${prefix}-windows-x64-setup.exe`],
+  [`${channel}-linux.yml`]: [`${prefix}-linux-x64.AppImage`]
 }
 for (const [metadata, filenames] of Object.entries(metadataChecks)) {
   if (!required.includes(metadata)) continue
   const contents = await readFile(resolve(directory, metadata), 'utf8')
+  // Read the scalar fields in electron-builder's generated update metadata. A filename
+  // in releaseNotes, path or a .blockmap entry does not make it an installable file.
+  const versionLine = /^version:[ \t]+([^\r\n]+)$/m.exec(contents)?.[1]?.trim()
+  const scalar = (value) => value?.replace(/^(['"])(.*)\1$/, '$2')
+  if (scalar(versionLine) !== version) throw new Error(`${metadata} has the wrong version`)
+  const lines = contents.split(/\r?\n/)
+  const start = lines.findIndex((line) => line.trimEnd() === 'files:')
+  const urls = new Set()
+  if (start !== -1) {
+    for (const line of lines.slice(start + 1)) {
+      if (/^[^\s-]/.test(line)) break
+      const item = /^\s*-\s+url:\s+(.+)$/.exec(line)
+      if (item) urls.add(scalar(item[1].trim()))
+    }
+  }
   for (const filename of filenames) {
-    if (!contents.includes(filename)) {
+    if (!urls.has(filename)) {
       throw new Error(`${metadata} does not reference ${filename}`)
     }
   }

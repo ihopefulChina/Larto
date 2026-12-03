@@ -228,7 +228,14 @@ export class UpdaterService extends EventEmitter<UpdaterEvents> {
     this.manualRequested = manual
     const operation = (async () => {
       try {
-        await autoUpdater.checkForUpdates()
+        const result = await autoUpdater.checkForUpdates()
+        if (result === null && this.state.status === 'checking') {
+          this.set({
+            status: 'unsupported',
+            currentVersion: app.getVersion(),
+            reason: this.unsupportedReason
+          })
+        }
       } catch (err) {
         this.set({ status: 'error', message: err instanceof Error ? err.message : String(err) })
       }

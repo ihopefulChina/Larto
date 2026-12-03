@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { FeishuEnv, Language, ProxySettings, ThemeMode } from '@shared/settings'
-import { parseMockRules } from '@shared/mock-rules'
+import { parseMockRules, requiresRealAuth } from '@shared/mock-rules'
 import { useApp, useT } from '@/store/app'
 import { Modal } from '../Modal'
 
@@ -41,7 +41,10 @@ export function SettingsModal() {
       void setSetting('mcp', { ...settings.mcp, port })
     else setMcpPort(String(settings.mcp.port))
   }
+  const invalidLat = lat !== '' && Math.abs(Number(lat)) > 90
+  const invalidLng = lng !== '' && Math.abs(Number(lng)) > 180
   const commitLocation = () => {
+    if (invalidLat || invalidLng) return
     const la = Number(lat)
     const ln = Number(lng)
     if (lat === '' && lng === '') void setSetting('mockLocation', null)
@@ -54,6 +57,14 @@ export function SettingsModal() {
     try {
       const parsed: unknown = JSON.parse(mockDraft)
       if (!Array.isArray(parsed)) throw new Error('expected a rule array')
+      if (
+        parsed.some(
+          (rule) => typeof rule?.apiName === 'string' && requiresRealAuth(rule.apiName.trim())
+        )
+      ) {
+        useApp.getState().showToast(t('settings.mocks.auth'))
+        return
+      }
       const rules = parseMockRules(parsed)
       setMockDraft(null)
       void setSetting('mockRules', rules)
@@ -287,6 +298,9 @@ export function SettingsModal() {
                     inputMode="decimal"
                     placeholder={t('settings.latPlaceholder')}
                     step="any"
+                    min={-90}
+                    max={90}
+                    aria-invalid={invalidLat}
                     value={lat}
                     onChange={(e) => setLat(e.target.value)}
                     onBlur={commitLocation}
@@ -300,6 +314,9 @@ export function SettingsModal() {
                     inputMode="decimal"
                     placeholder={t('settings.lngPlaceholder')}
                     step="any"
+                    min={-180}
+                    max={180}
+                    aria-invalid={invalidLng}
                     value={lng}
                     onChange={(e) => setLng(e.target.value)}
                     onBlur={commitLocation}
@@ -308,6 +325,11 @@ export function SettingsModal() {
               </div>
             </section>
 
+            {(invalidLat || invalidLng) && (
+              <p role="alert" className="fieldValidation">
+                {t('settings.location.range')}
+              </p>
+            )}
             <section className="settingsSection" aria-labelledby="settings-mocks">
               <div className="settingsSectionHead">
                 <h3 id="settings-mocks" className="section-title">

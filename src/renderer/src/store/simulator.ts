@@ -134,7 +134,11 @@ export const useSimulator = create<SimulatorState>((set) => ({
     }),
   pushDialog: (d) => set((s) => ({ dialogs: [...s.dialogs, { ...d, id: ++dialogSeq }] })),
   popDialog: (id) => set((s) => ({ dialogs: s.dialogs.filter((d) => d.id !== id) })),
-  setActionSheet: (actionSheet) => set({ actionSheet }),
+  setActionSheet: (actionSheet) =>
+    set((s) => {
+      if (actionSheet) s.actionSheet?.resolve(null)
+      return { actionSheet }
+    }),
   setToast: (toast) => set({ toast }),
   setPreloader: (preloader) => set({ preloader }),
   setImagePreview: (imagePreview) => set({ imagePreview })
@@ -285,9 +289,7 @@ export const simulatorActions = {
         }
         return
       }
-      if (generation !== deviceChangeGeneration || useApp.getState().settings.deviceId !== deviceId)
-        return
-      useSimulator.getState().resetPage()
+      // did-navigate already reset the previous document before the new page's JSAPI calls.
     } catch (err) {
       if (generation === deviceChangeGeneration) {
         const app = useApp.getState()

@@ -48,6 +48,15 @@ beforeEach(() => {
   updater.autoUpdater.allowPrerelease = true
 })
 
+it('settles a manual check when the Linux updater is inactive', async () => {
+  updater.checkForUpdates.mockResolvedValueOnce(null)
+  const service = new UpdaterService({ get: () => ({}) } as never, {
+    platform: 'linux',
+    isPackaged: true
+  })
+  expect(await service.check()).toMatchObject({ status: 'unsupported', reason: 'linuxPackage' })
+})
+
 describe('UpdaterService.check', () => {
   it('enables only package formats that can update in place', () => {
     expect(resolveUpdateCapability({ platform: 'darwin', isPackaged: true })).toEqual({

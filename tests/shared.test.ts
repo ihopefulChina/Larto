@@ -13,7 +13,15 @@ import {
   zoomScale
 } from '../src/shared/devices'
 import { JSAPI_ERROR, classifyJsapi, failMsg, jsapiFail, okMsg } from '../src/shared/jsapi'
-import { displayUrl, isDefaultPage, normalizeUrl } from '../src/shared/url'
+import { ENV_ENDPOINTS } from '../src/shared/constants'
+import { matchMockRule, parseMockRules, requiresRealAuth } from '../src/shared/mock-rules'
+import {
+  displayUrl,
+  isDefaultPage,
+  isLocalPreviewUrl,
+  normalizeUrl,
+  parseOpdevDeepLink
+} from '../src/shared/url'
 import { resolveLanguage, translate } from '../src/shared/i18n'
 
 describe('url', () => {
@@ -25,11 +33,37 @@ describe('url', () => {
     expect(normalizeUrl('127.0.0.1:8080/a')).toBe('http://127.0.0.1:8080/a')
     expect(normalizeUrl('about:blank')).toBe('about:blank')
     expect(normalizeUrl('file:///tmp/a.html')).toBe('file:///tmp/a.html')
-    expect(normalizeUrl('x'.repeat(3000))!.length).toBeLessThanOrEqual(2048 + 'http://'.length)
+    expect(normalizeUrl('x'.repeat(3000))!.length).toBeLessThanOrEqual(2048)
+  })
+  it('uses the HTTP hostname for local preview substitution', () => {
+    for (const host of ['LOCALHOST.', '127.0.0.2', '0.0.0.0', '[::1]', '[::]'])
+      expect(isLocalPreviewUrl('http://' + host + ':5173/page')).toBe(true)
+    for (const url of [
+      'https://localhost.example/',
+      'https://example.com/?q=localhost',
+      'file://localhost/a'
+    ])
+      expect(isLocalPreviewUrl(url)).toBe(false)
   })
   it('rejects malformed addresses instead of persisting them to history', () => {
     expect(normalizeUrl('http://')).toBeNull()
     expect(normalizeUrl('https://exa mple.com')).toBeNull()
+  })
+  it('preserves business H5 URLs and both deep-link forms', () => {
+    const target = 'https://example.org/h5_invoice.html?q=1#item'
+    expect(displayUrl(target)).toBe(target)
+    expect(displayUrl(ENV_ENDPOINTS.feishu.defaultPage + '?lang=zh')).toBe('')
+    expect(parseOpdevDeepLink('opdev://example.org/h5_invoice.html?q=1#item')).toBe(target)
+    expect(parseOpdevDeepLink('opdev://open?url=' + encodeURIComponent(target))).toBe(target)
+    expect(parseOpdevDeepLink('opdev://open?url=file:///tmp/test')).toBeNull()
+  })
+  it('excludes authentication methods from saved and guest-side mock rules', () => {
+    for (const name of ['config', 'requestAccess', 'requestAuthCode']) {
+      expect(requiresRealAuth(name)).toBe(true)
+      expect(parseMockRules([{ apiName: name }])).toEqual([])
+      const rule = parseMockRules([{ apiName: 'getSystemInfo' }])[0]!
+      expect(matchMockRule([{ ...rule, apiName: name }], name, {})).toBeNull()
+    }
   })
   it('hides default pages and about:blank', () => {
     expect(displayUrl('about:blank')).toBe('')

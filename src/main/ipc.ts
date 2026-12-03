@@ -1,21 +1,13 @@
-import {
-  app,
-  clipboard,
-  ipcMain,
-  session,
-  shell,
-  type Cookie,
-  type IpcMainInvokeEvent
-} from 'electron'
-import { ENV_ENDPOINTS, GUEST_PARTITION, REMOTE_DEBUGGING_PORT } from '@shared/constants'
+import { app, clipboard, ipcMain, session, shell, type IpcMainInvokeEvent } from 'electron'
+import { GUEST_PARTITION, REMOTE_DEBUGGING_PORT } from '@shared/constants'
 import { DEVICES } from '@shared/devices'
+import { guestHashMode } from '@shared/url'
 import type { AppInfo, IpcArgs, IpcRequestChannel, IpcResult } from '@shared/ipc'
 import type { ResolvedLanguage } from '@shared/settings'
 import type { AccountService } from './account'
-import { hasSecureAccountStorage } from './account'
 import { devToolsDock } from './devtools-dock'
 import { guestManager } from './guest'
-import { passportHosts } from './guest-passport'
+import { findPassportCookies } from './guest-passport'
 import { handleJsapiBackend } from './jsapi-backend'
 import { getLogDir } from './logger'
 import type { McpService } from './mcp'
@@ -35,6 +27,9 @@ export interface IpcDeps {
   getLang: () => ResolvedLanguage
   /** Whether the CDP remote-debugging switch took effect for this run (needs restart). */
   remoteDebuggingActive: boolean
+  sessionReady: Promise<void>
+  mcpReady: Promise<void>
+  waitForGuestNetwork: () => Promise<void>
 }
 
 type Handler<C extends IpcRequestChannel> = (
@@ -69,7 +64,8 @@ export function getAppInfo(remoteDebugging: AppInfo['remoteDebugging']): AppInfo
     isPackaged: app.isPackaged,
     userDataPath: app.getPath('userData'),
     logPath: getLogDir(),
-    accountStorage: hasSecureAccountStorage() ? 'protected' : 'memoryOnly',
+    guestPartition: guestManager.partition,
+    accountStorage: guestManager.partition === GUEST_PARTITION ? 'protected' : 'memoryOnly',
     remoteDebugging
   }
 }
@@ -78,13 +74,14 @@ export function registerIpc(deps: IpcDeps): void {
   const ideSplit = new IdeSplitController(deps.settings)
   guestManager.on('attached', () => ideSplit.refreshHooks())
   devToolsDock.on('ready', () => ideSplit.refreshHooks())
-  handle('app:getInfo', () =>
-    getAppInfo({
+  handle('app:getInfo', async () => {
+    await deps.sessionReady
+    return getAppInfo({
       setting: deps.settings.get().remoteDebugging,
       active: deps.remoteDebuggingActive,
       port: REMOTE_DEBUGGING_PORT
     })
-  )
+  })
   handle('app:openExternal', (_e, url) => {
     if (/^(https?|mailto|lark):/i.test(url)) return shell.openExternal(url)
     throw new Error('blocked url scheme')
@@ -97,14 +94,22 @@ export function registerIpc(deps: IpcDeps): void {
   handle('app:copyText', (_e, text) => clipboard.writeText(text))
 
   handle('settings:get', () => deps.settings.get())
-  handle('settings:set', (_e, patch) => deps.settings.patchWritable(patch))
+  handle('settings:set', async (_e, patch) => {
+    const before = deps.settings.get().env
+    const saved = deps.settings.patchWritable(patch)
+    if (saved.env !== before) await guestManager.waitForCookieSync()
+    return saved
+  })
   handle('settings:pushHistory', (_e, url) => deps.settings.pushHistory(url))
   handle('settings:clearHistory', () => deps.settings.clearHistory())
 
   handle('theme:resolve', () => resolveTheme())
   handle('devices:list', () => [...DEVICES])
 
-  handle('guest:attach', (_e, id) => guestManager.attach(id))
+  handle('guest:attach', async (_e, id) => {
+    await deps.waitForGuestNetwork()
+    return guestManager.attach(id)
+  })
   handle('guest:ready', (_e, id) => guestManager.markRendererReady(id))
   handle('guest:setDevice', async (_e, req) => {
     await guestManager.setDevice(req.webContentsId, req.deviceId, req.viewport, {
@@ -143,35 +148,58 @@ export function registerIpc(deps: IpcDeps): void {
     }
   })
 
-  handle('account:getState', () => deps.account.getState())
+  handle('account:getState', async () => {
+    await deps.sessionReady
+    return deps.account.getState()
+  })
   handle('account:login', () => deps.account.login())
-  handle('account:logout', () => deps.account.logout())
+  handle('account:logout', async () => {
+    const state = deps.account.logout()
+    await guestManager.waitForCookieSync()
+    return state
+  })
   handle('account:switchTenant', (_e, userId) => deps.account.switchTenant(userId))
   handle('account:adoptGuestSession', async () => {
-    // Official `#mode=account` (§3): the page finished its own passport login; adopt the
-    // guest partition's session cookies as the tool identity.
-    const ses = session.fromPartition(GUEST_PARTITION)
-    const hosts = passportHosts()
-    const latest = (cookies: Cookie[]): Cookie | null =>
-      cookies.slice().sort((a, b) => (b.expirationDate ?? 0) - (a.expirationDate ?? 0))[0] ?? null
-    const inPassport = (c: Cookie): boolean =>
-      !!c.domain &&
-      hosts.some((h) => c.domain === h || c.domain === `.${h}` || c.domain!.endsWith(h))
-    const [sessionCookie, listCookie] = await Promise.all([
-      ses.cookies.get({ name: 'session' }).then((cs) => latest(cs.filter(inPassport))),
-      ses.cookies.get({ name: 'session_list' }).then((cs) => latest(cs.filter(inPassport)))
-    ])
-    if (!sessionCookie?.value || !listCookie?.value)
-      throw new Error('no page login session to adopt')
-    return deps.account.adoptSession({
-      session: sessionCookie.value,
-      sessionList: listCookie.value.split('_').filter(Boolean),
-      extra: []
-    })
+    const guest = guestManager.contents
+    const revision = consentBroker.revision
+    const isCurrent = () =>
+      !!guest &&
+      guest === guestManager.contents &&
+      !guest.isDestroyed() &&
+      guestHashMode(guest.getURL()) === 'account' &&
+      revision === consentBroker.revision
+    if (!isCurrent()) throw new Error('page no longer requests account adoption')
+    const adopted = await deps.account.adoptSession(async () => {
+      const env = deps.settings.get().env
+      const jar = session.fromPartition(guestManager.partition).cookies
+      const cookies = await jar.get({})
+      const pair = findPassportCookies(cookies, env)
+      if (!pair) throw new Error('no page login session to adopt')
+      // Keep the exact originating scopes under account management for rotation and logout.
+      const extra = pair.map((c) => ({
+        name: c.name,
+        value: '',
+        domain: c.domain!,
+        path: c.path || '/',
+        secure: true,
+        httpOnly: true,
+        sameSite: c.sameSite
+      }))
+      return {
+        session: pair[0].value,
+        sessionList: pair[1].value.split('_').filter(Boolean),
+        extra
+      }
+    }, isCurrent)
+    await guestManager.waitForCookieSync()
+    if (deps.account.getState() !== adopted) throw new Error('account adoption superseded')
+    return adopted
   })
-  handle('guest:enableDebugIdentity', () =>
-    deps.settings.patchWritable({ guestDebugIdentity: true })
-  )
+  handle('guest:enableDebugIdentity', () => {
+    if (guestHashMode(guestManager.contents?.getURL() ?? '') !== 'debug')
+      throw new Error('page no longer requests debug identity')
+    return deps.settings.patchWritable({ guestDebugIdentity: true })
+  })
 
   handle('preview:mobileQr', (_e, req) => buildMobilePreviewQr(req))
   handle('preview:pushPc', (_e, req) => pushPcPreviewAndOpen(deps, req))
@@ -195,5 +223,8 @@ export function registerIpc(deps: IpcDeps): void {
   handle('update:skip', () => deps.updater.skip())
   handle('update:getState', () => deps.updater.getState())
 
-  handle('mcp:getStatus', () => deps.mcp.status())
+  handle('mcp:getStatus', async () => {
+    await deps.mcpReady
+    return deps.mcp.status()
+  })
 }

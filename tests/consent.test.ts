@@ -81,7 +81,9 @@ describe('ConsentBroker', () => {
       scopes: []
     })
     const id = (windowMock.sendToRenderer.mock.calls[0]?.[1] as { id: string }).id
+    const before = broker.revision
     broker.cancelAll()
+    expect(broker.revision).toBeGreaterThan(before)
     expect(await pending).toBe(false)
     expect(windowMock.sendToRenderer).toHaveBeenCalledWith('jsapi:consentClosed', {
       id,

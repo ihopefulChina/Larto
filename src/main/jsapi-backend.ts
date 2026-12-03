@@ -5,6 +5,7 @@
 import { networkInterfaces } from 'node:os'
 import { clipboard } from 'electron'
 import { translate } from '@shared/i18n'
+import { requiresRealAuth } from '@shared/mock-rules'
 import { JSAPI_ERROR, jsapiFail, okMsg, type JsapiConfigParams } from '@shared/jsapi'
 import type { JsapiBackendRequest, JsapiBackendResponse } from '@shared/ipc'
 import type { ResolvedLanguage } from '@shared/settings'
@@ -86,10 +87,19 @@ export async function handleJsapiBackend(
     return { env: deps.settings.get().env, session, cookie }
   }
 
+  const s = requiresRealAuth(method) ? withSession() : null
+  const revision = consentBroker.revision
+  const stillCurrent = () =>
+    !!s &&
+    revision === consentBroker.revision &&
+    deps.settings.get().env === s.env &&
+    deps.account.getSession() === s.session &&
+    deps.account.getCookie() === s.cookie
+  const cancelled = () =>
+    fail(method, JSAPI_ERROR.ACCESS_REFUSED, translate(deps.getLang(), 'consent.refused'))
   try {
     switch (method) {
       case 'config': {
-        const s = withSession()
         if (!s) return fail(method, JSAPI_ERROR.NOT_LOGGED_IN, 'invalid session, please login')
         const cfg = params as unknown as JsapiConfigParams
         const cleanUrl = url.split('#')[0] ?? url
@@ -97,6 +107,7 @@ export async function handleJsapiBackend(
         try {
           result = await verifyJsapiSignature(s, cleanUrl, cfg)
         } catch (err) {
+          if (!stillCurrent()) return cancelled()
           log.warn('verify failed', summarizeErrorForLog(err))
           const mapped = mapJsapiCaughtError(err)
           if (mapped.sessionExpired) {
@@ -105,6 +116,7 @@ export async function handleJsapiBackend(
           }
           return fail(method, JSAPI_ERROR.NETWORK, 'network error')
         }
+        if (!stillCurrent()) return cancelled()
         if (result.code === 0) return ok(method)
         return fail(
           method,
@@ -113,14 +125,12 @@ export async function handleJsapiBackend(
         )
       }
       case 'requestAuthCode': {
-        const s = withSession()
         if (!s) return fail(method, JSAPI_ERROR.NOT_LOGGED_IN, 'invalid session, please login')
         const appId = String(params['appId'] ?? params['appid'] ?? '')
         const { code } = await requestAuthCode(s, appId, url)
-        return ok(method, { code })
+        return stillCurrent() ? ok(method, { code }) : cancelled()
       }
       case 'requestAccess': {
-        const s = withSession()
         if (!s) return fail(method, JSAPI_ERROR.NOT_LOGGED_IN, 'invalid session, please login')
         const appId = String(params['appId'] ?? '')
         const scopeList = Array.isArray(params['scopeList'])
@@ -129,6 +139,7 @@ export async function handleJsapiBackend(
         const state = typeof params['state'] === 'string' ? params['state'] : undefined
         const authParams = { appId, scopeList, ...(state !== undefined ? { state } : {}) }
         const res = await requestAccess(s, authParams, url)
+        if (!stillCurrent()) return cancelled()
         if (res.autoConfirm && res.code)
           return ok(method, { code: res.code, state: res.state ?? state ?? '' })
         if (res.autoConfirm || !res.consent) {
@@ -141,14 +152,14 @@ export async function handleJsapiBackend(
         }
         // Official passport SDK flow: show the AuthzModal, then POST the same params to confirm_inner.
         const accepted = await consentBroker.ask(res.consent)
-        if (!accepted)
+        if (!accepted || !stillCurrent())
           return fail(
             method,
             JSAPI_ERROR.ACCESS_REFUSED,
             translate(deps.getLang(), 'consent.refused')
           )
         const confirmed = await confirmAccess(s, authParams, url)
-        return ok(method, confirmed)
+        return stillCurrent() ? ok(method, confirmed) : cancelled()
       }
       case 'biz.util.copyText':
       case 'setClipboardData': {
@@ -197,6 +208,7 @@ export async function handleJsapiBackend(
         return fail(method, JSAPI_ERROR.NOT_SUPPORTED, `not handler api ${method}`)
     }
   } catch (err) {
+    if (s && !stillCurrent()) return cancelled()
     const mapped = mapJsapiCaughtError(err)
     if (mapped.sessionExpired) await deps.account.refresh().catch(() => undefined)
     log.warn(`jsapi ${method} failed`, {

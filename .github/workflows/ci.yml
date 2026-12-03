@@ -48,6 +48,9 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
+      - name: Exercise desktop workflows
+        if: matrix.artifact == 'macos-arm64'
+        run: pnpm e2e
       - name: Install Linux display dependencies
         if: runner.os == 'Linux' && github.event_name == 'push'
         run: |
@@ -67,8 +70,18 @@ jobs:
         run: |
           mkdir -p "$LARTO_USER_DATA"
           node -e "require('node:fs').writeFileSync(process.argv[1], JSON.stringify({mcp:{enabled:false},autoCheckUpdates:false,lastUrl:process.env.LARTO_SMOKE_URL}))" "$LARTO_USER_DATA/settings.json"
-          pnpm exec electron . --smoke-test="$RUNNER_TEMP/smoke.png"
+          # An ad-hoc test build must not prompt for the runner user's real Keychain.
+          pnpm exec electron . --use-mock-keychain --smoke-test="$RUNNER_TEMP/smoke.png"
           test -s "$RUNNER_TEMP/smoke.png"
+      - name: Reject a failed guest navigation in smoke mode
+        if: matrix.artifact == 'macos-arm64'
+        env:
+          LARTO_USER_DATA: ${{ runner.temp }}/larto-failed-smoke-profile
+        run: |
+          mkdir -p "$LARTO_USER_DATA"
+          node -e "require('node:fs').writeFileSync(process.argv[1], JSON.stringify({mcp:{enabled:false},autoCheckUpdates:false,lastUrl:'http://127.0.0.1:1/'}))" "$LARTO_USER_DATA/settings.json"
+          if pnpm exec electron . --use-mock-keychain --smoke-test="$RUNNER_TEMP/failed-smoke.png"; then exit 1; fi
+          test -s "$RUNNER_TEMP/failed-smoke.png"
       - name: Smoke test (Linux)
         if: runner.os == 'Linux' && github.event_name == 'push'
         env:
@@ -88,6 +101,7 @@ jobs:
           New-Item -ItemType Directory -Path $env:LARTO_USER_DATA -Force | Out-Null
           node -e "require('node:fs').writeFileSync(process.argv[1], JSON.stringify({mcp:{enabled:false},autoCheckUpdates:false,lastUrl:process.env.LARTO_SMOKE_URL}))" (Join-Path $env:LARTO_USER_DATA 'settings.json')
           pnpm exec electron . "--smoke-test=$smoke"
+          if ($LASTEXITCODE -ne 0) { throw "Electron smoke failed with exit code $LASTEXITCODE" }
           if (-not (Test-Path $smoke)) { throw "Smoke screenshot was not created at $smoke" }
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()

@@ -11,6 +11,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { z } from 'zod'
 import { app } from 'electron'
 import { APP_NAME } from '@shared/constants'
+import { MAX_URL_LENGTH } from '@shared/settings'
 import { DEVICES, ZOOM_LEVELS } from '@shared/devices'
 import type { JsapiLogEntry, ShellCommand } from '@shared/ipc'
 import { ThemeModeSchema } from './settings-schema'
@@ -169,7 +170,13 @@ export class McpService {
       res.writeHead(403).end('forbidden')
       return
     }
-    const url = new URL(req.url ?? '/', `http://${host}`)
+    let url: URL
+    try {
+      url = new URL(req.url ?? '/', `http://${host}`)
+    } catch {
+      res.writeHead(400).end('invalid request URL')
+      return
+    }
     if (url.pathname === '/health') {
       res.writeHead(200, { 'content-type': 'application/json' })
       res.end(
@@ -241,7 +248,8 @@ export class McpService {
           showDevTools: s.showDevTools,
           env: s.env,
           account: this.deps.account.getState(),
-          version: app.getVersion()
+          version: app.getVersion(),
+          mcp: this.status()
         })
       }
     )
@@ -254,7 +262,12 @@ export class McpService {
         inputSchema: { url: z.string().url() }
       },
       async ({ url }) => {
-        this.deps.sendCommand({ type: 'navigate', url })
+        if (url.length > MAX_URL_LENGTH) throw new Error('URL exceeds the address bar limit')
+        const contents = requireGuest()
+        if (!guestManager.state.attached)
+          throw new Error('simulator is still loading its startup page')
+        this.deps.settings.pushHistory(url)
+        await contents.loadURL(url)
         return text({ ok: true, url })
       }
     )
@@ -280,7 +293,7 @@ export class McpService {
       'reload',
       { title: 'Reload page', description: 'Reload the current page in the simulator.' },
       async () => {
-        this.deps.sendCommand({ type: 'reload' })
+        await guestManager.reloadPage(requireGuest())
         return text({ ok: true })
       }
     )
@@ -312,6 +325,8 @@ export class McpService {
         inputSchema: { deviceId: z.enum(DEVICES.map((d) => d.id) as [string, ...string[]]) }
       },
       async ({ deviceId }) => {
+        if (!guestManager.state.attached)
+          throw new Error('simulator is not ready for a device switch')
         const requestId = `mcp-device-${++this.deviceRequestSequence}`
         // A second MCP caller supersedes the first command immediately. Waiting until the
         // renderer reaches its next CDP call is too late: changing the webview user agent can
@@ -344,7 +359,7 @@ export class McpService {
       async ({ zoom }) => {
         if (!ZOOM_LEVELS.includes(zoom))
           throw new Error(`zoom must be one of ${ZOOM_LEVELS.join(', ')}`)
-        this.deps.sendCommand({ type: 'setZoom', zoom })
+        this.deps.settings.patch({ zoom })
         return text({ ok: true, zoom })
       }
     )
@@ -370,7 +385,7 @@ export class McpService {
         inputSchema: { show: z.boolean().optional() }
       },
       async ({ show }) => {
-        this.deps.sendCommand({ type: 'toggleDevTools', ...(show !== undefined ? { show } : {}) })
+        this.deps.settings.patch({ showDevTools: show ?? !this.deps.settings.get().showDevTools })
         return text({ ok: true })
       }
     )
@@ -382,7 +397,7 @@ export class McpService {
         description: 'Clear all site data of the simulator session and reload.'
       },
       async () => {
-        this.deps.sendCommand({ type: 'clearCache' })
+        await guestManager.clearCache(requireGuest().id)
         return text({ ok: true })
       }
     )
@@ -490,10 +505,21 @@ export class McpService {
       },
       async ({ selector, value }) => {
         const ok: boolean = await requireGuest().executeJavaScript(
-          `(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) return false; el.focus(); el.value = ${JSON.stringify(value)}; el.dispatchEvent(new Event('input',{bubbles:true})); el.dispatchEvent(new Event('change',{bubbles:true})); return true; })()`,
+          `(() => { const el = document.querySelector(${JSON.stringify(selector)}); const prototype = el instanceof HTMLInputElement ? HTMLInputElement.prototype : el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : null;
+            if (!prototype || el.matches(':disabled') || el.readOnly) return false;
+            if (el instanceof HTMLInputElement && ['hidden', 'button', 'submit', 'reset', 'image', 'file', 'checkbox', 'radio'].includes(el.type)) return false;
+            const requested = ${JSON.stringify(value)};
+            const probe = el.cloneNode(false);
+            probe.value = requested;
+            if (probe.value !== requested && !(el instanceof HTMLTextAreaElement && probe.value === requested.replace(/\\r\\n?/g, '\\n'))) return false;
+            el.focus();
+            Object.getOwnPropertyDescriptor(prototype, 'value').set.call(el, probe.value);
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+            el.dispatchEvent(new Event('change', { bubbles: true }));
+            return true; })()`,
           true
         )
-        if (!ok) throw new Error(`no element matches ${selector}`)
+        if (!ok) throw new Error(`input cannot accept the requested value: ${selector}`)
         return text({ ok: true })
       }
     )

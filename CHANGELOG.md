@@ -4,6 +4,23 @@
 
 ## [Unreleased]
 
+## [0.2.2] — 2026-12-03
+
+本次补丁修复了 macOS 偶发启动空白、页面身份接管失效，以及自动化操作提前返回成功等问题。
+
+### 修复
+
+- macOS 首次显示窗口后继续启动。模拟器首个页面请求等待保存的代理生效，设置页能显示 MCP 的实际监听地址或端口占用原因。
+- 顶层页面通过 `#mode=account` 接管登录身份、通过 `#mode=debug` 启用调试身份。切换页面、账号或租户后，旧请求的结果会被丢弃。缺少受保护存储时使用内存会话。
+- `config`、`requestAuthCode` 和 `requestAccess` 均走真实鉴权。切换租户失败时会重新验证原账号，旧页面迟到的 401 不再触发当前账号刷新。
+- 修复深链接冷启动、子框架导航影响地址栏、切机丢失页面按钮、二维码生成失败后无法恢复等问题。手机预览现在按主机名识别本机地址。
+- MCP 的 `navigate`、`reload` 和 `clear_cache` 等待实际页面加载。`fill` 支持 React 受控表单，对禁用字段或不合法的输入返回错误。
+- 官网下载链接在 GitHub API 不可用时仍能按已识别的平台选择安装包，更新元数据校验覆盖版本号与安装文件。Linux 使用非 AppImage 包时可转到发布页手动更新。
+
+### 验收范围
+
+真实飞书与 Lark 账号登录、租户切换、JSAPI 授权交换、真机预览和已安装客户端升级仍待 UAT。
+
 ## [0.2.1] — 2026-10-13
 
 修复模拟器上方弹层无法点击的交互阻断，并改进地址栏历史的日常体验。
@@ -266,6 +283,7 @@
 - 本版本为 **ad-hoc 签名、未公证**。首次打开需在「系统设置 → 隐私与安全性」选择「仍要打开」；若提示「已损坏」，执行 `xattr -dr com.apple.quarantine /Applications/Larto.app` 后重试。macOS 上 electron-updater 的静默安装需要 Developer ID 签名，因此应用内更新会跳转下载页。
 - 仅 macOS 13+ Apple Silicon（arm64）。不做 Intel / Windows / 小程序等其它模块。
 
+[0.2.2]: https://github.com/ihopefulChina/Larto/releases/tag/v0.2.2
 [0.1.8]: https://github.com/ihopefulChina/Larto/releases/tag/v0.1.8
 [0.1.7]: https://github.com/ihopefulChina/Larto/releases/tag/v0.1.7
 [0.1.6]: https://github.com/ihopefulChina/Larto/releases/tag/v0.1.6

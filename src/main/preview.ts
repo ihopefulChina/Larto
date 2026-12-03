@@ -1,4 +1,5 @@
 import QRCode from 'qrcode'
+import { isLocalPreviewUrl } from '@shared/url'
 import { LARK_OPEN_SCHEMA, buildMobilePreviewSchema } from '@shared/constants'
 import type { PreviewQrResult } from '@shared/ipc'
 import { shell } from 'electron'
@@ -9,19 +10,11 @@ import { pushPcPreview } from './openapi'
 
 /** Replaces localhost/127.0.0.1 with the machine's LAN IP so a phone can reach the dev server. */
 export function toLanUrl(url: string): { url: string; replaced: boolean } {
-  try {
-    const u = new URL(url)
-    if (u.hostname === 'localhost' || u.hostname === '127.0.0.1' || u.hostname === '0.0.0.0') {
-      const ip = getLanIp()
-      if (ip) {
-        u.hostname = ip
-        return { url: u.toString(), replaced: true }
-      }
-    }
-  } catch {
-    /* not a URL */
-  }
-  return { url, replaced: false }
+  const ip = isLocalPreviewUrl(url) && getLanIp()
+  if (!ip) return { url, replaced: false }
+  const target = new URL(url)
+  target.hostname = ip
+  return { url: target.href, replaced: true }
 }
 
 export async function buildMobilePreviewQr(req: {
@@ -34,9 +27,9 @@ export async function buildMobilePreviewQr(req: {
   if (req.useLanIp) {
     const r = toLanUrl(target)
     target = r.url
-    if (!r.replaced && /localhost|127\.0\.0\.1/.test(req.url))
+    if (!r.replaced && isLocalPreviewUrl(req.url))
       warnings.push('no LAN IPv4 address found; phone cannot reach localhost')
-  } else if (/^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0)/.test(target)) {
+  } else if (isLocalPreviewUrl(target)) {
     warnings.push('localhost is not reachable from a phone; enable "Replace localhost with LAN IP"')
   }
   const schema = buildMobilePreviewSchema(target, req.appId)
@@ -57,8 +50,11 @@ export async function pushPcPreviewAndOpen(
   const cookie = deps.account.getCookie()
   const session = deps.account.getSession()
   if (!cookie || !session) return { ok: false, message: 'not signed in' }
+  const env = deps.settings.get().env
   try {
-    await pushPcPreview({ env: deps.settings.get().env, session, cookie }, req.url, req.appId)
+    await pushPcPreview({ env, session, cookie }, req.url, req.appId)
+    if (deps.settings.get().env !== env || deps.account.getCookie() !== cookie)
+      return { ok: false, message: 'account changed during preview' }
     await shell.openExternal(LARK_OPEN_SCHEMA)
     return { ok: true }
   } catch (err) {

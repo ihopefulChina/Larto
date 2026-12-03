@@ -2,6 +2,78 @@
 
 按时间倒序追加。每条写清：做了什么、怎么验证的、结论、遗留。不要写账号/租户/密钥。
 
+## 2026-12-03 — 0.2.2 补丁发版
+
+- 桌面应用和 `larto-mcp` 同步升至 0.2.2。更新 CHANGELOG、安装命令、安全说明及官网的下载链接，收录本日两轮审查修复。
+- 本地使用 0.2.2 重跑格式、类型检查、132 项 Vitest、35 项 Node 测试、构建和 34 项 Electron E2E，均通过。发布说明提取、npm 打包清单、CLI 版本及发布工作流使用的离线 smoke 页面均已验证。
+- 真实账号登录、租户切换、JSAPI 授权交换、真机预览及用户设备上的升级仍待 UAT。
+
+## 2026-12-03 — 复查冷启动、身份接管与自动化操作
+
+- **冷启动与设置**。macOS 真窗口出现过 `ready-to-show` 和 `show()` 已执行、却没有独立 `show` 事件的情况，导致应用一直等待、MCP 未监听。启动现在随首次显示窗口的调用继续。首个 H5 导航等待代理设置，设置页首次打开即可看到 MCP 地址或端口占用错误。初始化先订阅变更再读取快照；旧 Cookie 清理失败时提示重试并继续使用内存分区。临时 profile 和 smoke 运行跳过系统默认协议注册。
+- **账号与页面身份**。补上 shell 白名单中遗漏的 `account:adoptGuestSession` 和 `guest:enableDebugIdentity`，用类型检查保证它覆盖共享 IPC 契约。主文档的完整导航和 hash 导航都处理身份协议。接管绑定当前文档，随账号管理原始凭证作用域。后台刷新不能抢占显式切换租户，目标凭证校验失败时保留并重新验证原账号。三个真实鉴权 JSAPI 均丢弃过期上下文的结果，迟到的 401 不再刷新当前账号。登录成功页按品牌地址判定，从磁盘恢复前校验账号资料。
+- **模拟器与预览**。MCP 刷新和清缓存等待新文档，设置缩放和调试器可见性后可立即读回。表单填写拒绝禁用字段及浏览器无法接受的值，保留原输入。清缓存使旧权限弹窗失效；替换 webview 时清理旧 JSAPI 回调。补全协议后的地址也遵守 2048 字符上限，地址历史跟随主进程事件。二维码按主机判断本机地址；异步复制与 PC 预览反馈跟随发起的对话框。
+- **官网与发布**。纠正 Darwin、32 位及架构信息不完整时的下载选择。发布说明保留无日期标题下的首行；预发布 channel 重名时跳过同名移动；更新元数据须包含当前版本及实际安装文件条目。
+- **验证**。`pnpm format:check`、`pnpm typecheck`、`pnpm test`（132 项 Vitest、35 项 Node）、`pnpm build`、`pnpm e2e`（34 项，独立端口）及 `git diff --check` 通过。另用独立配置的真实 Electron 窗口验证了首个页面通过保存的 HTTP 代理加载、两种身份 hash 走到主进程、无页面登录时接管失败、MCP 监听成功和端口冲突时设置页均显示实际结果，并回测了切机、子框架导航、操作面板和二维码恢复。macOS arm64 的 ad-hoc 应用通过本地签名完整性检查，三次冷启动 smoke 返回 0，错误页面标题返回 1。按发布工作流在临时目录构建 macOS 双架构 DMG 和 ZIP，验证脚本通过全部 9 个文件，实际 `latest-mac.yml` 含两种架构的 ZIP。x64 应用通过签名完整性检查，并在 Rosetta 下冷启动、生成截图并返回 0。
+- **待 UAT**。真实飞书/Lark 扫码、接管成功、租户切换和授权交换，手机扫码和 PC 推送，受管网络代理及 Linux keyring。Windows、Linux、实体 Intel Mac 的安装和系统协议关联，Developer ID 签名、公证、已安装客户端真实升级与远端发布仍待验证。
+
+## 2026-12-03 — 修复全项目审查中的 20 项问题
+
+本次处理下方清单中的 4 项 P1、13 项 P2、3 项 P3。改动保留在工作区。
+
+- **账号、鉴权与代理（7 项）**。缺少受保护存储时使用内存 guest，启动时清理旧分区内飞书和 Lark 的 Cookie。按当前品牌和 Cookie 作用域配对凭证；接管先读取真实 profile，再按账号代次提交。账号镜像按顺序写入和移除，退出等待清理。三个真实鉴权 JSAPI 从规则导入到 guest 分发均受保护。文档、账号变化会作废在途授权请求；恢复账号后等待代理配置完成再刷新。
+- **模拟器、MCP 与预览（8 项）**。地址栏和预览只跟踪主框架，业务 `h5_*.html` 地址正常显示。切机保留新页面注册的按钮，操作面板被替换时旧调用收到取消结果。MCP `fill` 更新受控表单状态，`navigate` 等待实际加载并传播失败。过长二维码显示错误，可在同一对话框恢复。界面与存储统一校验经纬度，读取旧非法值时保留其他偏好。
+- **桌面集成与发布（5 项）**。`opdev` 同时处理冷启动参数和已运行实例，打包声明协议，支持包装及短链接。Linux 非 AppImage 的空检查结果进入手动下载状态。原生 smoke 校验页面内容并捕获主框架加载失败。RC 单独生成更新元数据，GitHub 标记 prerelease，npm 使用 next。官网补齐 12 个静态下载地址，API 不可用时主按钮复用对应平台的链接。
+- **验证**。`pnpm format:check`、`pnpm typecheck`、`pnpm test`（126 项 Vitest、32 项 Node）、`pnpm build`、`pnpm e2e`（28 项）及 `git diff --check` 通过。MCP 在真实 Electron 中提交 React 受控表单，验证延迟页面和失败导航。额外在 macOS arm64 的独立窗口检查了切机按钮、iframe hash、两次操作面板回调、业务地址、二维码错误与恢复、非法纬度。8 次延迟首屏的冷启动均在就绪时读到目标页。使用无账号的原生 Electron 分区验证了旧品牌 Cookie 被移除、无关域名 Cookie 保留、当前 guest 没有持久存储。
+- **发布验证**。本机重建 macOS arm64 app，检查了 ad-hoc 签名与包内 `opdev` 声明。包内 smoke 在预期页面返回 0，在不可达地址和错误标题分别返回 1，三次均生成截图。macOS 自动化使用临时 profile 与 Chromium 测试钥匙串；普通启动先显示窗口，再请求系统钥匙串。以临时资产目录验证了正式版与 RC 的元数据及发布参数，并对照已发布 0.2.1 的 GitHub 资产核实全部 12 个静态下载链接。
+- **待 UAT**。真实飞书/Lark 扫码、账号接管、租户切换、JSAPI 签名和授权交换、手机扫码及 PC 推送；受管代理和 Linux 无 keyring 的跨重启场景；macOS Intel、Windows、Linux 安装和系统协议唤起；Developer ID 签名、公证与已安装客户端的真实版本升级。未触发远端 CI、发布或部署。
+
+## 2026-12-03 — 0.2.1 全项目审查
+
+审查基线为 `main@7a21556`。以下是修复前的审查记录。处理结果见上方同日修复条目。表中的「实测」指本机 macOS arm64、当前构建及独立临时 profile，「源码」指从当前入口追踪到实际执行分支。
+
+### 账号、鉴权和网络
+
+| 优先级 | 发现与影响 | 证据和修复落点 |
+| --- | --- | --- |
+| P1 | Linux 无安全 keyring 时，账号 Cookie 仍进入持久 guest 分区。账号文件的内存模式生效后，guest 同步仍给两个会话 Cookie 设置 180 天有效期。与设置页承诺的「仅本次进程」冲突。 | 源码：`src/main/account.ts:157`、`src/main/guest.ts:147`、`src/shared/constants.ts:74`。让 guest 的凭证存储也服从内存模式，并处理旧分区残留。Linux 重启后的实际行为待 UAT。 |
+| P1 | 通用 Mock 可以截获 `config`、`requestAuthCode` 和 `requestAccess`，让页面看到本地配置的成功结果。三项真实鉴权可能在联调时被误判为通过。 | 源码：`src/preload/guest.ts:187`。在桥的分发处保证这三项只能走真实后端，设置导入和更新规则时也应给出反馈。 |
+| P1 | 页面登录后的 `#mode=account` 接管无法提交。IPC 每次创建新凭证对象，提交条件却要求它与当前凭证是同一对象，还排除了已登出状态。加载失败也会被这个判断吞掉，界面照样提示接管成功。 | 源码：`src/main/ipc.ts:166`、`src/main/account.ts:361`、`src/main/account-work.ts:26`、`src/renderer/src/components/Simulator.tsx:197`。接管需校验请求发起时的状态和代次，再原子替换凭证；只有实际完成才提示成功。 |
+| P1 | 飞书和 Lark 的鉴权请求共用两个环境合并的域名表，注入时却只有一份当前账号 Cookie。打开另一品牌的鉴权页面时，当前环境的凭证也会被发送。 | 源码：`src/main/guest-passport.ts:35`、`src/main/guest.ts:262`。按当前环境选择请求来源和页面身份，两个 Cookie 的选择也应属于同一身份。 |
+| P2 | 退出登录与 guest 写入可交错。登录或刷新触发异步写入，待全部写完才记录待删除的键；如果退出发生在两者之间，清除可能看到空清单，旧写入随后又留下 Cookie。 | 源码：`src/main/index.ts:265`、`src/main/guest.ts:134`、`src/main/guest.ts:162`。按账号代次串行同步，并在退出完成前确认 guest 清理结果。 |
+| P2 | 网页 A 等待授权信息时切到 B，A 的响应晚到后，旧授权框仍能覆盖 B。导航只取消已创建的提示，而确认接口仍使用 A 调用时保存的会话。 | 源码：`src/main/jsapi-backend.ts:131`、`src/main/consent.ts:51`。把请求绑定到文档和账号，在弹框前和提交确认前重新核对。 |
+| P2 | 恢复已登录账号时，第一次 profile 请求先于保存的代理配置。依赖手动代理的用户启动时可能先刷新失败；代理应用后没有针对该次失败的重试。 | 源码：`src/main/account.ts:214`、`src/main/index.ts:269`、`src/main/index.ts:277`。窗口可先显示，账号网络操作应等待对应 Session 的代理配置就绪。 |
+
+### 模拟器、MCP 与预览
+
+| 优先级 | 发现与影响 | 证据和修复落点 |
+| --- | --- | --- |
+| P2 | iframe 修改自己的 hash 后，地址栏和预览目标变成 iframe URL。 | 实测同一时刻地址栏为 `/frame#section`，顶层文档仍为 `/start`。`src/renderer/src/components/Simulator.tsx:189` 应只接受主框架导航；预览读取同一个 store。 |
+| P2 | 切机后的页面初始化会被第二次重置。页面拿到 `biz.navigation.setRight:ok`，右侧自定义按钮仍恢复为默认的「更多」。 | 实测切机前为 `PageAction`，切机后为 `More`。`src/renderer/src/store/simulator.ts:290` 在 reload 结束后又执行 `resetPage`；应在文档切换时统一清理旧状态。 |
+| P2 | MCP `fill` 改了输入框显示值，React 受控表单的状态仍是旧值，读取该状态提交会得到旧数据。 | 实测可见值为 `review`，React 输出仍为 `empty`。`src/main/mcp.ts:493` 应使用能触发框架变更检测的输入路径，并用表单提交值验收。 |
+| P2 | MCP `navigate` 在导航提交前返回成功，紧接着的状态或截图可以对应上一页，加载失败也无法反映到原调用。 | 实测本地页面延迟 1 秒响应，工具在 41 ms 返回 `ok`，立即读取的已提交地址仍为 `/start`。`src/main/mcp.ts:257` 应关联导航完成、失败或被取代的结果。 |
+| P2 | 同一页连续调用两次 `showActionSheet`，第二次覆盖第一次的回调。关闭第二张后第一张也不会出现。 | 实测两个请求只有第二个收到回调。`src/renderer/src/store/simulator.ts:137`、`src/renderer/src/jsapi/host.ts:320`。覆盖前返回取消结果，或将两次调用排队。 |
+| P2 | 地址栏允许的 URL 可能超过二维码容量。打开手机预览后一直显示加载动画，也没有可操作的错误提示。 | 实测 1,966 字符的本地 URL 未生成图片，加载动画持续存在；用锁定版本的 QR 编码器复核了容量异常。`src/renderer/src/components/modals/PreviewModal.tsx:23` 应清掉旧图并处理失败。 |
+| P3 | 名称为 `h5_*.html` 的业务页被当作官方启动页，页面打开后地址栏为空。 | 实测 `/h5_invoice.html`。`src/shared/url.ts:29` 应匹配两个环境明确列出的默认页。 |
+| P3 | 模拟定位接受超出地理范围的坐标，JSAPI 仍把它们作为成功结果返回。 | 源码：`src/renderer/src/components/modals/SettingsModal.tsx:49`、`src/main/settings-schema.ts:44`、`src/main/jsapi-backend.ts:185`。界面和持久化校验应统一限制纬度 ±90、经度 ±180，并保留编辑错误提示。 |
+
+### 桌面集成、发布和官网
+
+| 优先级 | 发现与影响 | 证据和修复落点 |
+| --- | --- | --- |
+| P2 | `opdev://` 集成有三处断点。macOS 包缺少 URL scheme 声明；Windows/Linux 的命令行接收逻辑只处理第二实例；文档列出的 `opdev://host/path` 也被解析为无效链接。 | 用 `plutil` 检查了现有 arm64 0.2.1 包。向本机 Electron 首次启动传入目标 `/deep`，实际打开 `/start`。直接调用解析器对短形式返回 `null`。对应 `electron-builder.yml:42`、`src/main/index.ts:238`、`src/shared/url.ts:65`。各系统安装后的外部唤起待 UAT。 |
+| P2 | Linux tar.gz 等使用默认 AppImage updater、又没有 `APPIMAGE` 的安装方式，手动检查更新会停在「检查中」。 | 源码及锁定依赖：`src/main/updater.ts:226` 先设置 checking；electron-updater 6.8.9 的 `AppImageUpdater.isUpdaterActive()` 会返回 false，`checkForUpdates()` 直接返回 null 且不发结果事件。应处理空结果并提供可用下载入口。实际 Linux 包待 UAT。 |
+| P2 | 原生 smoke 会将加载失败的页面判为通过。CI 的截图与成功退出码不能证明预期页面内容已经运行。 | 实测不可达的本机 URL，进程输出 `smoke test passed`、生成 PNG 且退出码为 0。`src/main/index.ts:361`、`src/renderer/src/components/Simulator.tsx:159`。应让 smoke 检查测试页标记并处理主框架失败。 |
+| P2 | 预发布标签也进入正式 Release 的发布步骤，只要前置构建通过，RC 就会被标记为 Latest。与实施计划中的 RC 升级验收流程冲突。 | 工作流：`.github/workflows/release.yml:7`、`.github/workflows/release.yml:287`。按 tag 区分 prerelease 和 latest，并验证 RC 更新元数据。此次未触发发布。 |
+| P3 | 官网识别出系统后，GitHub API 不可用时，「下载 Windows x64 安装版」会跳到整个 Release 页面，静态下载表同样指向 Release 页面。 | 在隔离 JS 环境运行现有官网脚本，模拟 API 请求失败并核对最终 href。`website/script.js:125`。修复时对照了源码 HTML，需同时补齐静态资产链接，并让主按钮复用对应链接。 |
+
+### 验证和遗留
+
+- 聚焦的账号、guest passport、JSAPI 文档代次和 MCP 测试共 20 项通过。全套 `pnpm format:check`、`pnpm typecheck`、`pnpm test`（118 项 Vitest、28 项 Node）、`pnpm build`、`pnpm e2e`（24 项）通过。E2E 使用独立本机端口与临时 profile。
+- 通过 Electron 鼠标输入事件点选了地址历史和 50% 缩放。DevTools 停靠时，正常、进入 macOS 全屏、退出全屏三个稳态的原生视图 bounds 与渲染层占位区一致。尚未人工核对全屏过渡中的每一帧。
+- 回归优先覆盖凭证存储与环境隔离、账号接管、授权请求期间换页、受控表单提交、切机后页面按钮，以及失败导航。CI 至少在一个有显示能力的 runner 运行正常交互 E2E，给 smoke 增加成功页与失败页断言。
+- 待 UAT：真实飞书/Lark 扫码、租户切换、签名鉴权和授权码交换、手机扫码和 PC 推送；macOS Intel、Windows/Linux 原生安装与系统协议唤起；签名、公证和实际版本升级。未提交或发布。
+
 ## 2026-11-09 — 公开文档对齐到 0.2.1
 
 **做了什么**

@@ -65,18 +65,22 @@ export class GuestPermissionPolicy {
     const requestKey = this.key(origin, scopes.join('+'))
     const existing = this.pending.get(requestKey)
     if (existing) return existing
-    const operation = confirm(origin, permission)
+    const operation: Promise<boolean> = confirm(origin, permission)
       .then((allowed) => {
+        if (this.pending.get(requestKey) !== operation) return false
         for (const scope of scopes) this.decisions.set(this.key(origin, scope), allowed)
         return allowed
       })
       .catch(() => false)
-      .finally(() => this.pending.delete(requestKey))
+      .finally(() => {
+        if (this.pending.get(requestKey) === operation) this.pending.delete(requestKey)
+      })
     this.pending.set(requestKey, operation)
     return operation
   }
 
   clear(): void {
+    this.pending.clear()
     this.decisions.clear()
   }
 

@@ -19,9 +19,7 @@ export function ClearHistoryModal() {
             type="button"
             className="btn primary"
             onClick={() => {
-              void invoke('settings:clearHistory').then((h) =>
-                useApp.setState((s) => ({ settings: { ...s.settings, urlHistory: h } }))
-              )
+              void invoke('settings:clearHistory')
               close()
             }}
           >

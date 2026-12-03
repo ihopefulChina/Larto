@@ -15,6 +15,7 @@ import { HttpError, requestJson } from './http'
 import { createLogger } from './logger'
 import { summarizeErrorForLog } from './log-summary'
 import { applyProxyToSession } from './proxy'
+import { passportCookiePair } from './guest-passport'
 import { canCommitAccountWork, canStartAccountRefresh } from './account-work'
 import {
   brandMatchesEnv,
@@ -34,13 +35,34 @@ const log = createLogger('account')
 const LOGIN_TIMEOUT_MS = 180_000
 
 /** Encrypted-at-rest persisted form. Secrets are `safeStorage` ciphertext (base64). */
+const TenantSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  avatar: z.string().default(''),
+  brand: z.string().default(''),
+  isLogin: z.boolean().default(false),
+  userId: z.string(),
+  credentialId: z.string().default('')
+})
+const AccountSchema = z.object({
+  env: z.enum(['feishu', 'lark']),
+  user: z.object({
+    id: z.string(),
+    name: z.string(),
+    displayName: z.string().default(''),
+    avatar: z.string().default(''),
+    loginCredentialId: z.string().default('')
+  }),
+  tenant: TenantSchema,
+  tenantList: z.array(TenantSchema).default([])
+})
 const PersistedSchema = z.object({
   version: z.literal(1).default(1),
   env: z.enum(['feishu', 'lark']).nullable().default(null),
   sessionEnc: z.string().nullable().default(null),
   sessionListEnc: z.string().nullable().default(null),
   extraEnc: z.string().nullable().default(null),
-  account: z.any().nullable().default(null)
+  account: AccountSchema.nullable().default(null)
 })
 type Persisted = z.infer<typeof PersistedSchema>
 
@@ -55,6 +77,7 @@ export interface AdoptCookieSpec {
   path: string
   secure: boolean
   httpOnly: boolean
+  sameSite?: Electron.Cookie['sameSite']
   expirationDate?: number
 }
 
@@ -91,9 +114,9 @@ export function cookieHeader(secrets: Secrets): string {
  * protects it; an unsupported Linux desktop can still stay signed in for the current process.
  */
 export function hasSecureAccountStorage(platform: NodeJS.Platform = process.platform): boolean {
-  if (!safeStorage.isEncryptionAvailable()) return false
-  if (platform !== 'linux') return true
   try {
+    if (!safeStorage.isEncryptionAvailable()) return false
+    if (platform !== 'linux') return true
     const backend = safeStorage.getSelectedStorageBackend()
     return backend !== 'basic_text' && backend !== 'unknown'
   } catch {
@@ -114,6 +137,7 @@ export class AccountService extends EventEmitter<AccountEvents> {
   private secrets: Secrets | null = null
   private state: AccountState = { status: 'signedOut' }
   private accountGeneration = 0
+  private refreshSequence = 0
   private loginWindow: BrowserWindow | null = null
   private warnedMemoryOnly = false
 
@@ -154,7 +178,6 @@ export class AccountService extends EventEmitter<AccountEvents> {
     if (!secrets || this.state.status !== 'signedIn') return null
     const env = this.getEnv()
     const domain = `.${ENV_ENDPOINTS[env].domain}`
-    const far = Math.floor(Date.now() / 1000) + 180 * 24 * 3600
     return [
       {
         name: 'session',
@@ -162,8 +185,7 @@ export class AccountService extends EventEmitter<AccountEvents> {
         domain,
         path: '/',
         secure: true,
-        httpOnly: true,
-        expirationDate: far
+        httpOnly: true
       },
       {
         name: 'session_list',
@@ -171,10 +193,13 @@ export class AccountService extends EventEmitter<AccountEvents> {
         domain,
         path: '/',
         secure: true,
-        httpOnly: true,
-        expirationDate: far
+        httpOnly: true
       },
-      ...secrets.extra
+      ...secrets.extra.map((c) => {
+        if (c.name === 'session') return { ...c, value: secrets.session }
+        if (c.name === 'session_list') return { ...c, value: secrets.sessionList.join('_') }
+        return c
+      })
     ]
   }
 
@@ -195,7 +220,7 @@ export class AccountService extends EventEmitter<AccountEvents> {
     const persisted = this.store.get()
     if (!persisted.sessionEnc || !persisted.sessionListEnc || !persisted.account || !persisted.env)
       return
-    if (persisted.env !== this.getEnv()) return
+    if (persisted.env !== this.getEnv() || persisted.account.env !== persisted.env) return
     if (!hasSecureAccountStorage()) {
       // A session written while a real keyring was available must not be handed to Linux's
       // `basic_text` fallback (nor should old basic-text data remain on disk).
@@ -209,11 +234,7 @@ export class AccountService extends EventEmitter<AccountEvents> {
         sessionList: decrypt(persisted.sessionListEnc).split('_').filter(Boolean),
         extra: parseExtra(persisted.extraEnc)
       }
-      this.state = { status: 'signedIn', account: persisted.account as AccountInfo }
-      // Validate lazily so startup is never blocked by the network.
-      void this.refresh().catch((err) =>
-        log.warn('refresh after restore failed', summarizeErrorForLog(err))
-      )
+      this.state = { status: 'signedIn', account: persisted.account }
     } catch (err) {
       // Keychain access can be denied transiently (unsigned builds re-prompt on every launch).
       // Stay signed out for this run but keep the file; a later launch or a fresh login fixes it.
@@ -294,14 +315,17 @@ export class AccountService extends EventEmitter<AccountEvents> {
     ) {
       return this.state
     }
-    const generation = ++this.accountGeneration
+    // A background validity check cannot supersede an explicit identity change.
+    const generation = this.accountGeneration
+    const sequence = ++this.refreshSequence
+    const current = () => sequence === this.refreshSequence && this.canCommit(generation, secrets)
     try {
       const account = await this.loadAccount(this.getEnv(), secrets, true)
-      if (!this.canCommit(generation, secrets)) return this.state
+      if (!current()) return this.state
       this.persist(account, secrets)
       this.setState({ status: 'signedIn', account })
     } catch (err) {
-      if (!this.canCommit(generation, secrets)) return this.state
+      if (!current()) return this.state
       if (isSessionExpired(err)) return this.markExpired(err)
       throw err
     }
@@ -323,8 +347,8 @@ export class AccountService extends EventEmitter<AccountEvents> {
       if (generation !== this.accountGeneration) return this.state
       const account = await this.loadAccount(env, secrets, false)
       if (generation !== this.accountGeneration) return this.state
-      this.secrets = secrets
       this.persist(account, secrets)
+      this.secrets = secrets
       this.setState({ status: 'signedIn', account })
       log.info(`signed in (${account.tenantList.length} tenant(s), env=${env})`)
     } catch (err) {
@@ -343,8 +367,11 @@ export class AccountService extends EventEmitter<AccountEvents> {
     this.accountGeneration++
     this.loginWindow?.close()
     this.secrets = null
-    this.persist(null)
-    this.setState({ status: 'signedOut' })
+    try {
+      this.persist(null)
+    } finally {
+      this.setState({ status: 'signedOut' })
+    }
     return this.state
   }
 
@@ -353,30 +380,34 @@ export class AccountService extends EventEmitter<AccountEvents> {
    * hash protocol (official tool reference §3): a page that completed its own
    * passport login hands the identity over to the tool.
    */
-  async adoptSession(secrets: Secrets): Promise<AccountState> {
+  async adoptSession(
+    readSecrets: () => Promise<Secrets>,
+    isCurrent = () => true
+  ): Promise<AccountState> {
+    if (this.state.status === 'signingIn') throw new Error('login is in progress')
     const generation = ++this.accountGeneration
     const env = this.getEnv()
-    try {
-      const account = await this.loadAccount(env, secrets, true)
-      if (!this.canCommit(generation, secrets)) return this.state
-      this.secrets = secrets
-      this.persist(account, secrets)
-      this.setState({ status: 'signedIn', account })
-      log.info(`adopted guest session (${account.tenantList.length} tenant(s), env=${env})`)
-    } catch (err) {
-      if (!this.canCommit(generation, secrets)) return this.state
-      if (isSessionExpired(err)) return this.markExpired(err)
-      throw err
+    const secrets = await readSecrets()
+    const checkCurrent = () => {
+      if (!isCurrent() || generation !== this.accountGeneration || env !== this.getEnv())
+        throw new Error('account adoption superseded')
     }
+    checkCurrent()
+    const account = await this.loadAccount(env, secrets, true)
+    checkCurrent()
+    this.persist(account, secrets)
+    this.secrets = secrets
+    this.setState({ status: 'signedIn', account })
     return this.state
   }
 
   async switchTenant(tenantUserId: string): Promise<AccountState> {
     if (!this.secrets || this.state.status !== 'signedIn') throw new Error('not signed in')
-    const generation = ++this.accountGeneration
+    const previous = this.secrets
     const env = this.getEnv()
     const target = this.state.account.tenantList.find((t) => t.userId === tenantUserId)
     if (!target) throw new Error('unknown tenant')
+    const generation = ++this.accountGeneration
     const ep = ENV_ENDPOINTS[env]
     // Official `switchTenant`: POST { user_id, credential_id } of the *target* identity and read
     // the new `session` / `session_list` cookies from the response headers.
@@ -411,23 +442,24 @@ export class AccountService extends EventEmitter<AccountEvents> {
     // old session and the old tenant stay in place instead of drifting apart.
     const next: Secrets = {
       session: cookies.session,
-      sessionList: cookies.sessionList ?? this.secrets?.sessionList ?? [],
+      sessionList: cookies.sessionList ?? previous.sessionList,
       // The device context survives a tenant switch — the same jar issued the new session.
-      extra: this.secrets?.extra ?? []
+      extra: previous.extra
     }
     try {
       const account = await this.loadAccount(env, next, true)
       if (generation !== this.accountGeneration) return this.state
-      this.secrets = next
       this.persist(account, next)
+      this.secrets = next
       this.setState({ status: 'signedIn', account })
     } catch (err) {
       if (generation !== this.accountGeneration) return this.state
       if (!isSessionExpired(err)) throw err
-      // The *new* cookies are already dead; the old ones are most likely gone too (passport
-      // rotates the session on switch), so treat it like an expired refresh.
-      this.secrets = next
-      return this.refresh()
+      // Passport may have rotated the old credentials. Revalidate the displayed identity
+      // without installing the rejected tenant's session, even if the recheck goes offline.
+      const state = await this.refresh()
+      if (generation !== this.accountGeneration || state.status !== 'signedIn') return state
+      throw err
     }
     return this.state
   }
@@ -449,8 +481,11 @@ export class AccountService extends EventEmitter<AccountEvents> {
         ? this.state.account
         : null
     this.secrets = null
-    this.persist(null)
-    this.setState(previous ? { status: 'expired', account: previous } : { status: 'signedOut' })
+    try {
+      this.persist(null)
+    } finally {
+      this.setState(previous ? { status: 'expired', account: previous } : { status: 'signedOut' })
+    }
     return this.state
   }
 
@@ -577,23 +612,24 @@ export class AccountService extends EventEmitter<AccountEvents> {
         )
       })
       win.webContents.on('did-navigate', (_e, url) => {
-        if (!isSuccessPage(url)) return
-        void ses.cookies.get({}).then((cookies) => {
-          const sessionCookie = cookies.find((c) => c.name === 'session')?.value
-          const listCookie = cookies.find((c) => c.name === 'session_list')?.value
-          if (!sessionCookie || !listCookie) {
-            finish(() => reject(new Error('get session error')))
-            return
-          }
-          const extra = captureExtraCookies(cookies, ENV_ENDPOINTS[env].domain)
-          finish(() =>
-            resolve({
-              session: sessionCookie,
-              sessionList: listCookie.split('_').filter(Boolean),
-              extra
-            })
-          )
-        })
+        if (!isSuccessPage(url, env)) return
+        void ses.cookies
+          .get({})
+          .then((cookies) => {
+            const pair = passportCookiePair(cookies, env)
+            if (!pair) {
+              finish(() => reject(new Error('get session error')))
+              return
+            }
+            const extra = captureExtraCookies(cookies, ENV_ENDPOINTS[env].domain)
+            finish(() =>
+              resolve({
+                ...pair,
+                extra
+              })
+            )
+          })
+          .catch((err) => finish(() => reject(err)))
       })
       win.once('ready-to-show', () => win.show())
       win.on('closed', () => {
@@ -675,9 +711,11 @@ function parseExtra(enc: string | null): AdoptCookieSpec[] {
   }
 }
 
-function isSuccessPage(url: string): boolean {
+function isSuccessPage(url: string, env: FeishuEnv): boolean {
   try {
-    return new URL(url).pathname.endsWith('success.html')
+    const page = new URL(url)
+    const target = new URL(ENV_ENDPOINTS[env].loginSuccessPage)
+    return page.origin === target.origin && page.pathname === target.pathname
   } catch {
     return false
   }

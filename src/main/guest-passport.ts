@@ -3,11 +3,12 @@
  * (official tool reference §3 BaseWindow + §4.4 guest session):
  * requests the H5 page itself sends to the passport/open-platform auth
  * endpoints get the signed-in account's session cookies injected at the
- * header layer (the guest partition's own cookie jar is deliberately not
- * logged in) and are marked with `X-Device-Info: platform=websdk`.
+ * header layer in addition to the guest's mirrored cookies and are marked with `X-Device-Info: platform=websdk`.
  *
  * Pure functions only (no Electron imports) so they stay unit-testable.
  */
+import type { FeishuEnv } from '@shared/settings'
+import type { Cookie } from 'electron'
 import { ENV_ENDPOINTS } from '@shared/constants'
 
 /**
@@ -32,20 +33,32 @@ const PASSPORT_API_PATHS: readonly string[] = [
  * host, the accounts host (where the web session actually lives — the OAuth
  * authorize flow lands there after open.* delegates to it) and the open host.
  */
-export function passportApiOrigins(): string[] {
-  return Object.values(ENV_ENDPOINTS).flatMap((ep) => [ep.passport, ep.accounts, ep.open])
+export function passportApiOrigins(env: FeishuEnv): string[] {
+  const ep = ENV_ENDPOINTS[env]
+  return [ep.passport, ep.accounts, ep.open]
 }
 
-/** Hostnames of the passport + accounts origins (for cookie-domain matching). */
-export function passportHosts(): string[] {
-  return [
-    ...new Set(
-      Object.values(ENV_ENDPOINTS).flatMap((ep) => [
-        new URL(ep.passport).hostname,
-        new URL(ep.accounts).hostname
-      ])
-    )
-  ]
+/** Select both credentials from the same cookie scope within the current brand. */
+export function findPassportCookies(cookies: Cookie[], env: FeishuEnv): [Cookie, Cookie] | null {
+  const ep = ENV_ENDPOINTS[env]
+  const scopes = [new URL(ep.accounts).hostname, new URL(ep.passport).hostname, ep.domain]
+  for (const scope of scopes) {
+    const matches = cookies.filter((c) => c.domain?.replace(/^\./, '') === scope && c.value)
+    for (const first of matches.filter((c) => c.name === 'session')) {
+      const list = matches.find(
+        (c) => c.name === 'session_list' && c.path === first.path && c.domain === first.domain
+      )
+      if (list) return [first, list]
+    }
+  }
+  return null
+}
+
+export function passportCookiePair(cookies: Cookie[], env: FeishuEnv) {
+  const pair = findPassportCookies(cookies, env)
+  return pair
+    ? { session: pair[0].value, sessionList: pair[1].value.split('_').filter(Boolean) }
+    : null
 }
 
 /** True when the URL is one of the passport endpoints the official tool rewrites. */
@@ -85,12 +98,16 @@ export function rewriteCookieHeader(existing: string | undefined, accountCookie:
  * A missing or different session still triggers the official strip-and-splice.
  */
 export function mergeCookieHeader(existing: string | undefined, accountCookie: string): string {
-  const sessionOf = (h: string): string | null => {
-    const m = /(?:^|;\s*)session=([^;]*)/.exec(h)
-    return m && m[1] !== undefined ? m[1] : null
-  }
-  const current = sessionOf(existing ?? '')
-  const incoming = sessionOf(accountCookie)
-  if (current !== null && incoming !== null && current === incoming) return existing ?? ''
+  const credentials = existing
+    ?.split(';')
+    .map((pair) => pair.trim())
+    .filter((pair) => /^(session|session_list)=/.test(pair))
+  const expected = accountCookie.split(';').map((pair) => pair.trim())
+  if (
+    existing &&
+    credentials?.length === expected.length &&
+    expected.every((pair) => credentials.includes(pair))
+  )
+    return existing
   return rewriteCookieHeader(existing, accountCookie)
 }

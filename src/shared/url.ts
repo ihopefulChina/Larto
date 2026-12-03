@@ -1,4 +1,4 @@
-import { DEFAULT_PAGE_PATTERN } from './constants'
+import { ENV_ENDPOINTS } from './constants'
 import { MAX_URL_LENGTH } from './settings'
 
 /**
@@ -12,7 +12,7 @@ export function normalizeUrl(input: string): string | null {
   const candidate =
     /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) || /^(about|data|blob|file):/i.test(trimmed)
       ? trimmed
-      : `http://${trimmed}`
+      : `http://${trimmed}`.slice(0, MAX_URL_LENGTH)
   try {
     const parsed = new URL(candidate)
     if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && !parsed.hostname)
@@ -23,10 +23,32 @@ export function normalizeUrl(input: string): string | null {
   }
 }
 
+/** Hosts that refer to this machine and need substitution for phone preview. */
+export function isLocalPreviewUrl(url: string): boolean {
+  try {
+    const target = new URL(url)
+    const host = target.hostname.replace(/\.$/, '')
+    return (
+      /^https?:$/.test(target.protocol) &&
+      (host === 'localhost' ||
+        host.endsWith('.localhost') ||
+        /^127\.\d+\.\d+\.\d+$/.test(host) ||
+        host === '0.0.0.0' ||
+        host === '[::1]' ||
+        host === '[::]')
+    )
+  } catch {
+    return false
+  }
+}
+
 /** Official default pages are hidden from the address bar. */
 export function isDefaultPage(url: string): boolean {
   try {
-    return DEFAULT_PAGE_PATTERN.test(new URL(url).pathname)
+    const page = new URL(url)
+    return Object.values(ENV_ENDPOINTS).some(
+      ({ defaultPage }) => page.origin + page.pathname === defaultPage
+    )
   } catch {
     return false
   }
@@ -61,9 +83,14 @@ export function parseOpdevDeepLink(raw: string): string | null {
   try {
     const parsed = new URL(raw)
     const query = parsed.searchParams.get('url')
-    if (query && /^https?:\/\//i.test(query)) return query
+    if (parsed.hostname === 'open' && query !== null) {
+      const target = new URL(query)
+      return /^https?:$/.test(target.protocol) ? target.href : null
+    }
     const candidate = decodeURIComponent(`${parsed.host}${parsed.pathname}`.replace(/^\/*/, ''))
-    if (/^https?:\/\//i.test(candidate)) return candidate
+    if (/^https?:\/\//i.test(candidate)) return new URL(candidate).href
+    if (parsed.host && parsed.hostname !== 'open' && !parsed.username && !parsed.password)
+      return new URL('https://' + parsed.host + parsed.pathname + parsed.search + parsed.hash).href
   } catch {
     /* fall through */
   }

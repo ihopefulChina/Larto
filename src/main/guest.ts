@@ -1,25 +1,18 @@
 import { join } from 'node:path'
 import { EventEmitter } from 'node:events'
 import { isIP } from 'node:net'
-import {
-  app,
-  dialog,
-  session,
-  webContents,
-  type Cookie,
-  type WebContents,
-  type WebPreferences
-} from 'electron'
+import { app, dialog, session, webContents, type WebContents, type WebPreferences } from 'electron'
 import { findDevice, guestViewport, type DeviceSpec } from '@shared/devices'
-import { GUEST_PARTITION } from '@shared/constants'
+import type { FeishuEnv } from '@shared/settings'
+import { GUEST_PARTITION, ENV_ENDPOINTS } from '@shared/constants'
 import { createLatestWinsQueue } from './cdp-queue'
 import type { AdoptCookieSpec } from './account'
-import { summarizeErrorForLog } from './log-summary'
+import { consentBroker } from './consent'
 import {
   isPassportApiUrl,
   mergeCookieHeader,
   passportApiOrigins,
-  passportHosts
+  passportCookiePair
 } from './guest-passport'
 import { clearNativeResources, installNativeResourceProtocol } from './native-resources'
 import { createLogger } from './logger'
@@ -87,12 +80,28 @@ class GuestManager extends EventEmitter<GuestEvents> {
   private accountCookieProvider: (() => string | null) | null = null
   /** Account login cookies for guest-jar adoption (Chrome parity), wired from index.ts. */
   private adoptProvider: (() => AdoptCookieSpec[] | null) | null = null
-  private adoptedKeys: string[] = []
+  partition = GUEST_PARTITION
+  private readonly adoptedCookies = new Map<string, { url: string; name: string }>()
+  private cookieSync: Promise<void> = Promise.resolve()
+  private currentEnv: () => FeishuEnv = () => 'feishu'
+  async configureSession(protectedStorage: boolean, env: () => FeishuEnv): Promise<void> {
+    this.currentEnv = env
+    if (protectedStorage) return
+    this.partition = 'h5-guest-memory'
+    // Earlier releases copied login and device cookies into the persistent jar even in memory-only mode.
+    await session.fromPartition(GUEST_PARTITION).clearData({
+      dataTypes: ['cookies'],
+      origins: Object.values(ENV_ENDPOINTS).map((ep) => ep.passport),
+      originMatchingMode: 'origin-in-all-contexts'
+    })
+  }
   /**
    * Official `debugAccountInfo` equivalent: when enabled, guest passport requests prefer the
    * guest partition's own page-login session (adopted via the `#mode=debug` hash protocol).
    */
   private preferGuestSession: () => boolean = () => false
+  private cookieReadGeneration = 0
+  private guestCookieEnv: FeishuEnv | null = null
   private guestCookieHeader: string | null = null
   private guestCookieRefreshTimer: NodeJS.Timeout | null = null
   private activeReload: {
@@ -127,40 +136,47 @@ class GuestManager extends EventEmitter<GuestEvents> {
    * partition so every request carries them the way a browser jar would. A null provider result
    * (signed out) removes what was adopted.
    */
-  async adoptAccountCookies(): Promise<void> {
-    const specs = this.adoptProvider?.() ?? null
-    const ses = session.fromPartition(GUEST_PARTITION)
-    if (!specs || specs.length === 0) {
-      for (const key of this.adoptedKeys) {
-        const [name, domain, path] = key.split('|')
-        if (!name || !domain) continue
-        await ses.cookies
-          .remove(`https://${domain.replace(/^\./, '')}${path || '/'}`, name)
-          .catch(() => undefined)
-      }
-      this.adoptedKeys = []
-      return
-    }
-    const keys: string[] = []
-    for (const spec of specs) {
-      try {
-        await ses.cookies.set({
-          url: `https://${spec.domain.replace(/^\./, '')}${spec.path || '/'}`,
-          name: spec.name,
-          value: spec.value,
-          domain: spec.domain,
-          path: spec.path || '/',
-          secure: spec.secure,
-          httpOnly: spec.httpOnly,
-          ...(spec.expirationDate ? { expirationDate: spec.expirationDate } : {})
-        })
-        keys.push(`${spec.name}|${spec.domain}|${spec.path || '/'}`)
-      } catch (err) {
-        log.warn('could not adopt account cookie', summarizeErrorForLog(err))
-      }
-    }
-    this.adoptedKeys = keys
-    if (keys.length) log.info(`adopted ${keys.length} account cookies into the guest jar`)
+  adoptAccountCookies(): Promise<void> {
+    this.guestCookieHeader = null
+    this.cookieReadGeneration++
+    const specs = this.adoptProvider?.() ?? []
+    const sync = this.cookieSync
+      .catch(() => undefined)
+      .then(async () => {
+        const jar = session.fromPartition(this.partition).cookies
+        const wanted = new Map(
+          specs.map((spec) => [JSON.stringify([spec.domain, spec.path, spec.name]), spec])
+        )
+        for (const [key, old] of this.adoptedCookies) {
+          if (wanted.has(key)) continue
+          await jar.remove(old.url, old.name)
+          this.adoptedCookies.delete(key)
+        }
+        for (const [key, spec] of wanted) {
+          const url = 'https://' + spec.domain.replace(/^\./, '') + (spec.path || '/')
+          // AccountService restores the protected credentials on launch. Keep its mirror
+          // session-scoped, including device-binding cookies.
+          const { domain, name, value, path, secure, httpOnly, sameSite } = spec
+          await jar.set({
+            url,
+            name,
+            value,
+            path,
+            secure,
+            httpOnly,
+            sameSite,
+            ...(domain.startsWith('.') ? { domain } : {})
+          })
+          this.adoptedCookies.set(key, { url, name: spec.name })
+        }
+        if (this.cookieSync === sync) await this.refreshGuestSessionCookie()
+      })
+    this.cookieSync = sync
+    return sync
+  }
+
+  waitForCookieSync(): Promise<void> {
+    return this.cookieSync
   }
 
   /** Wires the "use the page-login identity" toggle (official debugAccountInfo). */
@@ -171,22 +187,15 @@ class GuestManager extends EventEmitter<GuestEvents> {
   /** Latest `session`/`session_list` cookies of the guest partition, as a header string. */
   private async refreshGuestSessionCookie(): Promise<void> {
     try {
-      const ses = session.fromPartition(GUEST_PARTITION)
-      const cookies = await ses.cookies.get({})
-      const hosts = passportHosts()
-      const inPassport = (c: Cookie): boolean => {
-        const d = c.domain
-        return !!d && hosts.some((h) => d === h || d === `.${h}` || d.endsWith(h))
-      }
-      const latest = (name: string): string | null => {
-        const best = cookies
-          .filter((c) => c.name === name && inPassport(c) && c.value)
-          .sort((a, b) => (b.expirationDate ?? 0) - (a.expirationDate ?? 0))[0]
-        return best?.value ?? null
-      }
-      const s = latest('session')
-      const l = latest('session_list')
-      this.guestCookieHeader = s && l ? `session=${s}; session_list=${l}` : null
+      const env = this.currentEnv()
+      const generation = ++this.cookieReadGeneration
+      const cookies = await session.fromPartition(this.partition).cookies.get({})
+      const pair = passportCookiePair(cookies, env)
+      if (generation !== this.cookieReadGeneration || env !== this.currentEnv()) return
+      this.guestCookieEnv = env
+      this.guestCookieHeader = pair
+        ? `session=${pair.session}; session_list=${pair.sessionList.join('_')}`
+        : null
     } catch (err) {
       log.warn('could not read guest partition session cookies', err)
     }
@@ -196,7 +205,12 @@ class GuestManager extends EventEmitter<GuestEvents> {
     if (this.guestCookieRefreshTimer) return
     this.guestCookieRefreshTimer = setTimeout(() => {
       this.guestCookieRefreshTimer = null
-      void this.refreshGuestSessionCookie()
+      const sync = this.cookieSync
+      void sync
+        .then(() => {
+          if (this.cookieSync === sync) return this.refreshGuestSessionCookie()
+        })
+        .catch(() => undefined)
     }, 200)
   }
   private readonly consoleBuffer: ConsoleEntry[] = []
@@ -227,7 +241,7 @@ class GuestManager extends EventEmitter<GuestEvents> {
       }
     })
 
-    const guestSession = session.fromPartition(GUEST_PARTITION)
+    const guestSession = session.fromPartition(this.partition)
     installNativeResourceProtocol(guestSession)
     // Track the guest partition's own passport session (page logins) for the debug identity.
     void this.refreshGuestSessionCookie()
@@ -254,16 +268,16 @@ class GuestManager extends EventEmitter<GuestEvents> {
       }
       callback(changed ? { responseHeaders: headers } : {})
     })
-    // Passport request rewriting (official §3 BaseWindow / §4.4 guest session): the guest
-    // partition is never signed in, so page-issued requests to the passport endpoints get the
-    // account session spliced into the Cookie header and the websdk device marker.
+    // Match passport routes only for the active brand, including page-login identity mode.
     guestSession.webRequest.onBeforeSendHeaders((details, callback) => {
       const headers = { ...details.requestHeaders }
-      if (isPassportApiUrl(details.url, passportApiOrigins())) {
+      if (isPassportApiUrl(details.url, passportApiOrigins(this.currentEnv()))) {
         headers['X-Device-Info'] = 'platform=websdk'
         // Debug identity (official debugAccountInfo): the page-login session wins when enabled.
         const cookie =
-          (this.preferGuestSession() ? this.guestCookieHeader : null) ??
+          (this.preferGuestSession() && this.guestCookieEnv === this.currentEnv()
+            ? this.guestCookieHeader
+            : null) ??
           this.accountCookieProvider?.() ??
           null
         if (cookie) {
@@ -333,8 +347,13 @@ class GuestManager extends EventEmitter<GuestEvents> {
     this.attachError = null
     this.consoleBuffer.length = 0
 
-    contents.on('did-navigate', (_e, url) => this.setUrl(url))
-    contents.on('did-navigate-in-page', (_e, url) => this.setUrl(url))
+    contents.on('did-navigate', (_e, url) => {
+      consentBroker.cancelAll()
+      this.setUrl(url)
+    })
+    contents.on('did-navigate-in-page', (_e, url, main) => {
+      if (main) this.setUrl(url)
+    })
     contents.on('page-title-updated', (_e, title) => {
       this.lastTitle = title
       this.emit('title', title)
@@ -354,7 +373,10 @@ class GuestManager extends EventEmitter<GuestEvents> {
     contents.on('did-fail-load', (_e, code, description, url, isMainFrame) => {
       if (isMainFrame && code !== -3) this.emit('loadFailed', { url, code, description })
     })
-    contents.on('render-process-gone', (_e, details) => log.error('guest renderer gone', details))
+    contents.on('render-process-gone', (_e, details) => {
+      if (this.guest === contents) consentBroker.cancelAll()
+      log.error('guest renderer gone', details)
+    })
     contents.on('destroyed', () => {
       if (this.guest === contents) this.detach()
     })
@@ -387,6 +409,7 @@ class GuestManager extends EventEmitter<GuestEvents> {
 
   private detach(): void {
     if (!this.guest) return
+    consentBroker.cancelAll()
     // Any CDP operation completing for the old guest is stale and must not acknowledge a command
     // that targets the replacement guest.
     this.emulationGeneration++
@@ -397,11 +420,34 @@ class GuestManager extends EventEmitter<GuestEvents> {
     this.emit('detached')
   }
 
-  markRendererReady(webContentsId: number): void {
+  async markRendererReady(webContentsId: number): Promise<void> {
     const contents = webContents.fromId(webContentsId)
     if (!contents || contents !== this.guest || contents.isDestroyed()) {
       throw new Error(`webContents ${webContentsId} is not the active guest`)
     }
+    // Electron can settle the renderer's loadURL promise on the initial about:blank
+    // while the first real main-frame navigation is still provisional.
+    if (contents.isLoadingMainFrame()) {
+      await new Promise<void>((resolve, reject) => {
+        const cleanup = () => {
+          contents.off('did-stop-loading', onStop)
+          contents.off('destroyed', onDestroyed)
+        }
+        const onStop = () => {
+          if (contents.isLoadingMainFrame()) return
+          cleanup()
+          resolve()
+        }
+        const onDestroyed = () => {
+          cleanup()
+          reject(new Error('guest destroyed during startup navigation'))
+        }
+        contents.on('did-stop-loading', onStop)
+        contents.once('destroyed', onDestroyed)
+      })
+    }
+    if (contents !== this.guest || contents.isDestroyed())
+      throw new Error('startup guest was replaced')
     if (this.rendererReady) return
     this.rendererReady = true
     this.attachError = null
@@ -592,10 +638,14 @@ class GuestManager extends EventEmitter<GuestEvents> {
    * queue: a newer generation aborts the old waiter, stops its navigation, then starts and waits
    * for one fresh load cycle of its own.
    */
-  private reloadAndWait(contents: WebContents, generation: number): Promise<void> {
+  private reloadAndWait(
+    contents: WebContents,
+    generation: number,
+    requireLoaded = false
+  ): Promise<void> {
     const task = this.reloadQueue
       .catch(() => undefined)
-      .then(() => this.runReload(contents, generation))
+      .then(() => this.runReload(contents, generation, requireLoaded))
     this.reloadQueue = task.then(
       () => undefined,
       () => undefined
@@ -615,7 +665,12 @@ class GuestManager extends EventEmitter<GuestEvents> {
     }
   }
 
-  private async runReload(contents: WebContents, generation: number): Promise<void> {
+  private async runReload(
+    contents: WebContents,
+    generation: number,
+    requireLoaded: boolean
+  ): Promise<void> {
+    if (contents !== this.contents) throw new Error('guest was replaced before reload')
     if (generation !== this.emulationGeneration) throw new Error('device reload was superseded')
     const controller = new AbortController()
     const active = { generation, contents, controller }
@@ -628,7 +683,7 @@ class GuestManager extends EventEmitter<GuestEvents> {
       if (controller.signal.aborted || generation !== this.emulationGeneration) {
         throw new Error('device reload was superseded')
       }
-      await this.waitForFreshReload(contents, controller.signal, generation)
+      await this.waitForFreshReload(contents, controller.signal, generation, requireLoaded)
     } finally {
       if (this.activeReload === active) this.activeReload = null
     }
@@ -668,7 +723,8 @@ class GuestManager extends EventEmitter<GuestEvents> {
   private waitForFreshReload(
     contents: WebContents,
     signal: AbortSignal,
-    generation: number
+    generation: number,
+    requireLoaded: boolean
   ): Promise<void> {
     return new Promise((resolve, reject) => {
       let settled = false
@@ -692,6 +748,7 @@ class GuestManager extends EventEmitter<GuestEvents> {
         details: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>
       ) => {
         if (details.isMainFrame && !details.isSameDocument) {
+          if (started && requireLoaded) return settle(new Error('page reload was superseded'))
           started = true
           log.debug(`device reload main navigation started generation=${generation}`)
         }
@@ -702,8 +759,8 @@ class GuestManager extends EventEmitter<GuestEvents> {
       }
       const onFail = (
         _event: Electron.Event,
-        _errorCode: number,
-        _errorDescription: string,
+        errorCode: number,
+        errorDescription: string,
         _validatedURL: string,
         isMainFrame: boolean
       ) => {
@@ -712,7 +769,12 @@ class GuestManager extends EventEmitter<GuestEvents> {
         )
         // The emulation is already applied. A main-frame network error still completes this
         // reload attempt and the normal guest failure UI reports the page error.
-        if (started && isMainFrame) settle()
+        if (started && isMainFrame)
+          settle(
+            requireLoaded
+              ? new Error(`page reload failed: ${errorDescription} (${errorCode})`)
+              : undefined
+          )
       }
       const onDestroyed = () => settle(new Error('guest was destroyed while reloading'))
       const onAbort = () => settle(new Error('device reload was superseded'))
@@ -828,9 +890,18 @@ class GuestManager extends EventEmitter<GuestEvents> {
     return applied === true
   }
 
+  reloadPage(contents: WebContents): Promise<void> {
+    if (this.contents !== contents || !this.rendererReady)
+      throw new Error('guest is not ready to reload')
+    return this.reloadAndWait(contents, this.emulationGeneration, true)
+  }
+
   async clearCache(webContentsId: number): Promise<void> {
-    const contents = webContents.fromId(webContentsId)
-    const ses = contents?.session ?? session.fromPartition(GUEST_PARTITION)
+    const contents = this.contents
+    if (!contents || contents.id !== webContentsId || !this.rendererReady)
+      throw new Error('guest is not ready to clear site data')
+    this.permissions.clear()
+    const ses = contents.session
     await ses.clearCache()
     await ses.clearStorageData()
     await ses.clearCodeCaches({})
@@ -840,6 +911,7 @@ class GuestManager extends EventEmitter<GuestEvents> {
     // survives a cache clear (Chrome keeps its jar too).
     await this.adoptAccountCookies()
     log.info('guest cache cleared')
+    await this.reloadPage(contents)
   }
 
   consoleEntries(limit = 100, level?: ConsoleEntry['level']): ConsoleEntry[] {

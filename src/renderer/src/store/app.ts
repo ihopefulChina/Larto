@@ -3,7 +3,13 @@ import { create } from 'zustand'
 import type { AccountState } from '@shared/account'
 import { rectsOverlap } from '@shared/ide-split'
 import { resolveLanguage, translate, type I18nKey } from '@shared/i18n'
-import type { AccessConsentPrompt, AppInfo, UpdateState } from '@shared/ipc'
+import type {
+  AccessConsentPrompt,
+  AppInfo,
+  IpcEventChannel,
+  IpcEvents,
+  UpdateState
+} from '@shared/ipc'
 import {
   DEFAULT_SETTINGS,
   type ResolvedLanguage,
@@ -72,38 +78,38 @@ export const useApp = create<AppState>((set, get) => ({
 
   async init() {
     if (!initPromise) {
+      const subscriptions: Array<() => void> = []
       initPromise = (async () => {
-        const [settings, theme, account, update, info, mcp] = await Promise.all([
-          invoke('settings:get'),
-          invoke('theme:resolve'),
-          invoke('account:getState'),
-          invoke('update:getState'),
-          invoke('app:getInfo'),
-          invoke('mcp:getStatus')
-        ])
-        set({
-          settings,
-          dark: theme.dark,
-          lang: resolveLanguage(settings.language, systemLocale),
-          account,
-          update,
-          info,
-          mcp,
-          ready: true
-        })
-        on('settings:changed', (s) => {
+        // Subscribe before requesting snapshots. Startup proxy rollback and account refresh can
+        // publish while another initial IPC request is still pending.
+        const seen = new Set<IpcEventChannel>()
+        const subscribe = <C extends IpcEventChannel>(
+          channel: C,
+          listener: (payload: IpcEvents[C]) => void
+        ) => {
+          subscriptions.push(
+            on(channel, (payload) => {
+              seen.add(channel)
+              listener(payload)
+            })
+          )
+        }
+        subscribe('settings:changed', (s) => {
           settingsRevision += 1
           set({ settings: s, lang: resolveLanguage(s.language, systemLocale) })
-          void invoke('mcp:getStatus').then((m) => set({ mcp: m }))
+          const revision = settingsRevision
+          void invoke('mcp:getStatus').then((mcp) => {
+            if (revision === settingsRevision) set({ mcp })
+          })
         })
-        on('jsapi:consentClosed', ({ id }) => {
+        subscribe('jsapi:consentClosed', ({ id }) => {
           const { consent, modal } = get()
           if (consent?.id !== id) return
           set({ consent: null, modal: modal === 'consent' ? null : modal })
         })
-        on('theme:changed', ({ dark }) => set({ dark }))
-        on('account:changed', (account) => set({ account }))
-        on('update:state', (update) => {
+        subscribe('theme:changed', ({ dark }) => set({ dark }))
+        subscribe('account:changed', (account) => set({ account }))
+        subscribe('update:state', (update) => {
           set({ update })
           // Only good news interrupts the user. Errors from the silent startup check (offline,
           // proxy…) stay in the state and show up when the dialog is opened from the menu, which
@@ -116,8 +122,29 @@ export const useApp = create<AppState>((set, get) => ({
           )
             get().openModal('update')
         })
-        on('jsapi:consent', (consent) => set({ consent, modal: 'consent' }))
+        subscribe('jsapi:consent', (consent) => set({ consent, modal: 'consent' }))
+        const [settings, theme, account, update, info, mcp] = await Promise.all([
+          invoke('settings:get'),
+          invoke('theme:resolve'),
+          invoke('account:getState'),
+          invoke('update:getState'),
+          invoke('app:getInfo'),
+          invoke('mcp:getStatus')
+        ])
+        const current = get()
+        const initialSettings = seen.has('settings:changed') ? current.settings : settings
+        set({
+          settings: initialSettings,
+          dark: seen.has('theme:changed') ? current.dark : theme.dark,
+          lang: resolveLanguage(initialSettings.language, systemLocale),
+          account: seen.has('account:changed') ? current.account : account,
+          update: seen.has('update:state') ? current.update : update,
+          info,
+          mcp: seen.has('settings:changed') ? current.mcp : mcp,
+          ready: true
+        })
       })().catch((err) => {
+        subscriptions.forEach((unsubscribe) => unsubscribe())
         initPromise = null
         throw err
       })

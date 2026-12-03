@@ -20,6 +20,10 @@ interface Pending {
  * page never receives a stale answer.
  */
 export class ConsentBroker {
+  private generation = 0
+  get revision(): number {
+    return this.generation
+  }
   private pending = new Map<string, Pending>()
 
   ask(info: AccessConsentInfo): Promise<boolean> {
@@ -49,6 +53,7 @@ export class ConsentBroker {
 
   /** Guest navigated or the document was replaced: refuse every open prompt. */
   cancelAll(): void {
+    this.generation++
     for (const id of [...this.pending.keys()]) this.settle(id, false, 'cancelled')
   }
 

@@ -47,12 +47,17 @@ function paramMatches(rule: MockParamRule, params: Record<string, unknown>): boo
   }
 }
 
+export function requiresRealAuth(method: string): boolean {
+  return method === 'config' || method === 'requestAuthCode' || method === 'requestAccess'
+}
+
 /** First enabled rule whose apiName matches and every paramRule hits, or null. */
 export function matchMockRule(
   rules: readonly MockRule[],
   method: string,
   params: Record<string, unknown>
 ): MockHit | null {
+  if (requiresRealAuth(method)) return null
   for (const rule of rules) {
     if (!rule.enable || rule.apiName !== method) continue
     if (!rule.paramRules.every((p) => paramMatches(p, params))) continue
@@ -79,7 +84,7 @@ export function parseMockRules(value: unknown): MockRule[] {
     if (!raw || typeof raw !== 'object') continue
     const r = raw as Record<string, unknown>
     const apiName = typeof r['apiName'] === 'string' ? r['apiName'].trim() : ''
-    if (!apiName) continue
+    if (!apiName || requiresRealAuth(apiName)) continue
     const paramRules: MockParamRule[] = Array.isArray(r['paramRules'])
       ? r['paramRules']
           .map((p) => {

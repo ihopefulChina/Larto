@@ -39,9 +39,9 @@
 
 ## 1. 现状快照（更新于 2026-11-09）
 
-- 当前版本 **0.2.1**（根包与 `larto-mcp` 一致）。`src/` 约 1.2 万行 TS/TSX。官网与 CHANGELOG 已是 0.2.1；公开 README、SECURITY 与本文件此前仍写 0.1.8，2026-11-09 已对齐。
+- 当前桌面端和 `larto-mcp` 版本均为 **0.2.2**。版本变更见 `CHANGELOG.md`，发布验证见 `docs/progress.md`。
 - 窗口拖动只在顶栏。模拟器列、状态栏、导航标题不是拖拽区（0.2.1 为修弹层点击吞事件而移除）。机型与缩放在模拟器列上方的工具条，不在顶栏。
-- GitHub Release v0.2.1 的打包与 `publish-release` 成功；`publish-mcp` 因 npm Trusted Publishing `ENEEDAUTH` 失败，包由维护者本机补发，registry 上 `larto-mcp` 的 latest 为 0.2.1。下次 tag 在配好 Trusted Publisher 之前仍会在该 job 失败。
+- GitHub Release v0.2.1 的打包与 `publish-release` 成功；`publish-mcp` 因 npm Trusted Publishing `ENEEDAUTH` 失败，包由维护者本机补发，当时 registry 上的 latest 为 0.2.1。每次发版分别核对 GitHub 与 npm 结果。
 - 阶段 5 清单未收口：真实登录恢复、切租户、`tt.config` / `requestAuthCode` / `requestAccess`、PC 预览推送仍待 UAT。签名与公证未做。进度里对弹层点击和 DevTools zoom/全屏错位的记录仍是「待用户确认」，本次未重跑 e2e。
 - 自动化门禁与历史验证结果以 `docs/progress.md` 最新记录为准，不要把旧快照里的用例数当成当前结果。
 
@@ -137,7 +137,7 @@ pnpm format           # prettier --write
 ### 阶段 6 — 签名、公证与自动更新 UAT（0.5–1 天，需要 Apple 开发者账号）
 
 1. 在仓库 Secrets 配置：`CSC_LINK`（Developer ID Application .p12 的 base64）、`CSC_KEY_PASSWORD`、`APPLE_ID`、`APPLE_APP_SPECIFIC_PASSWORD`、`APPLE_TEAM_ID`。没有证书时 Release 仍会产出未签名包（`CSC_IDENTITY_AUTO_DISCOVERY=false`），网站 FAQ 已写明 Gatekeeper 处理方式。
-2. 先发一个预发布：`package.json` version 改为 `0.1.0-rc.1`，打 tag `v0.1.0-rc.1` 推送 → `release.yml` 产出 dmg/zip/`latest-mac.yml`。
+2. 先发一个预发布：`package.json` version 改为 `0.1.0-rc.1`，打 tag `v0.1.0-rc.1` 推送 → `release.yml` 产出 dmg/zip/`rc-mac.yml`。
 3. 安装 rc.1；把 version 改为 `0.1.0-rc.2` 再发一次；在 rc.1 里「检查更新」→ 出现更新对话框 → 下载进度 → 「重启安装」→ 重启后版本为 rc.2。
 4. 若 `electron-updater` 报签名校验错误，说明包未签名：macOS 上自动更新**必须**签名，此时只能保留"提示前往下载"路径（`UpdateDialog` 已有 GitHub Release 链接兜底）。
 
@@ -159,7 +159,7 @@ pnpm format           # prettier --write
 5. 官网与 README 的首要任务是让开发者确认能力、安全边界并选择正确下载；系统自动识别只做推荐，始终提供完整手动下载矩阵。截图使用匿名本地示例页，不含账号、租户或内部域名。
 6. 发布前跑本文件 §5 全套、本机 macOS arm64/x64 包启动；发布后等待 CI、Release、Pages 和 npm registry 的最终状态，再记录真实结果。未签名/未公证、Windows SmartScreen、Linux keyring、真实飞书账号 UAT 均需如实披露。
 
-验收：`v0.1.1` Release 中各平台资产与 SHA-256 清单齐全，Actions 原生 smoke 通过，官网 Pages 已部署；`npm view larto-mcp@0.1.1 version` 可查。任何一项未完成都不能写成已发布。当前桌面与 MCP 包版本为 **0.2.1**。窗口拖动只在顶栏；模拟器列不再是拖拽区。没有 Developer ID 的 macOS 包检查更新时前往下载页。`larto-mcp@0.2.1` 已在 npm，但 Release 的 `publish-mcp` 仍因 Trusted Publishing 失败，配好之前不会自动发布。发布结果以 `docs/progress.md` 最新记录为准。
+验收：`v0.1.1` Release 中各平台资产与 SHA-256 清单齐全，Actions 原生 smoke 通过，官网 Pages 已部署；`npm view larto-mcp@0.1.1 version` 可查。任何一项未完成都不能写成已发布。当前桌面与 MCP 包版本为 **0.2.2**。窗口拖动只在顶栏；模拟器列不再是拖拽区。没有 Developer ID 的 macOS 包检查更新时前往下载页。`larto-mcp@0.2.1` 已在 npm，但 Release 的 `publish-mcp` 仍因 Trusted Publishing 失败，配好之前不会自动发布。发布结果以 `docs/progress.md` 最新记录为准。
 
 ### 后续（v0.2+，非必须）
 

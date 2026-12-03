@@ -2,7 +2,7 @@
   'use strict'
 
   var REPO = 'ihopefulChina/Larto'
-  var SITE_VERSION = '0.2.1'
+  var SITE_VERSION = '0.2.2'
   var RELEASES_URL = 'https://github.com/' + REPO + '/releases/tag/v' + SITE_VERSION
   var assetPatterns = {
     'mac-arm64-dmg': /-mac-arm64\.dmg$/i,
@@ -52,8 +52,8 @@
 
   function normalizePlatform(value) {
     var platform = String(value || '').toLowerCase()
-    if (/win/.test(platform)) return 'windows'
     if (/mac|darwin/.test(platform)) return 'mac'
+    if (/win/.test(platform)) return 'windows'
     if (/linux|x11/.test(platform)) return 'linux'
     return 'unknown'
   }
@@ -61,8 +61,9 @@
   function normalizeArch(architecture, bitness) {
     var arch = String(architecture || '').toLowerCase()
     var bits = String(bitness || '')
-    if (/arm|aarch/.test(arch) && (!bits || bits === '64')) return 'arm64'
-    if (/x86|amd64|x64|win64/.test(arch) && (!bits || bits === '64')) return 'x64'
+    if (bits && bits !== '64') return 'unknown'
+    if (/^(arm64|aarch64)$/.test(arch) || (arch === 'arm' && bits === '64')) return 'arm64'
+    if (/^(amd64|x64|x86_64|win64)$/.test(arch) || (arch === 'x86' && bits === '64')) return 'x64'
     return 'unknown'
   }
 
@@ -96,7 +97,10 @@
             isMobile || isIPadDesktopMode
               ? 'unknown'
               : normalizePlatform(values.platform || fallbackPlatform),
-          arch: detectedArch === 'unknown' ? fallbackArch : detectedArch
+          arch:
+            values.architecture || (values.bitness && values.bitness !== '64')
+              ? detectedArch
+              : fallbackArch
         }
       })
       .catch(function () {
@@ -115,6 +119,12 @@
   function refreshPrimaryDownload() {
     var key = preferredAssetKey(environment)
     var asset = key ? assetsByKey[key] : null
+    var fallbackLink = key && document.querySelector('[data-asset="' + key + '"]')
+    var downloadUrl = asset
+      ? asset.browser_download_url
+      : fallbackLink
+        ? fallbackLink.href
+        : RELEASES_URL
     var label = '选择适合我的版本'
     var note = 'macOS Apple Silicon / Intel · Windows x64 · Linux x64'
     var href = '#downloads'
@@ -122,7 +132,7 @@
     if (environment.platform === 'windows' && environment.arch === 'x64') {
       label = '下载 Windows x64 安装版'
       note = '已识别 Windows · x64 NSIS 安装器 · 当前未签名'
-      href = asset ? asset.browser_download_url : RELEASES_URL
+      href = downloadUrl
     } else if (environment.platform === 'windows') {
       label = '选择 Windows x64 版本'
       note =
@@ -132,7 +142,7 @@
     } else if (environment.platform === 'linux' && environment.arch === 'x64') {
       label = '下载 Linux x64 AppImage'
       note = '已识别 Linux · x64 AppImage · 另有 DEB / RPM / tar.gz'
-      href = asset ? asset.browser_download_url : RELEASES_URL
+      href = downloadUrl
     } else if (environment.platform === 'linux') {
       label = '选择 Linux x64 版本'
       note =
@@ -142,11 +152,11 @@
     } else if (environment.platform === 'mac' && environment.arch === 'arm64') {
       label = '下载 macOS Apple Silicon 版'
       note = '已识别 macOS arm64 · DMG · 包内 App 为 ad-hoc 签名，未公证'
-      href = asset ? asset.browser_download_url : RELEASES_URL
+      href = downloadUrl
     } else if (environment.platform === 'mac' && environment.arch === 'x64') {
       label = '下载 macOS Intel 版'
       note = '已识别 macOS x64 · DMG · 包内 App 为 ad-hoc 签名，未公证'
-      href = asset ? asset.browser_download_url : RELEASES_URL
+      href = downloadUrl
     } else if (environment.platform === 'mac') {
       label = '选择 Mac 芯片版本'
       note = '已识别 macOS；请选择 Apple Silicon（M 系列）或 Intel，官网不会猜测芯片'

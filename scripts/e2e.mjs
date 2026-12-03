@@ -12,11 +12,12 @@
  */
 import { execFileSync, spawn } from 'node:child_process'
 import { createServer } from 'node:http'
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { build } from 'vite'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const require = createRequire(import.meta.url)
@@ -66,6 +67,20 @@ try {
   throw err
 }
 
+const formBundle = await build({
+  configFile: false,
+  logLevel: 'silent',
+  define: { 'process.env.NODE_ENV': JSON.stringify('production') },
+  build: {
+    write: false,
+    lib: {
+      entry: resolve(ROOT, 'scripts/fixtures/controlled-form.jsx'),
+      formats: ['iife'],
+      name: 'LartoE2eForm'
+    }
+  }
+})
+const formScript = formBundle[0].output[0].code
 const page = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>larto e2e</title></head><body style="font-family:-apple-system;padding:16px"><h3 id="h">JSAPI bridge test</h3>
 <pre id="log" style="font-size:12px;white-space:pre-wrap;word-break:break-all"></pre>
@@ -81,13 +96,20 @@ if (window.WebViewJavascriptBridge) {
   WebViewJavascriptBridge.callHandler('biz.navigation.setTitle', { title: 'Bridge OK' }, (r) => log('setTitle ' + r.errMsg))
   WebViewJavascriptBridge.callHandler('device.notification.toast', { text: 'Hello from JSAPI', duration: 2 }, (r) => log('toast ' + r.errMsg))
 }
-</script></body></html>`
+</script><div id="form"></div><script src="/form.js"></script></body></html>`
 
 let pageRequests = 0
-let nextPageDelayMs = 0
+// Keep the first navigation provisional long enough to catch premature readiness on about:blank.
+let nextPageDelayMs = 450
 let delayedPageResponses = 0
 const srv = createServer((req, res) => {
-  const isTestPage = new URL(req.url ?? '/', 'http://127.0.0.1').pathname === '/e2e.html'
+  const path = new URL(req.url ?? '/', 'http://127.0.0.1').pathname
+  if (path === '/form.js') {
+    res.writeHead(200, { 'content-type': 'text/javascript' })
+    res.end(formScript)
+    return
+  }
+  const isTestPage = path === '/e2e.html'
   const requestId = isTestPage ? ++pageRequests : 0
   const send = () => {
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
@@ -106,11 +128,14 @@ const srv = createServer((req, res) => {
 }).listen(0, '127.0.0.1')
 await new Promise((r) => srv.once('listening', r))
 const PAGE_URL = `http://127.0.0.1:${srv.address().port}/e2e.html`
-// Start on the test page so the very first navigation (emulation + console capture from attach)
-// is what gets asserted; everything else in the profile stays at defaults.
+// The protocol URL must win over this saved URL, with emulation already active on the first load.
 writeFileSync(
   resolve(USER_DATA, 'settings.json'),
-  JSON.stringify({ version: 1, lastUrl: PAGE_URL, mcp: { enabled: true, port: PORT } })
+  JSON.stringify({
+    version: 1,
+    lastUrl: PAGE_URL.replace('e2e.html', 'saved.html'),
+    mcp: { enabled: true, port: PORT }
+  })
 )
 
 // A previous instance would win the single-instance lock and answer our MCP calls instead.
@@ -124,11 +149,19 @@ try {
 
 const env = { ...process.env, LARTO_USER_DATA: USER_DATA }
 delete env.ELECTRON_RUN_AS_NODE
-const app = spawn(ELECTRON_PATH, ['.'], {
-  cwd: ROOT,
-  env,
-  stdio: ['ignore', 'pipe', 'pipe']
-})
+const app = spawn(
+  ELECTRON_PATH,
+  [
+    ...(process.platform === 'darwin' ? ['--use-mock-keychain'] : []),
+    '.',
+    'opdev://open?url=' + encodeURIComponent(PAGE_URL)
+  ],
+  {
+    cwd: ROOT,
+    env,
+    stdio: ['ignore', 'pipe', 'pipe']
+  }
+)
 if (process.env.LARTO_E2E_VERBOSE) app.stdout.on('data', (d) => process.stdout.write('[app] ' + d))
 app.stderr.on('data', (d) => {
   const s = String(d)
@@ -241,6 +274,11 @@ try {
 
   const fresh = json(await tool('get_state'))
   check(
+    'cold-start protocol URL takes precedence over the saved page',
+    fresh.guest.url === PAGE_URL,
+    JSON.stringify({ expected: PAGE_URL, actual: fresh.guest.url })
+  )
+  check(
     'fresh profile defaults: iPhone 17 Pro + debugger docked',
     fresh.guest?.deviceId === 'iphone-17-pro' && fresh.showDevTools === true,
     JSON.stringify({ deviceId: fresh.guest?.deviceId, showDevTools: fresh.showDevTools })
@@ -267,8 +305,59 @@ try {
     JSON.stringify({ pageRequests, elapsed: Date.now() - deviceReloadStartedAt })
   )
   await sleep(1000)
+  const target = PAGE_URL + '?controlled#mode=debug'
+  nextPageDelayMs = 500
+  await tool('navigate', { url: target })
+  check(
+    'navigate resolves after the target document loads',
+    json(await tool('get_state')).guest.url === target &&
+      text(await tool('evaluate', { expression: 'location.href' })) === target
+  )
+  const debugEnabled = () =>
+    JSON.parse(readFileSync(resolve(USER_DATA, 'settings.json'), 'utf8')).guestDebugIdentity ===
+    true
+  for (let attempt = 0; attempt < 50 && !debugEnabled(); attempt++) await sleep(20)
+  check(
+    'full-document debug hash reaches the main process through the shell bridge',
+    debugEnabled()
+  )
+  await tool('fill', { selector: '#controlled-input', value: 'review' })
+  await tool('click', { selector: '#submit-form' })
+  check(
+    'fill updates the value submitted by a React controlled form',
+    text(await tool('evaluate', { expression: 'document.querySelector("output").textContent' })) ===
+      'review'
+  )
+  for (const [selector, value] of [
+    ['#disabled-input', 'new'],
+    ['#quantity', 'abc']
+  ]) {
+    const rejected = await rpc('tools/call', { name: 'fill', arguments: { selector, value } })
+    check('fill rejects editing ' + selector, rejected.result?.isError === true)
+  }
+  check(
+    'rejected numeric fill preserves the previous value',
+    text(await tool('evaluate', { expression: 'document.querySelector("#quantity").value' })) ===
+      '7'
+  )
+  const beforeReload = pageRequests
+  nextPageDelayMs = 350
+  await tool('reload')
+  check(
+    'reload returns with the fresh document available',
+    pageRequests > beforeReload &&
+      Number(text(await tool('evaluate', { expression: 'window.__lartoPageRequestId' }))) ===
+        pageRequests
+  )
+  const failedNavigation = await rpc('tools/call', {
+    name: 'navigate',
+    arguments: { url: 'http://127.0.0.1:1/' }
+  })
+  check(
+    'failed navigation returns an MCP error',
+    !!failedNavigation.result?.isError || !!failedNavigation.error
+  )
   await tool('navigate', { url: PAGE_URL })
-  await sleep(1500)
 
   const metrics = json(
     await tool('evaluate', {
@@ -428,8 +517,21 @@ try {
   check('theme switch reflected in state', json(await tool('get_state')).theme === 'light')
   await tool('set_theme', { mode: 'system' })
 
+  await tool('evaluate', { expression: 'localStorage.setItem("larto-check", "before")' })
+  const beforeClear = pageRequests
+  nextPageDelayMs = 350
   await tool('clear_cache')
-  await sleep(1000)
+  check(
+    'clear_cache waits for cleared storage and the new document',
+    pageRequests > beforeClear &&
+      text(
+        await tool('evaluate', {
+          expression:
+            'localStorage.getItem("larto-check") === null && window.__lartoPageRequestId === ' +
+            pageRequests
+        })
+      ) === 'true'
+  )
   check(
     'clear_cache keeps page alive',
     /larto e2e|Bridge OK/.test(text(await tool('evaluate', { expression: 'document.title' })))

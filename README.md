@@ -124,7 +124,7 @@ npx --yes larto-mcp@0.2.2 install codex
 
 安装器只合并 `larto` 条目；修改已有 JSON/TOML 前会在目标文件旁保留 `.bak`，并以同目录原子替换写入。由 dotfiles 管理的符号链接会保留，写入其真实目标。
 
-当前 npm 包是 `larto-mcp@0.2.2`。若 registry 暂时查不到该版本，先用上面的 HTTP 地址；不要改用来源不明的同名包。
+桌面版 0.2.2 对应 `larto-mcp@0.2.2`。若 npm registry 尚未显示该版本，可直接连接上面的 HTTP 地址。
 
 | 工具 | 作用 |
 | --- | --- |

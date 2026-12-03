@@ -6,6 +6,8 @@
 
 - 桌面应用和 `larto-mcp` 同步升至 0.2.2。更新 CHANGELOG、安装命令、安全说明及官网的下载链接，收录本日两轮审查修复。
 - 本地使用 0.2.2 重跑格式、类型检查、132 项 Vitest、35 项 Node 测试、构建和 34 项 Electron E2E，均通过。发布说明提取、npm 打包清单、CLI 版本及发布工作流使用的离线 smoke 页面均已验证。
+- [v0.2.2 GitHub Release](https://github.com/ihopefulChina/Larto/releases/tag/v0.2.2) 已公开并标为 Latest，标签对应 `f576fd3`。macOS arm64、Intel x64、Windows x64 和 Linux x64 的包内启动检查通过。20 个资产已上传，19 项清单摘要与 GitHub 公布的资产摘要一致，12 个官网下载入口均有对应资产。使用 `gh attestation verify` 核验了 macOS 更新元数据的构建来源。
+- [发布工作流](https://github.com/ihopefulChina/Larto/actions/runs/47042994446) 的 `publish-mcp` 返回 `ENEEDAUTH`，桌面版已发布，npm 补发需要维护者认证。在 registry 可查到 0.2.2 前，可使用桌面应用内置的 HTTP MCP 端点。
 - 真实账号登录、租户切换、JSAPI 授权交换、真机预览及用户设备上的升级仍待 UAT。
 
 ## 2026-12-03 — 复查冷启动、身份接管与自动化操作

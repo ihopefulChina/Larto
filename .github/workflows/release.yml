@@ -11,6 +11,7 @@ permissions:
   contents: read
 
 env:
+  LARTO_SMOKE_RUST_MCP: '1'
   LARTO_SMOKE_URL: data:text/html,%3Ctitle%3ELarto%20Smoke%3C%2Ftitle%3E
 
 concurrency:
@@ -88,7 +89,7 @@ jobs:
           LARTO_USER_DATA: ${{ runner.temp }}/larto-packaged-smoke-profile
         run: |
           mkdir -p "$LARTO_USER_DATA"
-          node -e "require('node:fs').writeFileSync(process.argv[1], JSON.stringify({mcp:{enabled:false},autoCheckUpdates:false,lastUrl:process.env.LARTO_SMOKE_URL}))" "$LARTO_USER_DATA/settings.json"
+          node -e "require('node:fs').writeFileSync(process.argv[1], JSON.stringify({mcp:{enabled:true},autoCheckUpdates:false,lastUrl:process.env.LARTO_SMOKE_URL}))" "$LARTO_USER_DATA/settings.json"
           ditto -x -k dist/Larto-*-mac-arm64.zip "$RUNNER_TEMP/larto-macos-arm64"
           APP="$RUNNER_TEMP/larto-macos-arm64/Larto.app"
           codesign --verify --deep --strict "$APP"
@@ -136,7 +137,7 @@ jobs:
           LARTO_USER_DATA: ${{ runner.temp }}/larto-packaged-smoke-profile
         run: |
           mkdir -p "$LARTO_USER_DATA"
-          node -e "require('node:fs').writeFileSync(process.argv[1], JSON.stringify({mcp:{enabled:false},autoCheckUpdates:false,lastUrl:process.env.LARTO_SMOKE_URL}))" "$LARTO_USER_DATA/settings.json"
+          node -e "require('node:fs').writeFileSync(process.argv[1], JSON.stringify({mcp:{enabled:true},autoCheckUpdates:false,lastUrl:process.env.LARTO_SMOKE_URL}))" "$LARTO_USER_DATA/settings.json"
           shopt -s nullglob
           archives=(release-macos/Larto-*-mac-x64.zip)
           [ "${#archives[@]}" -eq 1 ] || { echo "Expected exactly one macOS x64 ZIP"; exit 1; }
@@ -192,7 +193,7 @@ jobs:
         run: |
           $smoke = Join-Path $env:RUNNER_TEMP 'packaged-smoke.png'
           New-Item -ItemType Directory -Path $env:LARTO_USER_DATA -Force | Out-Null
-          node -e "require('node:fs').writeFileSync(process.argv[1], JSON.stringify({mcp:{enabled:false},autoCheckUpdates:false,lastUrl:process.env.LARTO_SMOKE_URL}))" (Join-Path $env:LARTO_USER_DATA 'settings.json')
+          node -e "require('node:fs').writeFileSync(process.argv[1], JSON.stringify({mcp:{enabled:true},autoCheckUpdates:false,lastUrl:process.env.LARTO_SMOKE_URL}))" (Join-Path $env:LARTO_USER_DATA 'settings.json')
           $app = Join-Path $env:RUNNER_TEMP 'larto-windows-x64'
           Expand-Archive -Path 'dist/Larto-*-windows-x64.zip' -DestinationPath $app
           node scripts/verify-packaged-sidecar.mjs (Join-Path $app 'resources/sidecar/x64/larto-sidecar.exe')
@@ -247,7 +248,7 @@ jobs:
           LARTO_USER_DATA: ${{ runner.temp }}/larto-packaged-smoke-profile
         run: |
           mkdir -p "$LARTO_USER_DATA"
-          node -e "require('node:fs').writeFileSync(process.argv[1], JSON.stringify({mcp:{enabled:false},autoCheckUpdates:false,lastUrl:process.env.LARTO_SMOKE_URL}))" "$LARTO_USER_DATA/settings.json"
+          node -e "require('node:fs').writeFileSync(process.argv[1], JSON.stringify({mcp:{enabled:true},autoCheckUpdates:false,lastUrl:process.env.LARTO_SMOKE_URL}))" "$LARTO_USER_DATA/settings.json"
           APP=$(mktemp -d "$GITHUB_WORKSPACE/dist/smoke.XXXXXX")
           tar -xzf dist/Larto-*-linux-x64.tar.gz --strip-components=1 -C "$APP"
           file "$APP/larto" | grep -q x86-64

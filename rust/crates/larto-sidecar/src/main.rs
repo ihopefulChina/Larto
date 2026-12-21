@@ -1,6 +1,25 @@
+mod mcp;
+
 use std::io::{self, BufRead, Write};
 
 fn main() {
+    let mut args = std::env::args().skip(1);
+    if args.next().as_deref() == Some("--mcp") {
+        let Some(port) = args.next().and_then(|value| value.parse::<u16>().ok()) else {
+            std::process::exit(2);
+        };
+        let Some(version) = args.next() else {
+            std::process::exit(2);
+        };
+        if let Err(error) = mcp::run(port, version) {
+            std::process::exit(if error.kind() == io::ErrorKind::AddrInUse {
+                98
+            } else {
+                1
+            });
+        }
+        return;
+    }
     // Only the trusted host selects the profile. Individual RPC calls cannot supply paths.
     let profile = std::env::var_os("LARTO_SIDECAR_DATA_DIR").map(std::path::PathBuf::from);
     let stdin = io::stdin();

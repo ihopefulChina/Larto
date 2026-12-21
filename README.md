@@ -97,7 +97,7 @@ Get-FileHash .\Larto-0.2.2-windows-x64-setup.exe -Algorithm SHA256
 
 ## MCP
 
-应用启动后在 `http://127.0.0.1:17331/mcp` 提供 Streamable HTTP MCP 服务。它只监听本机回环地址；端口与开关可在「设置」中修改。
+应用启动后在 `http://127.0.0.1:17331/mcp` 提供 Streamable HTTP MCP 服务。它只监听本机回环地址，端口与开关可在「设置」中修改。服务优先由 Rust sidecar 提供。若 sidecar 不可用或意外退出，TypeScript 会在同一端口接管新请求。现有 HTTP 和 stdio 配置无需修改。若工具调用中途断开，操作可能已经生效，重试前请先检查页面状态。
 
 支持 HTTP 的客户端可直接配置：
 
@@ -189,7 +189,8 @@ pnpm dist:linux     # Linux x64，AppImage + DEB + RPM + tar.gz
 
 目录职责：
 
-- `src/main`：窗口、登录、更新、DevTools、MCP 与系统能力。
+- `src/main`：窗口、登录、更新、DevTools、MCP 工具执行与 TypeScript 回退。
+- `rust/crates/larto-sidecar`：本机 MCP 服务与主进程使用的 JSON-RPC 服务。
 - `src/preload`：shell IPC 白名单与 guest JSAPI 桥。
 - `src/renderer`：React 工具界面与设备模拟器。
 - `src/shared`：IPC 契约、设备与设置类型。

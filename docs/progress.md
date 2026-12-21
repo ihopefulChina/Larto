@@ -2,6 +2,20 @@
 
 按时间倒序追加。每条写清：做了什么、怎么验证的、结论、遗留。不要写账号/租户/密钥。
 
+## 2026-12-21 — 在 CI 和发布包 smoke 中验证 Electron 与 Rust MCP 联通
+
+- 原有 smoke 单独检查包内 sidecar 的工具目录，启动 Electron 时则关闭 MCP。现在正常启动用例会开启 MCP，检查 `get_state` 经过同一个 Rust 子进程，且工具返回的端口、URL 和就绪状态与当前测试页一致。保留错误导航反例和独立的包内二进制检查，未改变发布条件。
+- 本机以隔离配置启动 Electron，Rust 监听时 `get_state` 成功并以 0 退出，禁用 Rust 后仍能启动 TypeScript 服务，要求 Rust 的检查按预期以 1 退出。两次均保存了截图。格式、类型、29 项 Rust 测试、sidecar 严格 Clippy、196 项 Vitest（含 29 项 MCP 测试）、35 项 Node 测试、构建与 44 项 E2E 通过。两种 macOS 架构的包内检查脚本通过，x64 通过 Rosetta 复验 MCP 专项。远端三平台结果另记。
+
+## 2026-12-21 — MCP 服务迁入 Rust sidecar，保留 TypeScript 回退
+
+- **服务与工具**。独立的 `larto-sidecar --mcp` 仅监听 `127.0.0.1`，负责 `/health`、无会话的 Streamable HTTP、SSE、协议协商、工具目录与请求分发。Rust 嵌入 stdio 桥的公开目录，通过私有管道获取实时 guest 状态并调用 Electron 原有的 18 个工具。两条路径共用 SDK 参数校验、执行逻辑和错误处理。未新增 IPC 或修改 npm 桥的公开接口。
+- **异常处理**。进程缺失、启动超时或意外退出后，TypeScript 在原端口接管新请求，不重放已分发的操作。验证了端口冲突、连续切换、带有 GET 长连接的退出、旧版程序等待 stdin、同一请求 ID 的并发调用，以及慢调用期间的健康检查。打包检查脚本新增临时端口启动、公开目录全量比对和管道关闭后退出的验证。
+- **回归修复**。整批校验 JSON-RPC 消息后再执行，避免无效批次中的前一项已修改状态。支持分行的 `Accept`，保留 DOM 截断在表情符号中间时的转义结果。请求完成后移除超时监听器。在 Node 和 Electron 中分别用 40 次调用检查参数对象，强制回收后仍被引用的数量从 40 降到 0。
+- **本机验收**。Rust 格式、29 项 Rust 测试、sidecar 严格 Clippy、前端格式、类型检查和构建通过。工作区 Clippy 仍有 `devices.rs` 两处既有的参数数量警告。macOS arm64 开启 Rust 后通过 194 项 Vitest（含 27 项 MCP 测试），禁用 Rust 后通过 178 项 Vitest。两次均通过 35 项 Node 测试与 44 项桌面 E2E，覆盖 18 个工具、截图、未登录鉴权拒绝和从本地 npm 包安装的 stdio 桥。x64 通过 Rosetta 复验 27 项 MCP 测试。
+- **打包应用实测**。使用 `electron-builder --dir --mac --arm64 --x64 --publish never`，两个架构均通过 ad-hoc 签名校验、包内 sidecar 检查和隔离配置启动，x64 使用 Rosetta。用 stdio 桥在本地测试页执行异步计数，确认计数已变为 1 后终止 MCP 子进程。同一桥进程只收到一次 `-32000`，接管后在原端口读到同一页面的计数仍为 1，正常退出且应用关闭后端口已释放。开发模式下另验证了启动超时后，即使包装脚本的子进程仍占用管道，TypeScript 也能及时接管。
+- **范围**。本轮未提交、推送、触发远端 CI 或发布。Intel Mac、Windows 和 Linux 原生运行、三平台发布包、正式签名与公证、真实飞书扫码和登录后的 JSAPI 授权仍待 UAT。
+
 ## 2026-12-21 — HTTP/OpenAPI 迁移三平台 CI 和发布包 smoke 通过
 
 - **验证版本**。在 `huangpengfei/rust-sidecar-packaging` 推送迁移与回归测试 [`684b159`](https://github.com/ihopefulChina/Larto/commit/684b1594b16d2bd1cb640c99b0a2635005ac9a8f)，修复首次 Windows 测试并发安装后，针对 [`00ef0a7`](https://github.com/ihopefulChina/Larto/commit/00ef0a70f35e2a86034bcfea9389b8aef2d8e31d) 手动重跑两条工作流。Apple Silicon 的 CI 和打包任务各因 GitHub 托管机器不足而在排队时取消一次。单独重跑相应任务后，两个工作流均成功。

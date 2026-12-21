@@ -1,11 +1,59 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { createInterface } from 'node:readline'
 
 const executable = process.argv[2]
 if (!executable) throw new Error('usage: node scripts/verify-packaged-sidecar.mjs <executable>')
+
+// Exercise the real packaged HTTP listener, independent of any Electron fallback.
+async function verifyMcp() {
+  const child = spawn(resolve(executable), ['--mcp', '0', 'test'], {
+    stdio: ['pipe', 'pipe', 'inherit'],
+    windowsHide: true
+  })
+  const lines = createInterface({ input: child.stdout })
+  const exited = once(child, 'close')
+  const timer = setTimeout(() => child.kill('SIGKILL'), 10000)
+  try {
+    const [line] = await Promise.race([
+      once(lines, 'line'),
+      exited.then(() => {
+        throw new Error('MCP listener exited before ready')
+      })
+    ])
+    const ready = JSON.parse(line)
+    assert.equal(ready.method, 'mcp.ready')
+    const port = ready.params.port
+    assert(Number.isInteger(port) && port > 0 && port <= 65535)
+    const response = await fetch(`http://127.0.0.1:${port}/mcp`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream'
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 'probe', method: 'tools/list' }),
+      signal: AbortSignal.timeout(5000)
+    })
+    assert.equal(response.status, 200)
+    const data = (await response.text()).split(/\r?\n/).find((s) => s.startsWith('data:'))
+    assert(data)
+    const catalog = JSON.parse(
+      readFileSync(new URL('../packages/larto-mcp/src/tools.json', import.meta.url), 'utf8')
+    )
+    assert.deepEqual(JSON.parse(data.slice(5)), { jsonrpc: '2.0', id: 'probe', result: catalog })
+    child.stdin.end()
+    assert.deepEqual(await exited, [0, null])
+    console.log(`Verified MCP listener and ${catalog.tools.length} tools on loopback`)
+  } finally {
+    clearTimeout(timer)
+    lines.close()
+    if (child.exitCode === null) child.kill('SIGKILL')
+  }
+}
 
 const dir = mkdtempSync(join(tmpdir(), 'larto-sidecar-'))
 try {
@@ -80,6 +128,7 @@ try {
   assert.equal(readFileSync(join(dir, 'settings.json'), 'utf8'), contents)
   assert.equal(readFileSync(join(dir, 'logs', 'main.log'), 'utf8'), line)
   console.log(`Verified sidecar JSON-RPC, HTTP/OpenAPI and storage: ${executable}`)
+  await verifyMcp()
 } finally {
   rmSync(dir, { recursive: true, force: true })
 }

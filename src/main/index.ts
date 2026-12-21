@@ -152,7 +152,7 @@ async function bootstrap(): Promise<void> {
   )
   const updater = new UpdaterService(settings)
   const sendCommand = (cmd: ShellCommand) => sendToRenderer('shell:command', cmd)
-  const mcp = new McpService({ settings, account, sendCommand })
+  const mcp = new McpService({ settings, account, sendCommand, sidecarPath: executablePath })
   let appliedProxy = settings.get().proxy
   let proxyApplied = false
   let proxyReady = false
@@ -284,9 +284,10 @@ async function bootstrap(): Promise<void> {
     if (windowsReady && BrowserWindow.getAllWindows().length === 0) openWindow()
   })
   app.on('window-all-closed', () => app.quit())
+  let stoppingMcp: Promise<void> | undefined
   app.once('before-quit', () => {
     void rustSidecar.close()
-    void mcp.stop()
+    stoppingMcp = mcp.shutdown()
   })
   // Window close handlers may still save bounds and log after before-quit.
   if (executablePath)
@@ -294,7 +295,9 @@ async function bootstrap(): Promise<void> {
       event.preventDefault()
       // When logging has already fallen back, draining may finish inside this event.
       // Electron ignores a reentrant quit until it has processed preventDefault().
-      void shutdownLogger().finally(() => setImmediate(() => app.quit()))
+      void Promise.all([stoppingMcp, shutdownLogger()]).finally(() =>
+        setImmediate(() => app.quit())
+      )
     })
 
   await app.whenReady()
@@ -461,6 +464,7 @@ async function bootstrap(): Promise<void> {
         // This is an isolated CI-only process. Even app.exit() can wait on Electron/native helper
         // teardown after the screenshot is complete (notably under Rosetta), so exit deterministically.
         .finally(async () => {
+          await mcp.shutdown()
           await shutdownLogger()
           process.exit(exitCode)
         })
@@ -480,6 +484,12 @@ async function bootstrap(): Promise<void> {
         if (!valid) return finish(false, 'unexpected guest document')
       } catch {
         return finish(false, 'could not verify guest document')
+      }
+      if (process.env.LARTO_SMOKE_RUST_MCP === '1') {
+        await mcpReady
+        if (!(await mcp.verifyRustListener(contents.getURL()).catch(() => false)))
+          return finish(false, 'Rust MCP get_state failed')
+        log.info('Rust MCP get_state passed')
       }
       if (app.isPackaged) {
         // A working TS fallback can hide a missing or non-executable release resource.

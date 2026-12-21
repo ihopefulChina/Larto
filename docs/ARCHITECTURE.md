@@ -5,6 +5,13 @@ Electron 44 · electron-vite 5 · React 19 · TypeScript 5.9（strict）· zusta
 ## 1. 进程与模块
 
 ```
+               MCP 客户端或 larto-mcp stdio 桥
+                           ↕ 127.0.0.1:17331（默认）
+┌────────────────── larto-sidecar --mcp (Rust) ────────────────────┐
+│ mcp.rs       Streamable HTTP、/health、工具目录和请求分发         │
+│ mcp/host.rs  为并发请求分配独立 ID，关联主进程回包                │
+└──────────────────────────────────────────────────────────────────┘
+                           ↕ 私有 stdin/stdout JSON-RPC
 ┌──────────────────────── main (Node, ESM) ────────────────────────┐
 │ index.ts      启动、单实例、--smoke-test、装配下列模块            │
 │ window.ts     BrowserWindow、窗口边界持久化、will-attach-webview 加固 │
@@ -22,7 +29,7 @@ Electron 44 · electron-vite 5 · React 19 · TypeScript 5.9（strict）· zusta
 │ proxy.ts      default/guest/login/updater Session 的统一代理策略    │
 │ permissions.ts guest 按来源授权策略（敏感能力询问、未知能力拒绝）   │
 │ security.ts   Chromium 沙箱安全门（拒绝参数、实际开关与环境变量）   │
-│ mcp.ts        MCP Streamable HTTP（127.0.0.1:17331）+ /health       │
+│ mcp.ts / mcp-sidecar.ts  MCP 生命周期、工具执行与 HTTP 回退       │
 │ ipc.ts        ipcMain.handle 注册，全部按 shared/ipc.ts 类型        │
 │ logger.ts / http.ts  文件日志 / Electron Session fetch JSON 封装    │
 └──────────────────────────────────────────────────────────────────┘
@@ -97,11 +104,17 @@ passport 所有接口的响应体都是信封 `{ code, message, data }`（`http.
 
 ### 2.8 MCP
 
-`mcp.ts` 用 `McpServer.registerTool` 注册工具（列表见 README），每个 HTTP 请求新建 `StreamableHTTPServerTransport`（无会话），只绑定回环地址。端口启停经串行生命周期队列执行，并以 generation 淘汰被新设置覆盖的旧监听，避免连续修改开关或端口时并发占用、旧回调覆盖状态。工具通过 `guestManager`（主进程直接操控 guest WebContents：`loadURL`、`executeJavaScript`、`capturePage`、console 缓冲）与 `shell:command` 事件（让渲染层执行 UI 级操作：切机型/缩放/DevTools/主题）完成。`set_device` 为每次调用生成 request id，在发命令前订阅完全匹配的 `guestManager.deviceApplied/deviceFailed`（默认等 30s，覆盖停当前加载 5s + 新 reload 15s + CDP）；新的 MCP 切机调用会在主进程先 `failDeviceRequest`（提升 generation 并打断 reload）再发新命令，renderer 的任何更新切机操作也会立即淘汰其尚未结束的带 id 请求，防止改 UA 让旧 reload 提前停止并误报成功。主进程完成 CDP、相关页面 reload 停止后才确认当前调用，不会被同机型的 ResizeObserver 事件误满足。离开 PC 后已排队的 ResizeObserver 回调会校验当前机型并退出，不能再覆盖新设备。`/health` 只在 renderer 真正就绪且首导航已完成尝试后返回 `guest.attached=true`。
+`McpService` 优先启动独立的 `larto-sidecar --mcp <port> <version>`。Rust 仅绑定 `127.0.0.1`，检查 Host，提供 `/health` 和无会话的 `/mcp`，处理协议协商、工具目录、批量请求、通知、SSE 和工具分发。入口与普通 sidecar RPC 隔离，HTTP 不能直接调用文件、设置、网络或内部回调。请求体上限为 4 MiB，读取时限为 30 秒。每批最多并行处理 16 条消息，整批校验通过后才分发。
+
+Rust 绑定成功后在私有管道发送 `mcp.ready`。随后只通过 `mcp.guest` 查询实时页面状态（2 秒）和 `mcp.tool` 请求执行工具（60 秒），最多等待 64 个回包。管道使用独立的递增 ID，响应返回客户端时恢复原始 ID，保留工具结果的原始 JSON。Electron 为每次调用创建 `McpServer`，经 `InMemoryTransport` 复用 `mcp.ts` 的工具注册、参数校验和执行逻辑。管道关闭时 Rust 退出。
+
+禁用或缺少 sidecar、启动失败、3 秒内未就绪或运行中进程意外退出时，TypeScript 在相同端口接管新请求，为每个 HTTP 请求创建 `StreamableHTTPServerTransport`。端口占用直接报错。已分发的操作可能已经生效，连接中断或单次调用超时均不自动重放。主进程日志中的 `MCP Rust sidecar listening on` 或 `MCP TypeScript listening on` 标明当前服务实现。
+
+端口启停经串行生命周期队列执行，并以 generation 淘汰被新设置覆盖的旧监听，避免连续修改开关或端口时并发占用、旧回调覆盖状态。工具通过 `guestManager`（主进程直接操控 guest WebContents：`loadURL`、`executeJavaScript`、`capturePage`、console 缓冲）与 `shell:command` 事件（让渲染层执行 UI 级操作：切机型/缩放/DevTools/主题）完成。`set_device` 为每次调用生成 request id，在发命令前订阅完全匹配的 `guestManager.deviceApplied/deviceFailed`（默认等 30s，覆盖停当前加载 5s + 新 reload 15s + CDP）；新的 MCP 切机调用会在主进程先 `failDeviceRequest`（提升 generation 并打断 reload）再发新命令，renderer 的任何更新切机操作也会立即淘汰其尚未结束的带 id 请求，防止改 UA 让旧 reload 提前停止并误报成功。主进程完成 CDP、相关页面 reload 停止后才确认当前调用，不会被同机型的 ResizeObserver 事件误满足。离开 PC 后已排队的 ResizeObserver 回调会校验当前机型并退出，不能再覆盖新设备。`/health` 只在 renderer 真正就绪且首导航已完成尝试后返回 `guest.attached=true`。
 
 `navigate` 在 guest 就绪后写入地址栏历史，并等待该次 `WebContents.loadURL()` 完成；导航失败或被取代时，调用收到错误。渲染层 `<webview>` 元素拿到 guest id 会比主进程 `did-attach-webview` 晚一拍：Electron 把 `did-attach` 作为普通消息派发，可能先于元素自己 create-and-attach 调用的回包到达，此时 `getWebContentsId()` 抛错。因此 `Simulator.tsx#attachGuest` 失败后每 20ms 重试（`dom-ready` 仍是兜底），`loadUrl()` 在还没有 webview 时把 URL 记为 `pendingUrl`；attach 完成后用 `takePendingUrl()` 取出，并由 `loadUrlAndWait()` 等到导航完成或失败后才发 `guest:ready`。这样 `/health` 就绪后立刻 `navigate` 不会被静默吞掉，紧接着的 `set_device` 也不会取消启动导航并把页面留在 `about:blank`。
 
-**stdio 桥（`packages/larto-mcp`，npm）**：面向只支持 stdio 的客户端与“由 AI 调用工具时拉起应用”的场景。`bin.mjs` 只启动 stdin 处理；`server.mjs` 在本地响应 `initialize`、`ping`、`tools/list` 与空资源/提示词列表，后台连接、枚举、重连和通知都不会探测或拉起应用。`src/tools.json` 保存完整的公开工具目录；`tests/mcp.test.ts` 启动隔离的真实 `McpService` HTTP 服务，严格比对目录与 `tools/list` 全量响应，防止工具参数漂移。变更工具后可通过 `LARTO_UPDATE_MCP_TOOLS=1 pnpm exec vitest run tests/mcp.test.ts -t 'complete HTTP tools/list'` 重新生成，再格式化目录文件。
+**stdio 桥（`packages/larto-mcp`，npm）**：面向只支持 stdio 的客户端与“由 AI 调用工具时拉起应用”的场景。`bin.mjs` 只启动 stdin 处理；`server.mjs` 在本地响应 `initialize`、`ping`、`tools/list` 与空资源/提示词列表，后台连接、枚举、重连和通知都不会探测或拉起应用。`src/tools.json` 保存完整的公开工具目录；`tests/mcp.test.ts` 启动隔离的真实 `McpService` HTTP 服务，严格比对目录与 `tools/list` 全量响应，防止工具参数漂移。变更工具后可通过 `LARTO_UPDATE_MCP_TOOLS=1 pnpm exec vitest run tests/mcp.test.ts -t 'complete HTTP tools/list'` 重新生成，再格式化目录文件。Rust 通过 `include_str!` 嵌入同一份目录，变更后需重新构建 sidecar，再设置 `LARTO_TEST_SIDECAR` 指向新程序执行双路径测试。
 
 只有具备请求 id 的已知 `tools/call` 才执行 `ensureApp()`：`GET /health` 不通则按系统尝试启动已安装应用——macOS 用 bundle id，Windows 查 LocalAppData/Program Files 与 PATH，Linux 查常见 bin/opt 路径与 PATH；非标准或 portable 位置可用 `LARTO_PATH` 明确指定。随后轮询到 `guest.attached`（45 s 超时）；`--no-launch` 时只报告应用未运行，握手和工具发现仍可正常完成。同一个桥里的并发工具请求共享一次启动操作，失败会逐个回复请求 id，下一次显式调用可以重试。工具调用再由 `bridge.mjs` 转发到无会话的 `/mcp`，将 SSE/JSON 响应逐条写回 stdout（诊断只走 stderr）。桥跟踪每个请求 id：SSE 中断、空/非 JSON/未完成响应与超时都会为尚未完成的请求返回一次 `-32000`，通知保持静默。`install <cursor|claude-code|claude-desktop|codex>` 合并写入对应客户端配置，统一注册 `npx --yes larto-mcp@latest`。桥只内置公开工具描述，不缓存应用状态、不持有凭证；升级桌面安装包不会替换客户端固定的旧 npm 包或本地桥脚本，需同步更新入口。
 

@@ -3,7 +3,7 @@
  * navigate, switch devices, take screenshots, evaluate JS, read console/JSAPI logs.
  *
  * Endpoint: http://127.0.0.1:<port>/mcp   (health: /health)
- * Stateless mode: a fresh McpServer + transport per request (SDK recommended pattern).
+ * Rust owns the HTTP listener when available. Both paths use the same stateless tool handlers.
  */
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
@@ -20,11 +20,13 @@ import { devToolsDock } from './devtools-dock'
 import { guestManager, type ConsoleEntry } from './guest'
 import type { SettingsStore } from './store'
 import { createLogger } from './logger'
+import { startMcpSidecar, type McpSidecar } from './mcp-sidecar'
 import { getMainWindow } from './window'
 
 const log = createLogger('mcp')
 
 export interface McpDeps {
+  sidecarPath?: string | null
   settings: SettingsStore
   account: AccountService
   sendCommand: (cmd: ShellCommand) => void
@@ -34,6 +36,8 @@ const JSAPI_LOG_LIMIT = 300
 
 export class McpService {
   private server: Server | null = null
+  private native: McpSidecar | null = null
+  private shuttingDown = false
   private url: string | null = null
   private error: string | undefined
   /** Serializes stop/listen transitions; a newer settings change supersedes queued work. */
@@ -46,7 +50,43 @@ export class McpService {
   constructor(private readonly deps: McpDeps) {}
 
   status() {
-    return { running: !!this.server, url: this.url, ...(this.error ? { error: this.error } : {}) }
+    return {
+      running: !!(this.native || this.server),
+      url: this.url,
+      ...(this.error ? { error: this.error } : {})
+    }
+  }
+
+  /** Smoke runs must prove the app's own Rust listener reached its live Electron guest. */
+  async verifyRustListener(expectedUrl: string): Promise<boolean> {
+    const child = this.native
+    if (!child || !this.url) return false
+    const id = 'smoke-get-state'
+    const response = await fetch(this.url, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream'
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id,
+        method: 'tools/call',
+        params: { name: 'get_state' }
+      }),
+      signal: AbortSignal.timeout(5000),
+      redirect: 'error'
+    })
+    if (!response.ok || !response.headers.get('content-type')?.includes('text/event-stream'))
+      return false
+    const data = (await response.text()).split(/\r?\n/).find((line) => line.startsWith('data:'))
+    if (!data || this.native !== child) return false
+    const reply = JSON.parse(data.slice(5))
+    if (reply.id !== id || !reply.result || reply.result.isError) return false
+    const state = JSON.parse(reply.result.content[0].text)
+    return (
+      state.guest.attached === true && state.guest.url === expectedUrl && state.mcp.url === this.url
+    )
   }
 
   recordJsapi(entry: JsapiLogEntry): void {
@@ -54,7 +94,12 @@ export class McpService {
     if (this.jsapiLog.length > JSAPI_LOG_LIMIT) this.jsapiLog.shift()
   }
 
-  async start(): Promise<void> {
+  start(): Promise<void> {
+    return this.restart(true)
+  }
+
+  private async restart(preferRust: boolean): Promise<void> {
+    if (this.shuttingDown) return
     const generation = ++this.lifecycleGeneration
     return this.enqueueLifecycle(generation, async () => {
       // Coalesce settings edits that were superseded before their turn reached the socket.
@@ -65,6 +110,41 @@ export class McpService {
       this.error = undefined
       const { enabled, port } = this.deps.settings.get().mcp
       if (!enabled) return
+      const url = `http://127.0.0.1:${port}/mcp`
+      if (preferRust && this.deps.sidecarPath) {
+        const current = () => generation === this.lifecycleGeneration && !this.shuttingDown
+        try {
+          const child = startMcpSidecar(this.deps.sidecarPath, port, app.getVersion(), {
+            current,
+            guest: () => guestManager.state,
+            tools: () => this.createServer(),
+            exited: () => {
+              if (this.native !== child) return
+              this.native = null
+              this.url = null
+              if (!current()) return
+              log.warn('MCP sidecar exited, switching to TypeScript')
+              // Only accept new HTTP requests. Never retry any pending tool call.
+              void this.restart(false)
+            }
+          })
+          const status = await child.ready
+          if (!current()) return child.close()
+          if (status === 'occupied') {
+            this.error = `port ${port} is already in use`
+            return
+          }
+          if (status === 'ready') {
+            this.native = child
+            this.url = url
+            log.info(`MCP Rust sidecar listening on ${url}`)
+            return
+          }
+        } catch {
+          // Synchronous spawn errors (for example an invalid executable path).
+        }
+        log.warn('MCP sidecar unavailable, switching to TypeScript')
+      }
 
       const server = createServer((req, res) => void this.handle(req, res))
       const listenError = await this.listen(server, port)
@@ -82,7 +162,7 @@ export class McpService {
       }
 
       this.server = server
-      this.url = `http://127.0.0.1:${port}/mcp`
+      this.url = url
       server.on('error', (err: NodeJS.ErrnoException) => {
         if (this.server !== server) return
         this.error = this.listenErrorMessage(err, port)
@@ -93,7 +173,7 @@ export class McpService {
         this.server = null
         this.url = null
       })
-      log.info(`mcp listening on ${this.url}`)
+      log.info(`MCP TypeScript listening on ${this.url}`)
     })
   }
 
@@ -104,6 +184,11 @@ export class McpService {
       await this.stopCurrentServer()
       if (generation === this.lifecycleGeneration) this.error = undefined
     })
+  }
+
+  shutdown(): Promise<void> {
+    this.shuttingDown = true
+    return this.stop()
   }
 
   private enqueueLifecycle(generation: number, operation: () => Promise<void>): Promise<void> {
@@ -123,15 +208,21 @@ export class McpService {
 
   private async stopCurrentServer(): Promise<void> {
     const s = this.server
+    const child = this.native
+    this.native = null
     this.server = null
     this.url = null
-    if (!s) return
-    await this.close(s)
+    if (child) await child.close()
+    if (s) await this.close(s)
   }
 
   private close(server: Server): Promise<void> {
     if (!server.listening) return Promise.resolve()
-    return new Promise<void>((resolve) => server.close(() => resolve()))
+    return new Promise<void>((resolve) => {
+      server.close(() => resolve())
+      // Standalone GET SSE streams otherwise keep a port switch waiting indefinitely.
+      server.closeAllConnections()
+    })
   }
 
   private listen(server: Server, port: number): Promise<NodeJS.ErrnoException | undefined> {

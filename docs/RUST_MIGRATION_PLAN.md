@@ -22,7 +22,7 @@ cargo fmt --manifest-path rust/Cargo.toml -- --check
 
 ## 阶段 1：Rust sidecar 试点（已开始）
 
-`larto-sidecar` 使用标准 JSON-RPC 2.0 的逐行传输。每行一个请求，stdout 只写 JSON 响应，诊断写 stderr。无 `id` 的通知不返回内容。领域逻辑保持无状态，文件操作只接受主进程在子进程启动时选定的配置目录。
+`larto-sidecar` 在默认模式下使用标准 JSON-RPC 2.0 的逐行传输。每行一个请求，stdout 只写 JSON 响应，诊断写 stderr。无 `id` 的通知不返回内容。领域逻辑保持无状态，文件操作只接受主进程在子进程启动时选定的配置目录。
 
 当前方法如下。
 
@@ -63,7 +63,7 @@ Electron 主进程暂时保留 TypeScript fallback，先用相同 fixture 做结
 
 - `pnpm rust:build` 使用 `rust/Cargo.lock` 构建 release 程序。macOS 一次构建 arm64、x64 两个目标。Windows x64 使用 MSVC，Linux x64 使用 GNU。各平台的 `pnpm dist:*` 会自动执行这一步。
 - electron-builder 从 `build/sidecar/${os}/${arch}` 选取当前目标，放到 `process.resourcesPath/sidecar/<arch>/larto-sidecar`，Windows 带 `.exe` 后缀。
-- CI 在四类 runner 上执行 Rust 格式、单测、构建和原生 RPC 检查。设置 `LARTO_TEST_SIDECAR` 指向当前架构的可执行文件后，`pnpm test` 会额外核对实际读写回包、文件内容以及飞书与 Lark 的请求参数。Release 工作流解压 ZIP 或 tar.gz，使用 `node scripts/verify-packaged-sidecar.mjs <可执行文件>` 在临时目录检查 URL、HTTP/OpenAPI 请求组装、设置、日志和进程退出码。随后启动打包后的 Electron，以隔离配置加载本地测试页，核对页面、截图与主进程的真实 RPC。
+- CI 在四类 runner 上执行 Rust 格式、单测、构建和原生 RPC 检查。设置 `LARTO_TEST_SIDECAR` 指向当前架构的可执行文件后，`pnpm test` 会额外核对实际读写回包、文件内容、飞书与 Lark 的请求参数，以及 MCP 双路径和中断接管。Release 工作流解压 ZIP 或 tar.gz，使用 `node scripts/verify-packaged-sidecar.mjs <可执行文件>` 在临时目录检查 URL、HTTP/OpenAPI 请求组装、设置、日志和进程退出码。脚本还会以 `--mcp 0` 启动临时回环监听，核对全部 18 项工具的描述和参数，关闭 stdin 后验证进程退出。随后启动打包后的 Electron，以隔离配置加载本地测试页，核对页面、截图与主进程的真实 RPC。CI 与发布包的正常启动检查都设置 `LARTO_SMOKE_RUST_MCP=1`，由应用向自己启动的 Rust 监听器请求 `get_state`。只有请求前后为同一 Rust 子进程，且返回的 MCP 地址、页面地址与就绪状态均正确才通过。
 - 在分支上手动运行 `release.yml` 只构建和验证，发布作业只接受版本标签。
 
 ## 阶段 2：无 UI 主进程能力（已开始）
@@ -72,7 +72,8 @@ Electron 主进程暂时保留 TypeScript fallback，先用相同 fixture 做结
 - 保留原有设置格式、Zod 逐字段恢复、可写字段白名单和同步变更事件。设置读写单次启动进程，日志使用独立常驻进程，单次请求默认超时 1.5 秒。失败时先结束对应进程，再核对已完成的写入和执行 TypeScript 回退，避免迟到写入覆盖新状态或重复追加日志。
 - HTTP/OpenAPI 已接入请求组装。Rust 根据品牌、语言和操作选择固定路由，生成请求头和公开字段。覆盖 Passport 资料、两类租户列表、切换租户，以及签名校验、授权码、授权查询与确认、PC 预览。两个 RPC 都不接收任意目标地址、Cookie、Session ID、凭证 ID、网页地址、签名、nonce、OAuth state 或真实响应。
 - TypeScript 保留相同的请求规则。主进程核对完整结果，超时、进程异常或字段不一致时使用本地结果。主进程在发包前复查身份与页面，仍由 Electron 的 `session.defaultSession.fetch` 统一应用代理、显式 Cookie 和重定向策略。准备、发送和读取响应共享超时时间，发包后不通过回退重发。
-- MCP 服务尚未迁移。账号 Cookie 的保护必须分别验证 macOS Keychain、Windows Credential Manager 和 Linux keyring，不能把 Electron `safeStorage` 直接替换成明文文件。
+- MCP 的回环监听、健康检查、Streamable HTTP、工具目录与请求分发已迁到独立的 Rust 进程。Electron 通过私有管道提供实时状态和原有 18 个工具的执行能力。stdio 桥继续使用同一份公开目录和 HTTP 接口。启动失败或进程意外退出时，TypeScript 在原端口接管新请求，已分发的工具调用不会自动重放。
+- 账号 Cookie 的保护必须分别验证 macOS Keychain、Windows Credential Manager 和 Linux keyring，不能把 Electron `safeStorage` 直接替换成明文文件。
 
 ## 阶段 3：窗口层技术验证
 

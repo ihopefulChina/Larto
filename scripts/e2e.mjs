@@ -17,6 +17,7 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { isDeepStrictEqual } from 'node:util'
 import { build } from 'vite'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -202,8 +203,8 @@ async function runBridge() {
   })
   const byId = new Map()
   let buf = ''
-  proc.stdout.on('data', (d) => {
-    buf += String(d)
+  proc.stdout.setEncoding('utf8').on('data', (d) => {
+    buf += d
     let nl
     while ((nl = buf.indexOf('\n')) !== -1) {
       const line = buf.slice(0, nl)
@@ -241,7 +242,24 @@ async function runBridge() {
     method: 'tools/call',
     params: { name: 'get_state', arguments: {} }
   })
-  const [list, call] = await Promise.all([waitId(2), waitId(3)])
+  send({
+    jsonrpc: '2.0',
+    id: '3',
+    method: 'tools/call',
+    params: { name: 'get_dom', arguments: { selector: '#h' } }
+  })
+  send({
+    jsonrpc: '2.0',
+    id: 4,
+    method: 'tools/call',
+    params: { name: 'set_zoom', arguments: { zoom: 'invalid' } }
+  })
+  const [list, call, dom, invalid] = await Promise.all([
+    waitId(2),
+    waitId(3),
+    waitId('3'),
+    waitId(4)
+  ])
   proc.stdin.end()
   const exitCode = await new Promise((r) => {
     const t = setTimeout(() => {
@@ -253,7 +271,7 @@ async function runBridge() {
       r(code)
     })
   })
-  return { init, list, call, exitCode }
+  return { init, list, call, dom, invalid, exitCode }
 }
 let failures = 0
 const check = (label, ok, extra = '') => {
@@ -274,6 +292,15 @@ try {
   if (!ready) throw new Error('app did not become ready')
 
   const fresh = json(await tool('get_state'))
+  const devices = json(await tool('list_devices'))
+  check(
+    'device catalog includes the active simulator',
+    devices.some((d) => d.id === fresh.guest.deviceId)
+  )
+  check(
+    'focus_window reports window focus',
+    typeof json(await tool('focus_window')).focused === 'boolean'
+  )
   check(
     'cold-start protocol URL takes precedence over the saved page',
     fresh.guest.url === PAGE_URL,
@@ -555,6 +582,11 @@ try {
     'clear_cache keeps page alive',
     /larto e2e|Bridge OK/.test(text(await tool('evaluate', { expression: 'document.title' })))
   )
+  await tool('clear_console')
+  check(
+    'clear_console discards page logs',
+    !json(await tool('get_console')).some((e) => e.message.includes('[e2e]'))
+  )
 
   // packages/larto-mcp: the stdio bridge must expose the same server to stdio-only
   // clients. Drive a full initialize → tools/list → tools/call round trip through it.
@@ -567,9 +599,8 @@ try {
   const bridgeTools = bridge.list?.result?.tools?.map((t) => t.name) ?? []
   check(
     'stdio bridge: tools/list matches HTTP tools/list',
-    bridgeTools.length > 0 &&
-      JSON.stringify(bridgeTools) ===
-        JSON.stringify((await rpc('tools/list', {})).result.tools.map((t) => t.name)),
+    bridgeTools.length === 18 &&
+      isDeepStrictEqual(bridge.list.result, (await rpc('tools/list', {})).result),
     `${bridgeTools.length} tools`
   )
   const bridgeState = JSON.parse(
@@ -577,8 +608,13 @@ try {
   )
   check(
     'stdio bridge: tools/call get_state round trip',
-    bridgeState?.guest?.deviceId === 'iphone-17-pro',
+    bridgeState?.guest?.deviceId === 'iphone-17-pro' && bridge.exitCode === 0,
     JSON.stringify({ deviceId: bridgeState?.guest?.deviceId, exit: bridge.exitCode })
+  )
+  check(
+    'stdio bridge: concurrent string ID and tool validation error',
+    bridge.dom?.result?.content?.[0]?.text?.includes('<h3 id="h">') &&
+      bridge.invalid?.result?.isError === true
   )
   // Keep the probe's proxy and cookie jar separate from both the app and the user's profile.
   const probe = resolve(MCP_PACKAGE_DIR, 'http-probe')
@@ -629,6 +665,18 @@ try {
     try {
       const saved = JSON.parse(readFileSync(resolve(USER_DATA, 'settings.json'), 'utf8'))
       const logs = readFileSync(resolve(USER_DATA, 'logs/main.log'), 'utf8')
+      if (process.env.LARTO_DISABLE_RUST_SIDECAR === '1') {
+        check(
+          'MCP served through TypeScript fallback',
+          logs.includes('MCP TypeScript listening on')
+        )
+      } else if (process.env.LARTO_RUST_SIDECAR) {
+        check(
+          'MCP served through the Rust listener throughout',
+          logs.includes('MCP Rust sidecar listening on') &&
+            !logs.includes('MCP TypeScript listening on')
+        )
+      }
       check(
         'window bounds persisted on close',
         saved.windowBounds?.width > 0 && saved.windowBounds?.height > 0

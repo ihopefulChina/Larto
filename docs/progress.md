@@ -6,8 +6,11 @@
 
 - **实现**。三平台 `dist` 和 Release 工作流按锁文件构建 Rust，通过 electron-builder 的 `extraResources` 按目标系统、架构选入单个 sidecar。CI 增加 Rust 格式、单测与 RPC 检查。Release 从 ZIP 或 tar.gz 运行独立 RPC、Electron 主进程 RPC 和隔离页面截图，避免 TypeScript 回退掩盖缺包。
 - **回归处理**。E2E 首次发现异步链接解析落后于首窗创建，导致冷启动先打开历史页面。首窗现等待启动链接解析。发布包不搜索启动目录里的程序，日常使用仍支持回退。补齐短链接端口、IPv6 本机判断和设置并发更新保护。
-- **本机验证**。Rust 格式、17 项 Rust 测试、`pnpm format:check`、`pnpm typecheck`、135 项 Vitest、35 项 Node 测试和 `pnpm build` 通过。指定本轮 arm64 release sidecar 的 `pnpm e2e` 34 项通过，含冷启动。macOS 两架构可执行文件均已通过 JSON-RPC。
-- **待验证**。三平台原生打包结果以本分支的 GitHub Actions 记录为准。真实飞书登录与 JSAPI、各安装格式和升级待 UAT。未打标签或发布。
+- **本机验证**。Rust 格式、17 项 Rust 测试、`pnpm format:check`、`pnpm typecheck`、135 项 Vitest、35 项 Node 测试和 `pnpm build` 通过。指定 release sidecar、禁用 sidecar、延迟启动 3 秒三种条件下，`pnpm e2e` 各通过 34 项。延迟测试记录到 `url.parse_opdev` 超时回退，首次打开的仍是协议指定页面。
+- **macOS 包验证**。本机 arm64 与 Rosetta x64 的 ZIP 解压和 DMG 复制出的应用均通过 ad-hoc 签名检查、RPC 和页面截图。禁用 sidecar 后，打包版 smoke 按预期返回失败。首次从只读挂载点直接执行 arm64 sidecar 超过 10 秒，重新挂载后相同 RPC 用时 164 毫秒，未确认首次超时原因。
+- **原生验证**。分支代码 `b26779b` 的 [CI](https://github.com/ihopefulChina/Larto/actions/runs/50752028429) 和 [Release 构建验证](https://github.com/ihopefulChina/Larto/actions/runs/50752022872) 均成功。macOS arm64、Intel x64、Windows x64 分别解压 ZIP，Linux x64 解压 tar.gz 后在 Xvfb 下启动。四次均通过包内 sidecar 直接 RPC、Electron RPC、本地页面和非空截图检查。两个发布作业均跳过。
+- **产物核验**。下载本次工作流的 19 个文件到 `dist/ci-b26779b/`。发布资产检查通过，三份更新元数据中 8 个文件的大小与 SHA-512 均相符。本地生成并回验 `SHA256SUMS.txt`，19 项通过。逐字节比对 11 个分发包中的 sidecar，同架构 macOS DMG 与 ZIP、Windows NSIS 与便携版及 ZIP、Linux AppImage 与 DEB、RPM 及 tar.gz 各自一致。
+- **待 UAT**。Windows 安装与便携启动、Linux 各发行版安装、真实飞书登录与 JSAPI、升级、商业签名和公证均未验收。版本维持 0.2.2，分支构建仅用于验证，未替换线上资产。
 
 ## 2026-12-21 — Rust sidecar client：Electron 接入与 fallback
 

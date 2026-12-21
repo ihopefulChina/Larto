@@ -2,6 +2,14 @@
 
 按时间倒序追加。每条写清：做了什么、怎么验证的、结论、遗留。不要写账号/租户/密钥。
 
+## 2026-12-21 — MCP 迁移通过三平台 CI 和发布包 smoke
+
+- **版本**。将 [`33ef83c`](https://github.com/ihopefulChina/Larto/commit/33ef83cf6e3776e0e19f100aaa28af01730f4b79) 推送到 `huangpengfei/rust-sidecar-packaging`。两条工作流均以该分支的同一提交手动触发，首次运行全部通过。桌面端与 npm 桥保持 0.2.2，`publish-release` 和 `publish-mcp` 均已跳过。未合并、打标签或发布。
+- **[CI](https://github.com/ihopefulChina/Larto/actions/runs/50774788902)**。macOS arm64、macOS Intel、Windows x64 和 Linux x64 各通过 29 项 Rust 测试、196 项 Vitest（含 29 项 MCP 测试）、原生 sidecar 检查、构建和 Electron 启动。四台机器均记录了 `Rust MCP get_state passed`。Windows 的 Node 测试通过 34 项，按既有规则跳过 1 项符号链接测试，其他平台各通过 35 项。Apple Silicon 另通过 44 项 E2E 和错误导航反例。
+- **[发布包 smoke](https://github.com/ihopefulChina/Larto/actions/runs/50774782750)**。两个 macOS ZIP、Windows ZIP 与 Linux tar.gz 均在对应原生机器解压，检查包内二进制、回环监听和 18 项工具目录，再启动打包应用验证测试页、Rust MCP 的 `get_state` 与 `url.normalize`。macOS、Windows、Linux 分别校验 9、5、5 个交付文件。共下载 8 份 CI 与发布包截图归档，SHA-256 均与 Actions 提供的摘要一致，PNG 均可解码且有非单色内容。
+- **本机补验**。两个 macOS ZIP 解压后均通过 ad-hoc 签名校验和应用内 MCP 检查，x64 使用 Rosetta。禁用 Rust 时，179 项 Vitest、35 项 Node 测试和 44 项 E2E 通过。工作区 Clippy 仍有两处既有的 `devices.rs` 参数数量警告。
+- **待 UAT**。真实飞书扫码登录、会话恢复、切租户、登录后的 JSAPI 鉴权、PC 预览、安装器与升级、正式签名及公证。
+
 ## 2026-12-21 — 在 CI 和发布包 smoke 中验证 Electron 与 Rust MCP 联通
 
 - 原有 smoke 单独检查包内 sidecar 的工具目录，启动 Electron 时则关闭 MCP。现在正常启动用例会开启 MCP，检查 `get_state` 经过同一个 Rust 子进程，且工具返回的端口、URL 和就绪状态与当前测试页一致。保留错误导航反例和独立的包内二进制检查，未改变发布条件。

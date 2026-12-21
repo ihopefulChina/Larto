@@ -114,17 +114,17 @@ Get-FileHash .\Larto-0.3.0-windows-x64-setup.exe -Algorithm SHA256
 需要 stdio、调用工具时按需启动应用或一键写入客户端配置时，使用 npm 包：
 
 ```bash
-npx --yes larto-mcp@0.3.0 install cursor
-npx --yes larto-mcp@0.3.0 install claude-code
-npx --yes larto-mcp@0.3.0 install claude-desktop
-npx --yes larto-mcp@0.3.0 install codex
+npx --yes larto-mcp@latest install cursor
+npx --yes larto-mcp@latest install claude-code
+npx --yes larto-mcp@latest install claude-desktop
+npx --yes larto-mcp@latest install codex
 ```
 
 从 0.1.3 起，启动 stdio 桥、初始化连接、探测存活或获取工具列表都不会打开桌面应用；只有实际调用工具时才按需启动。添加 `--no-launch` 可禁止桥启动应用。已配置 `larto-mcp@latest` 的客户端可继续使用。固定版本的配置建议与桌面端同步升级。
 
 安装器直接修改已有 JSON/TOML 时，只合并 `larto` 条目，在目标文件旁保留 `.bak`，并以同目录原子替换写入。由 dotfiles 管理的符号链接会保留，写入其真实目标。
 
-桌面版 0.3.0 对应 `larto-mcp@0.3.0`。若 npm registry 尚未显示该版本，可直接连接上面的 HTTP 地址。
+桌面版 0.3.0 兼容已发布的 `larto-mcp@0.2.2`。安装命令会使用 npm 上的最新稳定版。支持 HTTP 的客户端可直接连接上面的本机地址。
 
 | 工具 | 作用 |
 | --- | --- |

@@ -2,6 +2,15 @@
 
 按时间倒序追加。每条写清：做了什么、怎么验证的、结论、遗留。不要写账号/租户/密钥。
 
+## 2026-12-22 — 发布 Larto 0.3.0 并更新官网
+
+- **版本和主分支**。将 Rust 迁移分支快进合入仓库默认分支 `main`，推送带说明的标签 [`v0.3.0`](https://github.com/ihopefulChina/Larto/releases/tag/v0.3.0)。标签对应 [`390dc18`](https://github.com/ihopefulChina/Larto/commit/390dc18c33b934761411010ff6bd864cbd3f6efb)。同步更新桌面与 MCP 包版本、发布说明、安装指南、安全政策和官网升级指引。
+- **[桌面发布](https://github.com/ihopefulChina/Larto/actions/runs/50911207993)**。macOS arm64、Intel Mac、Windows x64、Linux x64 均通过包内账号文件读写清空、18 个 MCP 工具和原生应用启动检查。四份截图归档通过 SHA-256 与 PNG 解码检查。GitHub Latest 已指向 v0.3.0，公开 19 个平台文件及 `SHA256SUMS.txt`。已按源码提交和标签验证 [GitHub 构建证明](https://github.com/ihopefulChina/Larto/attestations/84843178)，19 项摘要均与清单和 GitHub 资产一致。三个更新元数据文件均返回 0.3.0。
+- **[官网](https://ihopefulchina.github.io/Larto/)**。[Pages 首次部署](https://github.com/ihopefulChina/Larto/actions/runs/50913818899) 后核对线上 HTML、CSS 和脚本，11 个安装包及校验清单链接均返回 200。在 320、390、1440 像素宽度下验证图片、页面锚点和下载区域。安装命令使用 `larto-mcp@latest`，避免 npm 同步期间指向不存在的版本。
+- **本机验证**。Rust 格式、34 项测试、macOS 双架构 sidecar 构建与 RPC 检查通过。通过 `pnpm format:check`、`pnpm typecheck`、`pnpm test`、`pnpm build`、`pnpm e2e`。启用和禁用 Rust 分别通过 223 和 197 项 Vitest，两种模式均通过 36 项 Node 和 45 项 E2E。直接使用 npm 已发布的 0.2.2 桥连接 0.3.0 桌面端，45 项 E2E 同样通过。
+- **npm**。工作流的 `publish-mcp` 通过 25 项桥测试及打包检查，上传时返回 `ENEEDAUTH`。本机官方 registry 会话也已失效。0.3.0 桥尚待维护者完成 npm 登录和发布授权，当前公开的 latest 为 0.2.2。
+- **待 UAT**。真实飞书与 Lark 登录、会话恢复、租户切换、登录后的 JSAPI 鉴权、系统密钥环、真机预览与安装升级。macOS 应用仅做 ad-hoc 签名且未公证，Windows 和 Linux 包未签名。
+
 ## 2026-12-21 — 账号和 Cookie 持久化迁移通过三平台 CI 和发布包 smoke
 
 - 将 [`020890f`](https://github.com/ihopefulChina/Larto/commit/020890f279025eb9460c9624722ee2e54c24a144) 推送到 `huangpengfei/rust-sidecar-packaging`。两条工作流均在该分支手动触发，首次运行通过，无需修复或重跑。桌面应用与 MCP 桥保持 0.2.2。`publish-release` 和 `publish-mcp` 均已跳过，未合并、打标签或发布。

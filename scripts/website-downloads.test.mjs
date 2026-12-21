@@ -9,7 +9,7 @@ const links = new Map(
   [...html.matchAll(/data-asset="([^"]+)"\s+href="([^"]+)"/g)].map(([, key, href]) => [key, href])
 )
 
-test('the website, desktop app and MCP installer point to the same release', () => {
+test('website downloads match the desktop version and the MCP installer uses the stable channel', () => {
   const version = JSON.parse(readFileSync(new URL('../package.json', import.meta.url))).version
   const bridge = JSON.parse(
     readFileSync(new URL('../packages/larto-mcp/package.json', import.meta.url))
@@ -17,7 +17,7 @@ test('the website, desktop app and MCP installer point to the same release', () 
   assert.equal(bridge.version, version)
   assert.ok(script.includes(`var SITE_VERSION = '${version}'`))
   assert.ok(html.includes(`script.js?v=${version}`))
-  assert.ok(html.includes(`npx --yes larto-mcp@${version} install cursor`))
+  assert.ok(html.includes('npx --yes larto-mcp@latest install cursor'))
   const releases = 'https://github.com/ihopefulChina/Larto/releases'
   assert.ok(html.includes(`href="${releases}/tag/v${version}"`))
   const expected = {

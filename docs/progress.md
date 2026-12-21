@@ -2,6 +2,14 @@
 
 按时间倒序追加。每条写清：做了什么、怎么验证的、结论、遗留。不要写账号/租户/密钥。
 
+## 2026-12-21 — Rust 存储迁移三平台 CI 和发布包 smoke
+
+- **提交与修复**。在 `huangpengfei/rust-sidecar-packaging` 推送 [`b3bb565`](https://github.com/ihopefulChina/Larto/commit/b3bb5652ca44d7f65eaa1d32b47c6d0a8c51850f)。手动触发 CI 时也安装 Xvfb 并执行 Linux 启动验证。各平台开发版 smoke 显式指定本轮构建的 sidecar，避免误用默认路径或回退。两条工作流均以该分支和提交手动触发。
+- **本机复验**。Rust 格式、21 项 Rust 测试、sidecar 严格 Clippy、macOS 两种架构直接 RPC、格式、类型检查、151 项 Vitest、35 项 Node 测试、构建和 37 项 E2E 通过。
+- **[CI](https://github.com/ihopefulChina/Larto/actions/runs/50757277849)**。macOS arm64、Intel x64、Windows x64、Linux x64 均通过原生构建、21 项 Rust 测试、151 项 Vitest、设置与日志实际读写和 Electron 页面 smoke。Windows 的 Node 测试通过 34 项，按既有规则跳过 MCP 安装器的符号链接测试。其他平台各通过 35 项。Apple Silicon 另通过 37 项 E2E 和错误导航反例。
+- **[发布包验证](https://github.com/ihopefulChina/Larto/actions/runs/50757282755)**。macOS 两个架构和 Windows 从 ZIP 解压、Linux 从 tar.gz 解压后在原生 runner 启动。四份包内 sidecar 的 URL、设置和日志 RPC、磁盘内容、Electron 页面与截图检查均通过。三平台分别校验 9、5、5 个发布文件。下载检查 CI 和发布包共 8 张 PNG，均可解码且有非单色内容。截图只作窗口证据，页面加载由文档 URI、标题和就绪状态断言。
+- **发布边界**。版本保持 0.2.2，`publish-release` 和 `publish-mcp` 均跳过。未打标签、合并或发布。Windows 安装版和便携版启动、各 Linux 发行版安装、真实飞书登录与 JSAPI、升级、正式签名和公证仍待 UAT。
+
 ## 2026-12-21 — Rust sidecar 设置持久化和文件日志
 
 - **实现**。新增 `settings.load`、`settings.save` 和 `logs.append`。主进程选择 userData，文件名固定。原有设置格式、Zod 逐项恢复、写入成功后才更新内存和发送事件的行为不变。Rust 分栏宽度上限与 TypeScript 对齐为 16000。账号、Cookie 和 `safeStorage` 路径保持不变。

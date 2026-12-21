@@ -2,6 +2,14 @@
 
 按时间倒序追加。每条写清：做了什么、怎么验证的、结论、遗留。不要写账号/租户/密钥。
 
+## 2026-12-21 — HTTP/OpenAPI 迁移三平台 CI 和发布包 smoke 通过
+
+- **验证版本**。在 `huangpengfei/rust-sidecar-packaging` 推送迁移与回归测试 [`684b159`](https://github.com/ihopefulChina/Larto/commit/684b1594b16d2bd1cb640c99b0a2635005ac9a8f)，修复首次 Windows 测试并发安装后，针对 [`00ef0a7`](https://github.com/ihopefulChina/Larto/commit/00ef0a70f35e2a86034bcfea9389b8aef2d8e31d) 手动重跑两条工作流。Apple Silicon 的 CI 和打包任务各因 GitHub 托管机器不足而在排队时取消一次。单独重跑相应任务后，两个工作流均成功。
+- **本机复验**。Rust 格式、25 项 Rust 测试、sidecar 严格 Clippy、格式、类型检查、170 项 Vitest、35 项 Node 测试、构建与 39 项 E2E 通过。两个 macOS ZIP 均在解压后通过 ad-hoc 签名校验、包内 RPC 和应用启动检查，x64 使用 Rosetta。工作区 Clippy 仍有两处既有的 `devices.rs` 参数数量警告。
+- **[CI](https://github.com/ihopefulChina/Larto/actions/runs/50763468364)**。macOS arm64、Intel x64、Windows x64、Linux x64 各通过 25 项 Rust 测试、170 项 Vitest（含 11 项 HTTP/OpenAPI 请求测试）、原生 sidecar RPC、构建和 Electron 启动。Windows 的 Node 测试通过 34 项，按既有规则跳过 1 项符号链接测试，其余平台各通过 35 项。Apple Silicon 另通过 39 项 E2E 和错误导航反例。
+- **[发布包 smoke](https://github.com/ihopefulChina/Larto/actions/runs/50763313558)**。macOS 两个架构和 Windows 的 ZIP、Linux 的 tar.gz 均在对应原生机器解压。直接执行包内 sidecar，验证 HTTP/OpenAPI 请求组装、URL、设置和日志。启动包内 Electron，核对测试页 URI、标题、就绪状态和 `url.normalize` 调用。macOS、Windows、Linux 分别校验 9、5、5 个交付文件。下载并解码 CI 和发布包共 8 张 PNG，均有非单色内容。
+- **范围**。版本保持 0.2.2，`publish-release` 与 `publish-mcp` 均跳过。未合并、打标签或发布。真实扫码登录成功、会话恢复、切租户、JSAPI 签名与授权、PC 预览、安装器和升级、正式签名与公证仍待 UAT。
+
 ## 2026-12-21 — 修复 HTTP/OpenAPI 迁移验证中的 Windows 并发安装
 
 - **复现**。提交 [`684b159`](https://github.com/ihopefulChina/Larto/commit/684b1594b16d2bd1cb640c99b0a2635005ac9a8f) 的 [Windows CI](https://github.com/ihopefulChina/Larto/actions/runs/50762553773/job/156645288091) 显示，`openapi.test.ts` 和 `guest-security.test.ts` 在首次导入 Electron 时并发解压同一运行时。创建 `dist/locales` 返回 Windows 错误 183，导致 OpenAPI 测试文件加载失败。

@@ -2,6 +2,11 @@
 
 按时间倒序追加。每条写清：做了什么、怎么验证的、结论、遗留。不要写账号/租户/密钥。
 
+## 2026-12-21 — 修复 HTTP/OpenAPI 迁移验证中的 Windows 并发安装
+
+- **复现**。提交 [`684b159`](https://github.com/ihopefulChina/Larto/commit/684b1594b16d2bd1cb640c99b0a2635005ac9a8f) 的 [Windows CI](https://github.com/ihopefulChina/Larto/actions/runs/50762553773/job/156645288091) 显示，`openapi.test.ts` 和 `guest-security.test.ts` 在首次导入 Electron 时并发解压同一运行时。创建 `dist/locales` 返回 Windows 错误 183，导致 OpenAPI 测试文件加载失败。
+- **修复与复验**。使用已锁定的 Electron 44.1.1 自带的 `install-electron`，在 `pnpm test` 和 `pnpm test:watch` 启动并行测试之前完成安装，不改变并行度或跳过测试。三个相关测试文件共 16 项通过。在不含 Electron 的 `dist` 和 `path.txt` 的隔离副本运行 `pnpm test`，运行时安装成功，测试进程不再触发下载，170 项 Vitest 和 35 项 Node 测试通过。
+
 ## 2026-12-21 — HTTP 与 OpenAPI 请求组装迁入 Rust sidecar
 
 - **范围**。新增 `http.prepare`、`openapi.prepare`。Rust 生成飞书和 Lark 的 Passport 资料、租户列表、切租户、签名校验、授权码、授权查询与确认、PC 预览请求的路由、方法、请求头和公开字段。主进程核对结果，负责绑定凭证、复查当前账号和授权页面、使用 Electron 代理发包及处理真实响应。两个 RPC 不传 Cookie、Session ID、租户凭证、网页 URL、签名、nonce 或 OAuth state。不改登录协议、凭证存储、授权弹窗和 guest 沙箱。

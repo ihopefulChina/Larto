@@ -1,5 +1,5 @@
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createInterface, type Interface } from 'node:readline'
@@ -61,12 +61,13 @@ export function resolveRustSidecarPath(
 }
 
 /**
- * Settings are needed before Electron ready, and patch() must commit before notifying
- * subscribers. Use one bounded, synchronous RPC per disk operation (never per get()).
+ * Account and settings writes must commit before notifying subscribers.
+ * Use one bounded, synchronous RPC per disk operation (never per get()).
  * spawnSync waits for termination even on timeout, so a late rename cannot undo fallback.
  */
-export class RustSettingsFile {
-  private available = true
+export abstract class RustProfileFile {
+  protected abstract readonly kind: 'settings' | 'account'
+  protected available = true
 
   constructor(
     private readonly dataDir: string,
@@ -75,21 +76,32 @@ export class RustSettingsFile {
   ) {}
 
   /** null means absent, undefined asks the caller to use its local file reader. */
-  load(): string | null | undefined {
-    const result = this.call('settings.load', {})
-    if (result?.contents === null || typeof result?.contents === 'string') return result.contents
+  protected loadNative(): string | null | undefined {
+    const result = this.call(`${this.kind}.load`, {})
+    if (result && Object.keys(result).length === 1) {
+      if (typeof result.contents === 'string') return result.contents
+      if (result.contents === null && (this.kind === 'settings' || !existsSync(this.file)))
+        return null
+    }
     this.available = false
     return undefined
   }
 
-  save(contents: string): boolean {
+  protected get file(): string {
+    return join(this.dataDir, `${this.kind}.json`)
+  }
+
+  protected commit(contents: string, clear = false): boolean {
     if (!this.executable || !this.available) return false
-    if (this.call('settings.save', { contents })?.ok === true) return true
+    const result = clear
+      ? this.call('account.clear', {})
+      : this.call(`${this.kind}.save`, { contents })
+    if (result?.ok === true && Object.keys(result).length === 1) return true
     this.available = false
     // The rename may have succeeded just before the reply was lost. Do not replace
     // an already committed file again or incorrectly report that commit as failed.
     try {
-      return readFileSync(join(this.dataDir, 'settings.json'), 'utf8') === contents
+      return lstatSync(this.file).isFile() && readFileSync(this.file, 'utf8') === contents
     } catch {
       return false
     }
@@ -101,7 +113,7 @@ export class RustSettingsFile {
   ): Record<string, unknown> | undefined {
     if (!this.executable || !this.available) return
     try {
-      const child = spawnSync(this.executable, [], {
+      const child = spawnSync(this.executable, this.kind === 'account' ? ['--account'] : [], {
         input: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) + '\n',
         encoding: 'utf8',
         env: sidecarEnv(this.dataDir),
@@ -112,12 +124,30 @@ export class RustSettingsFile {
       })
       if (child.error || child.status !== 0) return
       const response = JSON.parse(child.stdout) as RpcResponse
-      if (response?.jsonrpc !== '2.0' || response.id !== 1 || response.error) return
+      if (
+        response?.jsonrpc !== '2.0' ||
+        response.id !== 1 ||
+        'error' in response ||
+        Object.keys(response).length !== 3
+      )
+        return
       return response.result as Record<string, unknown>
     } catch {
-      // Never log the response: settings may contain sensitive URLs or proxy data.
+      // Never log file payloads, RPC responses or process errors containing stdin.
       return undefined
     }
+  }
+}
+
+export class RustSettingsFile extends RustProfileFile {
+  protected readonly kind = 'settings'
+
+  load(): string | null | undefined {
+    return this.loadNative()
+  }
+
+  save(contents: string): boolean {
+    return this.commit(contents)
   }
 }
 

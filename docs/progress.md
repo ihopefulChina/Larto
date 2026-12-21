@@ -2,6 +2,14 @@
 
 按时间倒序追加。每条写清：做了什么、怎么验证的、结论、遗留。不要写账号/租户/密钥。
 
+## 2026-12-21 — Rust 接管账号和 Cookie 文件持久化
+
+- **实现**。主进程的 `AccountStorage` 继续用 Electron `safeStorage` 加解密会话、会话列表和附加 Cookie。独立的 `larto-sidecar --account` 只读写 `account.json`，按 v1 格式整体替换账号资料和密文。退出和会话过期写空记录，防止旧目录重新导入。普通 RPC 和 MCP 不提供这三个文件方法。真实登录、租户切换、guest 会话同步和 JSAPI 网络请求仍由 Electron 处理。
+- **兼容和故障**。Rust 禁用、缺失、超时、异常退出或回包无效时由 TypeScript 接管同一文件。写入丢失回包时先核对磁盘内容。新增回归覆盖旧记录、未知版本、跨品牌拒绝、租户和 Cookie 一起替换、临时解密失败、加密后端不可用、文件写入失败和清空。没有受保护的后端时只使用内存，不降级保存明文 Cookie。
+- **本机回归**。Rust 格式、34 项测试、release 构建与 sidecar 严格 Clippy 通过。工作区 Clippy 仍提示 `devices.rs` 两处已有的参数数量警告。通过 `pnpm format:check`、`pnpm typecheck`。启用 Rust 时通过 223 项 Vitest，禁用时通过 197 项。两种模式各通过 35 项 Node 测试、`pnpm build` 和 45 项 E2E，含未登录的 `config`、`requestAuthCode`、`requestAccess` 拒绝路径。
+- **隔离验证**。两个 macOS ZIP 解压后均通过 ad-hoc 签名检查、包内账号读写清空、MCP、主进程 RPC、启动和截图检查。x64 经 Rosetta 运行，另通过 38 项账号相关测试。Electron 使用临时目录和 `--use-mock-keychain` 加密随机测试值，跨进程重启后可解密和清空。两份包内 sidecar 均与 TypeScript 双向互读。两种模式下均实测飞书与 Lark 官方登录页加载、取消后保持未登录，匿名查询用户资料均收到 HTTP 401。
+- **待 UAT**。真实扫码成功、重启恢复真实会话、切换租户后 guest Cookie 与 JSAPI 授权、退出及过期后的服务端行为，macOS 系统钥匙串、Windows DPAPI 和 Linux keyring，以及 Intel Mac、Windows 和 Linux 原生包。本轮未提交、推送、运行远端 CI 或发布。
+
 ## 2026-12-21 — MCP 迁移通过三平台 CI 和发布包 smoke
 
 - **版本**。将 [`33ef83c`](https://github.com/ihopefulChina/Larto/commit/33ef83cf6e3776e0e19f100aaa28af01730f4b79) 推送到 `huangpengfei/rust-sidecar-packaging`。两条工作流均以该分支的同一提交手动触发，首次运行全部通过。桌面端与 npm 桥保持 0.2.2，`publish-release` 和 `publish-mcp` 均已跳过。未合并、打标签或发布。

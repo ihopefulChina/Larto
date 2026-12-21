@@ -4,7 +4,8 @@ use std::io::{self, BufRead, Write};
 
 fn main() {
     let mut args = std::env::args().skip(1);
-    if args.next().as_deref() == Some("--mcp") {
+    let mode = args.next();
+    if mode.as_deref() == Some("--mcp") {
         let Some(port) = args.next().and_then(|value| value.parse::<u16>().ok()) else {
             std::process::exit(2);
         };
@@ -22,6 +23,11 @@ fn main() {
     }
     // Only the trusted host selects the profile. Individual RPC calls cannot supply paths.
     let profile = std::env::var_os("LARTO_SIDECAR_DATA_DIR").map(std::path::PathBuf::from);
+    let handle = if mode.as_deref() == Some("--account") {
+        larto_sidecar::handle_account_line_in
+    } else {
+        larto_sidecar::handle_line_in
+    };
     let stdin = io::stdin();
     let mut stdout = io::BufWriter::new(io::stdout().lock());
     for line in stdin.lock().lines() {
@@ -32,7 +38,7 @@ fn main() {
                 break;
             }
         };
-        match larto_sidecar::handle_line_in(&line, profile.as_deref()) {
+        match handle(&line, profile.as_deref()) {
             Ok(Some(response)) => {
                 if let Err(error) = writeln!(stdout, "{response}").and_then(|_| stdout.flush()) {
                     eprintln!("larto-sidecar stdout error: {error}");

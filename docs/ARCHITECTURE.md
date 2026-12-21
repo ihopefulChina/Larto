@@ -20,7 +20,8 @@ Electron 44 · electron-vite 5 · React 19 · TypeScript 5.9（strict）· zusta
 │ store.ts + settings-schema.ts  原子 JSON 设置 + zod 校验            │
 │ guest.ts      H5 guest WebContents：附着、加固、CDP 仿真、console、清缓存 │
 │ devtools-dock.ts  WebContentsView 承载 DevTools 前端并叠加到窗口    │
-│ account.ts    passport 扫码登录子窗口、Cookie safeStorage、租户切换 │
+│ account.ts    passport 扫码登录子窗口、会话状态与租户切换          │
+│ account-storage.ts  safeStorage、账号文件 RPC 与 TypeScript 回退    │
 │ openapi.ts    JSAPI 签名校验、requestAuthCode、requestAccess(+confirm)、PC 预览推送 │
 │ consent.ts    requestAccess 授权确认：主进程等待 shell 弹窗的决定    │
 │ jsapi-backend.ts  `main` 类 JSAPI（剪贴板/网关 IP/定位/鉴权）       │
@@ -88,7 +89,7 @@ Toolbar「调试器」→ `settings.showDevTools` → 渲染 `DevToolsPane`（�
 
 ### 2.5 登录
 
-未登录时 AccountMenu 只是一个「登录」按钮，点击直接 `account:login`（不再先展开菜单）→ `account.ts#login()`：子 `BrowserWindow`（`parent` = 主窗口，独立临时 partition `login-*`）加载 `buildLoginUrl(env, lang)`，注入官方相同的 CSS 让扫码区适配窄窗；监听导航到 `loginSuccessPage` → 读取该 partition 的 Cookie（`session`、`sessionList`）→ `loadAccount()` 调 `passport /accounts/web/user`（当前身份）、`/accounts/security/user/web_list`（已登录身份）、`/accounts/security/user/user_center`（全部绑定身份，未登录的标 `isLogin:false`）得到用户与租户 → `safeStorage` 加密写 `account.json` → 同步当前 guest Cookie → 广播 `account:changed`。顶层页面通过 `#mode=account` 接管时，在当前品牌的同一 Cookie 域和路径读取凭证对，读取及校验期间会核对账号代次、环境和发起接管的顶层文档；profile 成功返回后才提交。接管的原始 Cookie 作用域和根域镜像一同随账号轮换、退出清理。
+未登录时 AccountMenu 只是一个「登录」按钮，点击直接 `account:login`（不再先展开菜单）→ `account.ts#login()`：子 `BrowserWindow`（`parent` = 主窗口，独立临时 partition `login-*`）加载 `buildLoginUrl(env, lang)`，注入官方相同的 CSS 让扫码区适配窄窗；监听导航到 `loginSuccessPage` → 读取该 partition 的 Cookie（`session`、`sessionList`）→ `loadAccount()` 调 `passport /accounts/web/user`（当前身份）、`/accounts/security/user/web_list`（已登录身份）、`/accounts/security/user/user_center`（全部绑定身份，未登录的标 `isLogin:false`）得到用户与租户 → 主进程通过 `safeStorage` 加密 Cookie，交由 `larto-sidecar --account` 写入 `account.json` → 同步当前 guest Cookie → 广播 `account:changed`。顶层页面通过 `#mode=account` 接管时，在当前品牌的同一 Cookie 域和路径读取凭证对，读取及校验期间会核对账号代次、环境和发起接管的顶层文档；profile 成功返回后才提交。接管的原始 Cookie 作用域和根域镜像一同随账号轮换、退出清理。
 
 passport 所有接口的响应体都是信封 `{ code, message, data }`（`http.ts#requestJson` 只拆 HTTP 层，信封由 `passport.ts#unwrapPassport()` 拆）；`code ∈ {34, 4401}` 或 HTTP 401 视为会话过期（`SessionExpiredError`）；`/accounts/web/user` 在已登录时也把 code `4` 当过期，租户列表接口的 code `4` 只当缺列表。过期 → `refresh()` / `markExpired()` 把状态置为 `expired`（保留头像原色，只用琥珀描边提示过期，菜单里给「登录」入口），其它错误（离线等）不改状态。`refresh` / `login` / `switchTenant` / `logout` 共用 `accountGeneration`：await 之后若 generation、secrets 或 `signedOut`/`signingIn` 已变，禁止把旧资料写回或把新 cookie 配上旧档案。`http.ts` 通过 `session.defaultSession.fetch(..., { credentials: 'omit' })` 发送显式 `session/session_list` Cookie，避免默认 Session 的同名 Cookie 覆盖扫码分区刚取到的会话，同时仍沿用 Electron 代理。`switchTenant` 用目标身份的 `user_id + credential_id` 调 `/accounts/web/switch`，从 `Set-Cookie` 取新 `session`/`session_list`（解析器也接受拼在一条里的 header）；401 / 过期码会标成 `expired` 而不是只 toast。登录中再点头像只是聚焦已打开的登录窗口；取消重新登录不会丢掉仍有效的旧会话。
 
@@ -131,10 +132,11 @@ Rust 绑定成功后在私有管道发送 `mcp.ready`。随后只通过 `mcp.gue
 
 平台 userData 目录（macOS `~/Library/Application Support/Larto`、Windows `%APPDATA%/Larto`、Linux `~/.config/Larto`）：
 - `settings.json` 保存 `Settings`（`shared/settings.ts`），version 字段用于迁移。主进程启动时通过 `settings.load` 读取原文，按 Zod 规则逐项恢复。变更先校验，再调用 `settings.save` 写同目录临时文件、同步并重命名。写入成功后才更新缓存和通知订阅者。启动早于 Electron ready，窗口关闭时也要保存，所以每次实际读写使用一次同步 RPC，读取缓存不启动子进程。
-- `account.json`：仅在系统提供受保护的 `safeStorage` 后端时存在；`sessionEnc` / `sessionListEnc` 是加密后的 base64。Linux `basic_text`/未知后端只使用内存，不写会话文件。
+- `account.json` 继续使用 v1。账号和租户资料为明文，`sessionEnc`、`sessionListEnc`、`extraEnc` 分别保存主进程用 `safeStorage` 加密的会话、会话列表和附加 Cookie，以 base64 编码。登录、接管、资料刷新和切换租户时，整份记录经同目录临时文件同步并原子替换，随后才通知订阅者。退出或过期时写入空记录，防止启动迁移再次导入旧目录中的账号。
+- `AccountStorage` 在 Electron 就绪后恢复账号。先校验记录和当前品牌，再解密。暂时解密失败时本次保持未登录，保留原记录。没有受保护的加密后端或保存时加密失败，当前登录只在内存生效，并尝试清空旧记录。独立的 `--account` 进程只接收账号资料和 Cookie 密文，普通 RPC 与 MCP 均不提供账号文件方法。
 - 环境变量 `LARTO_USER_DATA=<dir>` 可把 userData / sessionData 整体指到别处（`scripts/e2e.mjs` 用临时目录，避免测试污染真实设置）。
 - `logs/main.log` 的文本和控制台输出由主进程生成。独立的常驻 sidecar 串行处理 `logs.append`，写前文件大于 5 MiB 才轮转到 `main.log.1`。收到的文件字节数用于在下一次回包丢失时核对偏移和末尾内容。退出时等待队列写完，超过 2 秒则停止子进程，把剩余日志交给本地实现。
-- 主进程仅为文件操作子进程设置 `LARTO_SIDECAR_DATA_DIR`，取值是当前 userData 绝对路径。请求不能传文件名。设置和日志各自处理故障，进程缺失、禁用、超时或响应异常时沿用 TypeScript 实现和同一组文件。账号、Cookie、密钥保护仍由 Electron 管理。
+- 主进程仅为文件操作子进程设置 `LARTO_SIDECAR_DATA_DIR`，取值是当前 userData 绝对路径。请求不能传文件名。设置、日志和账号分别处理故障。进程缺失、禁用、超时或响应异常时，TypeScript 接管对应文件。账号写入回包丢失时先等待进程结束，核对文件内容后再决定是否补写。
 - `Partitions/h5-guest/`：受保护存储可用时的 H5 会话 `persist:h5-guest`（清缓存会 `clearStorageData` + `clearCache`）。
 - 登录子窗口使用非持久分区 `login-<timestamp>`，关闭即丢弃。
 

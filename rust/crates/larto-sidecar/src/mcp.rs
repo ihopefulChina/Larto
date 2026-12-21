@@ -422,6 +422,9 @@ mod tests {
             "mcp.guest",
             "mcp.tool",
             "settings.save",
+            "account.load",
+            "account.save",
+            "account.clear",
             "logs.append",
             "http.prepare",
         ] {

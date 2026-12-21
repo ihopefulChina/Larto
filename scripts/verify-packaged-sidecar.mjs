@@ -55,6 +55,26 @@ async function verifyMcp() {
   }
 }
 
+function verifyRpc(args, cases) {
+  // Closing stdin lets the server flush and exit normally, including on Windows.
+  const stdout = execFileSync(resolve(executable), args, {
+    env: { ...process.env, LARTO_SIDECAR_DATA_DIR: dir },
+    input: cases
+      .map(([method, params], id) => JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n')
+      .join(''),
+    encoding: 'utf8',
+    timeout: 10000,
+    windowsHide: true
+  })
+  assert.deepEqual(
+    stdout
+      .trim()
+      .split(/\r?\n/)
+      .map((line) => JSON.parse(line)),
+    cases.map(([, , result], id) => ({ jsonrpc: '2.0', id, result }))
+  )
+}
+
 const dir = mkdtempSync(join(tmpdir(), 'larto-sidecar-'))
 try {
   const contents = JSON.stringify({ theme: 'light', simulatorColumnWidth: 5000 }, null, 2)
@@ -108,23 +128,40 @@ try {
     ['settings.load', {}, { contents }],
     ['logs.append', { line }, { size: Buffer.byteLength(line) }]
   ]
-  // Closing stdin lets the server flush and exit normally, including on Windows.
-  const stdout = execFileSync(resolve(executable), [], {
-    env: { ...process.env, LARTO_SIDECAR_DATA_DIR: dir },
-    input: cases
-      .map(([method, params], id) => JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n')
-      .join(''),
-    encoding: 'utf8',
-    timeout: 10000,
-    windowsHide: true
+  verifyRpc([], cases)
+  // Opaque byte markers, never used for login or passed to a guest.
+  const account = JSON.stringify({
+    version: 1,
+    env: 'feishu',
+    sessionEnc: 'AQI=',
+    sessionListEnc: 'AwQ=',
+    extraEnc: 'BQY=',
+    account: { env: 'feishu', user: { id: '', name: '' }, tenant: { id: '', name: '', userId: '' } }
   })
-  assert.deepEqual(
-    stdout
-      .trim()
-      .split(/\r?\n/)
-      .map((line) => JSON.parse(line)),
-    cases.map(([, , result], id) => ({ jsonrpc: '2.0', id, result }))
+  const empty = JSON.stringify(
+    {
+      version: 1,
+      env: null,
+      sessionEnc: null,
+      sessionListEnc: null,
+      extraEnc: null,
+      account: null
+    },
+    null,
+    2
   )
+  verifyRpc(
+    ['--account'],
+    [
+      ['account.load', {}, { contents: null }],
+      ['account.save', { contents: account }, { ok: true }],
+      ['account.load', {}, { contents: account }],
+      ['account.clear', {}, { ok: true }],
+      ['account.load', {}, { contents: empty }]
+    ]
+  )
+  assert.equal(readFileSync(join(dir, 'account.json'), 'utf8'), empty)
+  console.log('Verified isolated account record save, load and clear')
   assert.equal(readFileSync(join(dir, 'settings.json'), 'utf8'), contents)
   assert.equal(readFileSync(join(dir, 'logs', 'main.log'), 'utf8'), line)
   console.log(`Verified sidecar JSON-RPC, HTTP/OpenAPI and storage: ${executable}`)

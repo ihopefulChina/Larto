@@ -9,6 +9,7 @@ use serde::Serialize;
 use serde_json::{json, Map, Value};
 use std::path::Path;
 
+mod account;
 mod storage;
 
 const JSONRPC_VERSION: &str = "2.0";
@@ -63,6 +64,24 @@ pub fn handle_line(line: &str) -> Result<Option<String>, String> {
 }
 
 pub fn handle_line_in(line: &str, profile: Option<&Path>) -> Result<Option<String>, String> {
+    handle_with(line, profile, dispatch_method)
+}
+
+/// Session files are accessible only in the dedicated --account process.
+pub fn handle_account_line_in(
+    line: &str,
+    profile: Option<&Path>,
+) -> Result<Option<String>, String> {
+    handle_with(line, profile, account::dispatch)
+}
+
+type Handler = fn(&str, &Value, Option<&Path>) -> Result<Value, DispatchError>;
+
+fn handle_with(
+    line: &str,
+    profile: Option<&Path>,
+    handler: Handler,
+) -> Result<Option<String>, String> {
     if line.trim().is_empty() {
         return Ok(None);
     }
@@ -78,7 +97,7 @@ pub fn handle_line_in(line: &str, profile: Option<&Path>) -> Result<Option<Strin
         }
     };
 
-    let (has_id, response) = dispatch(request, profile);
+    let (has_id, response) = dispatch(request, profile, handler);
     if !has_id {
         return Ok(None);
     }
@@ -89,7 +108,7 @@ fn serialize_response(response: RpcResponse) -> Result<String, String> {
     serde_json::to_string(&response).map_err(|error| error.to_string())
 }
 
-fn dispatch(request: Value, profile: Option<&Path>) -> (bool, RpcResponse) {
+fn dispatch(request: Value, profile: Option<&Path>, handler: Handler) -> (bool, RpcResponse) {
     let id = request.get("id").cloned().unwrap_or(Value::Null);
     let has_id = request
         .as_object()
@@ -110,7 +129,7 @@ fn dispatch(request: Value, profile: Option<&Path>) -> (bool, RpcResponse) {
         );
     };
     let params = object.get("params").cloned().unwrap_or_else(|| json!({}));
-    let result = match dispatch_method(method, &params, profile) {
+    let result = match handler(method, &params, profile) {
         Ok(value) => RpcResponse::result(id, value),
         Err(error) => RpcResponse::error(id, error.code, error.message),
     };

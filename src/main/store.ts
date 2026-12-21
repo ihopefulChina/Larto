@@ -1,5 +1,15 @@
+import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  closeSync,
+  fsyncSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync
+} from 'node:fs'
 import { dirname, join } from 'node:path'
 import { app } from 'electron'
 import type { z } from 'zod'
@@ -70,26 +80,31 @@ export class JsonStore<T> {
   set(next: T): void {
     const validated = this.schema.parse(next)
     const contents = JSON.stringify(validated, null, 2)
-    if (!this.settingsFile?.save(contents)) this.writeLocal(contents)
+    if (!this.settingsFile?.save(contents)) writeProfileJson(this.file, contents)
     this.value = validated
   }
+}
 
-  private writeLocal(contents: string): void {
-    mkdirSync(dirname(this.file), { recursive: true })
-    const tmp = `${this.file}.${process.pid}.tmp`
+/** Same-directory replacement, with no interval in which a partial file can be read. */
+export function writeProfileJson(file: string, contents: string): void {
+  mkdirSync(dirname(file), { recursive: true })
+  const tmp = `${file}.${randomUUID()}.tmp`
+  const fd = openSync(tmp, 'wx', 0o600)
+  try {
     try {
-      writeFileSync(tmp, contents)
-      renameSync(tmp, this.file)
-    } catch (err) {
-      // A failed disk commit must not make callers observe settings that cannot survive restart.
-      // Also remove the best-effort temporary file so a partial write is never mistaken for state.
-      try {
-        rmSync(tmp, { force: true })
-      } catch {
-        /* preserve the original storage error */
-      }
-      throw err
+      writeFileSync(fd, contents)
+      fsyncSync(fd)
+    } finally {
+      closeSync(fd)
     }
+    renameSync(tmp, file)
+  } catch (err) {
+    try {
+      rmSync(tmp, { force: true })
+    } catch {
+      /* preserve the original storage error */
+    }
+    throw err
   }
 }
 

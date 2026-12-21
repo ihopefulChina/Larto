@@ -1,7 +1,5 @@
 import { EventEmitter } from 'node:events'
-import { join } from 'node:path'
-import { app, BrowserWindow, safeStorage, session, type Session } from 'electron'
-import { z } from 'zod'
+import { app, BrowserWindow, session, type Session } from 'electron'
 import type { AccountInfo, AccountState, AccountTenant, AccountUser } from '@shared/account'
 import {
   ENV_ENDPOINTS,
@@ -10,7 +8,7 @@ import {
   buildLoginUrl
 } from '@shared/constants'
 import type { FeishuEnv, ProxySettings, ResolvedLanguage } from '@shared/settings'
-import { JsonStore } from './store'
+import { AccountStorage } from './account-storage'
 import { HttpError, requestJson } from './http'
 import { createLogger } from './logger'
 import { summarizeErrorForLog } from './log-summary'
@@ -30,41 +28,11 @@ import {
   type PassportUserEntry
 } from './passport'
 
+export { hasSecureAccountStorage } from './account-storage'
+
 const log = createLogger('account')
 
 const LOGIN_TIMEOUT_MS = 180_000
-
-/** Encrypted-at-rest persisted form. Secrets are `safeStorage` ciphertext (base64). */
-const TenantSchema = z.object({
-  id: z.string(),
-  name: z.string(),
-  avatar: z.string().default(''),
-  brand: z.string().default(''),
-  isLogin: z.boolean().default(false),
-  userId: z.string(),
-  credentialId: z.string().default('')
-})
-const AccountSchema = z.object({
-  env: z.enum(['feishu', 'lark']),
-  user: z.object({
-    id: z.string(),
-    name: z.string(),
-    displayName: z.string().default(''),
-    avatar: z.string().default(''),
-    loginCredentialId: z.string().default('')
-  }),
-  tenant: TenantSchema,
-  tenantList: z.array(TenantSchema).default([])
-})
-const PersistedSchema = z.object({
-  version: z.literal(1).default(1),
-  env: z.enum(['feishu', 'lark']).nullable().default(null),
-  sessionEnc: z.string().nullable().default(null),
-  sessionListEnc: z.string().nullable().default(null),
-  extraEnc: z.string().nullable().default(null),
-  account: AccountSchema.nullable().default(null)
-})
-type Persisted = z.infer<typeof PersistedSchema>
 
 /**
  * A captured login cookie in the shape `session.cookies.set` accepts, so the guest partition
@@ -81,7 +49,7 @@ export interface AdoptCookieSpec {
   expirationDate?: number
 }
 
-interface Secrets {
+export interface Secrets {
   session: string
   sessionList: string[]
   /** Device-binding / context cookies captured next to the session (Chrome-parity adoption). */
@@ -96,22 +64,6 @@ export function cookieHeader(secrets: Secrets): string {
   return `session=${secrets.session}; session_list=${secrets.sessionList.join('_')}`
 }
 
-/**
- * Electron's Linux `basic_text` backend reports encryption as available even though it only
- * obfuscates the value. Never persist a Feishu session unless the selected OS backend actually
- * protects it; an unsupported Linux desktop can still stay signed in for the current process.
- */
-export function hasSecureAccountStorage(platform: NodeJS.Platform = process.platform): boolean {
-  try {
-    if (!safeStorage.isEncryptionAvailable()) return false
-    if (platform !== 'linux') return true
-    const backend = safeStorage.getSelectedStorageBackend()
-    return backend !== 'basic_text' && backend !== 'unknown'
-  } catch {
-    return false
-  }
-}
-
 /** Passport sign-in does not need browser permissions; its throw-away partition denies all. */
 export function denyAllSessionPermissions(
   target: Pick<Session, 'setPermissionCheckHandler' | 'setPermissionRequestHandler'>
@@ -121,21 +73,19 @@ export function denyAllSessionPermissions(
 }
 
 export class AccountService extends EventEmitter<AccountEvents> {
-  private readonly store: JsonStore<Persisted>
   private secrets: Secrets | null = null
   private state: AccountState = { status: 'signedOut' }
   private accountGeneration = 0
   private refreshSequence = 0
   private loginWindow: BrowserWindow | null = null
-  private warnedMemoryOnly = false
 
   constructor(
     private readonly getEnv: () => FeishuEnv,
     private readonly getLang: () => ResolvedLanguage,
-    private readonly getProxy: () => ProxySettings
+    private readonly getProxy: () => ProxySettings,
+    private readonly store = new AccountStorage(app.getPath('userData'), null)
   ) {
     super()
-    this.store = new JsonStore(join(app.getPath('userData'), 'account.json'), PersistedSchema)
   }
 
   getState(): AccountState {
@@ -205,87 +155,10 @@ export class AccountService extends EventEmitter<AccountEvents> {
    * secure-storage backend is selected during application startup.
    */
   restore(): void {
-    const persisted = this.store.get()
-    if (!persisted.sessionEnc || !persisted.sessionListEnc || !persisted.account || !persisted.env)
-      return
-    if (persisted.env !== this.getEnv() || persisted.account.env !== persisted.env) return
-    if (!hasSecureAccountStorage()) {
-      // A session written while a real keyring was available must not be handed to Linux's
-      // `basic_text` fallback (nor should old basic-text data remain on disk).
-      log.warn('secure credential storage unavailable; discarding persisted session')
-      this.clearPersistedSessionBestEffort()
-      return
-    }
-    try {
-      this.secrets = {
-        session: decrypt(persisted.sessionEnc),
-        sessionList: decrypt(persisted.sessionListEnc).split('_').filter(Boolean),
-        extra: parseExtra(persisted.extraEnc)
-      }
-      this.state = { status: 'signedIn', account: persisted.account }
-    } catch (err) {
-      // Keychain access can be denied transiently (unsigned builds re-prompt on every launch).
-      // Stay signed out for this run but keep the file; a later launch or a fresh login fixes it.
-      log.warn(
-        'could not decrypt stored session; signed out for this session',
-        summarizeErrorForLog(err)
-      )
-      this.secrets = null
-    }
-  }
-
-  private persist(account: AccountInfo | null, secrets: Secrets | null = this.secrets): void {
-    if (!account || !secrets) {
-      this.clearPersistedSession()
-      return
-    }
-    if (!hasSecureAccountStorage()) {
-      if (!this.warnedMemoryOnly) {
-        this.warnedMemoryOnly = true
-        log.warn('secure credential storage unavailable; keeping session in memory only')
-      }
-      this.clearPersistedSessionBestEffort()
-      return
-    }
-    let sessionEnc: string
-    let sessionListEnc: string
-    let extraEnc: string | null = null
-    try {
-      sessionEnc = encrypt(secrets.session)
-      sessionListEnc = encrypt(secrets.sessionList.join('_'))
-      extraEnc = secrets.extra.length ? encrypt(JSON.stringify(secrets.extra)) : null
-    } catch (err) {
-      // Losing persistence must not turn a successful network login into a failed login. Keep
-      // the authenticated process alive, but never fall back to plaintext storage.
-      log.warn(
-        'could not encrypt account session; keeping session in memory only',
-        summarizeErrorForLog(err)
-      )
-      this.clearPersistedSessionBestEffort()
-      return
-    }
-    this.store.set({
-      version: 1,
-      env: account.env,
-      sessionEnc,
-      sessionListEnc,
-      extraEnc,
-      account
-    })
-  }
-
-  private clearPersistedSession(): void {
-    this.store.set(PersistedSchema.parse({}))
-  }
-
-  private clearPersistedSessionBestEffort(): void {
-    try {
-      this.clearPersistedSession()
-    } catch (err) {
-      // The in-memory session is still safe and usable. Report the exact storage failure without
-      // leaking any credential material into logs.
-      log.warn('could not clear persisted account session', summarizeErrorForLog(err))
-    }
+    const restored = this.store.restore(this.getEnv())
+    if (!restored) return
+    this.secrets = restored.secrets
+    this.state = { status: 'signedIn', account: restored.account }
   }
 
   /**
@@ -310,7 +183,7 @@ export class AccountService extends EventEmitter<AccountEvents> {
     try {
       const account = await this.loadAccount(this.getEnv(), secrets, true, current)
       if (!current()) return this.state
-      this.persist(account, secrets)
+      this.store.save(account, secrets)
       this.setState({ status: 'signedIn', account })
     } catch (err) {
       if (!current()) return this.state
@@ -335,7 +208,7 @@ export class AccountService extends EventEmitter<AccountEvents> {
       if (generation !== this.accountGeneration) return this.state
       const account = await this.loadAccount(env, secrets, false)
       if (generation !== this.accountGeneration) return this.state
-      this.persist(account, secrets)
+      this.store.save(account, secrets)
       this.secrets = secrets
       this.setState({ status: 'signedIn', account })
       log.info(`signed in (${account.tenantList.length} tenant(s), env=${env})`)
@@ -356,7 +229,7 @@ export class AccountService extends EventEmitter<AccountEvents> {
     this.loginWindow?.close()
     this.secrets = null
     try {
-      this.persist(null)
+      this.store.clear()
     } finally {
       this.setState({ status: 'signedOut' })
     }
@@ -383,7 +256,7 @@ export class AccountService extends EventEmitter<AccountEvents> {
     checkCurrent()
     const account = await this.loadAccount(env, secrets, true, isCurrent)
     checkCurrent()
-    this.persist(account, secrets)
+    this.store.save(account, secrets)
     this.secrets = secrets
     this.setState({ status: 'signedIn', account })
     return this.state
@@ -441,7 +314,7 @@ export class AccountService extends EventEmitter<AccountEvents> {
     try {
       const account = await this.loadAccount(env, next, true)
       if (generation !== this.accountGeneration) return this.state
-      this.persist(account, next)
+      this.store.save(account, next)
       this.secrets = next
       this.setState({ status: 'signedIn', account })
     } catch (err) {
@@ -474,7 +347,7 @@ export class AccountService extends EventEmitter<AccountEvents> {
         : null
     this.secrets = null
     try {
-      this.persist(null)
+      this.store.clear()
     } finally {
       this.setState(previous ? { status: 'expired', account: previous } : { status: 'signedOut' })
     }
@@ -693,25 +566,6 @@ export function captureExtraCookies(
     }))
 }
 
-/** Tolerant decode of the persisted extra-cookie blob (old accounts have none). */
-function parseExtra(enc: string | null): AdoptCookieSpec[] {
-  if (!enc) return []
-  try {
-    const parsed: unknown = JSON.parse(decrypt(enc))
-    if (!Array.isArray(parsed)) return []
-    return parsed.filter(
-      (c): c is AdoptCookieSpec =>
-        !!c &&
-        typeof c === 'object' &&
-        typeof (c as AdoptCookieSpec).name === 'string' &&
-        typeof (c as AdoptCookieSpec).value === 'string' &&
-        typeof (c as AdoptCookieSpec).domain === 'string'
-    )
-  } catch {
-    return []
-  }
-}
-
 function isSuccessPage(url: string, env: FeishuEnv): boolean {
   try {
     const page = new URL(url)
@@ -720,13 +574,4 @@ function isSuccessPage(url: string, env: FeishuEnv): boolean {
   } catch {
     return false
   }
-}
-
-function encrypt(plain: string): string {
-  if (!safeStorage.isEncryptionAvailable()) throw new Error('safeStorage unavailable')
-  return safeStorage.encryptString(plain).toString('base64')
-}
-
-function decrypt(b64: string): string {
-  return safeStorage.decryptString(Buffer.from(b64, 'base64'))
 }

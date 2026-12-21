@@ -13,15 +13,10 @@ pub(super) fn dispatch(
     method: &str,
     params: &Map<String, Value>,
 ) -> Result<Value, DispatchError> {
-    let dir = profile
-        .filter(|dir| dir.is_absolute())
-        .ok_or_else(|| DispatchError {
-            code: -32001,
-            message: "storage profile unavailable".into(),
-        })?;
+    let dir = profile_dir(profile)?;
     let result = match method {
         "settings.load" if params.is_empty() => {
-            load(dir).map(|contents| json!({ "contents": contents }))
+            load(dir, "settings.json").map(|contents| json!({ "contents": contents }))
         }
         "settings.save" if params.len() == 1 => {
             let contents = required_string(params, "contents")?;
@@ -33,7 +28,7 @@ pub(super) fn dispatch(
                     "expected a settings JSON object",
                 ));
             }
-            save(dir, contents).map(|()| json!({ "ok": true }))
+            save(dir, "settings.json", contents).map(|()| json!({ "ok": true }))
         }
         "logs.append" if params.len() == 1 => {
             let line = required_string(params, "line")?;
@@ -45,30 +40,50 @@ pub(super) fn dispatch(
             ))
         }
     };
-    result.map_err(|err| DispatchError {
+    result.map_err(storage_error)
+}
+
+pub(super) fn profile_dir(profile: Option<&Path>) -> Result<&Path, DispatchError> {
+    profile
+        .filter(|dir| dir.is_absolute())
+        .ok_or_else(|| DispatchError {
+            code: -32001,
+            message: "storage profile unavailable".into(),
+        })
+}
+
+pub(super) fn storage_error(err: io::Error) -> DispatchError {
+    DispatchError {
         code: -32002,
         // No paths, settings or log payloads in diagnostics.
         message: format!("storage operation failed: {:?}", err.kind()),
-    })
+    }
 }
 
-fn load(dir: &Path) -> io::Result<Option<String>> {
-    match fs::read_to_string(dir.join("settings.json")) {
+pub(super) fn load(dir: &Path, name: &str) -> io::Result<Option<String>> {
+    match fs::read_to_string(dir.join(name)) {
         Ok(contents) => Ok(Some(contents)),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(err) => Err(err),
     }
 }
 
-fn save(dir: &Path, contents: &str) -> io::Result<()> {
+pub(super) fn save(dir: &Path, name: &str, contents: &str) -> io::Result<()> {
     fs::create_dir_all(dir)?;
-    let tmp = dir.join(format!("settings.json.{}.tmp", std::process::id()));
-    let mut file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+    let tmp = dir.join(format!("{name}.{}.tmp", std::process::id()));
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&tmp)?;
     let result = file
         .write_all(contents.as_bytes())
         .and_then(|()| file.sync_all());
     drop(file);
-    let result = result.and_then(|()| fs::rename(&tmp, dir.join("settings.json")));
+    let result = result.and_then(|()| fs::rename(&tmp, dir.join(name)));
     if result.is_err() {
         let _ = fs::remove_file(&tmp);
     }
@@ -117,6 +132,14 @@ mod tests {
             Self(path)
         }
 
+        fn account(&self, method: &str, params: Value) -> Value {
+            let request = json!({"jsonrpc":"2.0","id":1,"method":method,"params":params});
+            let reply = crate::handle_account_line_in(&request.to_string(), Some(&self.0))
+                .unwrap()
+                .unwrap();
+            serde_json::from_str(&reply).unwrap()
+        }
+
         fn rpc(&self, method: &str, params: Value) -> Value {
             let request = json!({"jsonrpc":"2.0","id":7,"method":method,"params":params});
             let reply = handle_line_in(&request.to_string(), Some(&self.0))
@@ -155,6 +178,175 @@ mod tests {
             assert_eq!(dir.rpc(method, params)["error"]["code"], -32602);
         }
         assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+    }
+
+    // Encoding probes only. No real account, usable session or authentication response.
+    fn record() -> Value {
+        json!({"version":1, "env":"feishu","sessionEnc":"AQI=","sessionListEnc":"AwQ=",
+            "account":{"env":"feishu","user":{"id":"","name":"存储检查"},
+                "tenant":{"id":"","name":"","userId":""}}})
+    }
+
+    #[test]
+    fn private_account_scope_has_fixed_methods_and_destination() {
+        let dir = Profile::new();
+        let line = r#"{"jsonrpc":"2.0","id":1,"method":"account.load"}"#;
+        for profile in [None, Some(Path::new("relative"))] {
+            let result = crate::handle_account_line_in(line, profile)
+                .unwrap()
+                .unwrap();
+            assert!(result.contains("-32001"));
+        }
+        for method in ["account.load", "account.save", "account.clear"] {
+            assert_eq!(dir.rpc(method, json!({}))["error"]["code"], -32601);
+            assert_eq!(
+                dir.account(method, json!({"path":"../settings.json"}))["error"]["code"],
+                -32602
+            );
+        }
+        for method in [
+            "settings.load",
+            "logs.append",
+            "openapi.prepare",
+            "mcp.tool",
+        ] {
+            assert_eq!(dir.account(method, json!({}))["error"]["code"], -32601);
+        }
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn account_round_trip_preserves_v1_and_replaces_all_fields_on_clear() {
+        let dir = Profile::new();
+        let path = dir.0.join("account.json");
+        assert_eq!(
+            dir.account("account.load", json!({}))["result"],
+            json!({"contents":null})
+        );
+        let mut data = record();
+        for env in ["feishu", "lark"] {
+            data["env"] = json!(env);
+            data["account"]["env"] = json!(env);
+            let contents = serde_json::to_string_pretty(&data).unwrap();
+            assert_eq!(
+                dir.account("account.save", json!({"contents":contents}))["result"],
+                json!({"ok":true})
+            );
+            assert_eq!(
+                dir.account("account.load", json!({}))["result"]["contents"],
+                contents
+            );
+            assert_eq!(fs::read_to_string(&path).unwrap(), contents);
+            data["extraEnc"] = json!("BQY=");
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        for _ in 0..2 {
+            assert_eq!(
+                dir.account("account.clear", json!({}))["result"],
+                json!({"ok":true})
+            );
+            let empty = fs::read_to_string(&path).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&empty).unwrap(),
+                json!({"version":1,"env":null,"account":null,"sessionEnc":null,"sessionListEnc":null,"extraEnc":null})
+            );
+            assert_eq!(
+                dir.account("account.load", json!({}))["result"]["contents"],
+                empty
+            );
+        }
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn invalid_account_data_cannot_replace_the_file_or_leak_in_diagnostics() {
+        let dir = Profile::new();
+        let path = dir.0.join("account.json");
+        fs::write(&path, "private-invalid-input").unwrap();
+        let error = dir.account("account.load", json!({}));
+        assert_eq!(error["error"]["code"], -32002);
+        assert!(!error.to_string().contains("private-invalid-input"));
+        for user in [
+            json!([]),
+            json!(["", "", "", "", ""]),
+            json!({"id":"","name":"","avatar":null}),
+        ] {
+            let mut data = record();
+            data["account"]["user"] = user;
+            assert_eq!(
+                dir.account("account.save", json!({"contents":data.to_string()}))["error"]["code"],
+                -32602
+            );
+        }
+        for key in [
+            "session",
+            "sessionList",
+            "extra",
+            "cookie",
+            "sessionEnc",
+            "sessionListEnc",
+            "extraEnc",
+            "env",
+            "version",
+            "account",
+        ] {
+            let mut data = record();
+            data[key] = json!("private-invalid-input");
+            let result = dir.account("account.save", json!({"contents":data.to_string()}));
+            assert_eq!(result["error"]["code"], -32602);
+            assert!(!result.to_string().contains("private-invalid-input"));
+        }
+        let mut data = record();
+        data["account"]["user"]["cookie"] = json!("private-invalid-input");
+        for input in [
+            json!({"contents":data.to_string()}),
+            json!({"contents":record().to_string(),"path":"../other"}),
+            json!({"contents":"{}"}),
+        ] {
+            assert_eq!(dir.account("account.save", input)["error"]["code"], -32602);
+        }
+        assert_eq!(fs::read_to_string(path).unwrap(), "private-invalid-input");
+    }
+
+    #[test]
+    fn account_commit_failure_removes_partial_files_and_preserves_the_destination() {
+        let dir = Profile::new();
+        fs::create_dir(dir.0.join("account.json")).unwrap();
+        for (method, params) in [
+            ("account.save", json!({"contents":record().to_string()})),
+            ("account.clear", json!({})),
+        ] {
+            let reply = dir.account(method, params);
+            assert_eq!(reply["error"]["code"], -32002);
+            assert!(!reply.to_string().contains("存储检查"));
+            assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn account_reads_do_not_follow_links_and_clear_does_not_touch_the_target() {
+        let dir = Profile::new();
+        let other = dir.0.join("other");
+        let contents = record().to_string();
+        fs::write(&other, &contents).unwrap();
+        std::os::unix::fs::symlink(&other, dir.0.join("account.json")).unwrap();
+        assert_eq!(
+            dir.account("account.load", json!({}))["error"]["code"],
+            -32002
+        );
+        assert_eq!(
+            dir.account("account.clear", json!({}))["result"]["ok"],
+            true
+        );
+        assert_eq!(fs::read_to_string(other).unwrap(), contents);
     }
 
     #[test]

@@ -148,7 +148,8 @@ npx --yes larto-mcp@0.2.2 install codex
 - JSAPI 桥只在 `src/preload/guest.ts` 注入；工具不伪造登录态或飞书 `open-apis` 响应。已登录时，模拟器发往 passport / accounts / open 的鉴权路径会注入真实会话 Cookie，并把登录窗口捕获的 Cookie 采纳进模拟器分区。
 - MCP 只监听 `127.0.0.1`，不向局域网或公网开放。它没有单独鉴权，本机同一用户可以导航、截图并在当前页面执行脚本。
 - 远程调试端口默认关闭。开启后 Chromium 只绑定 `127.0.0.1:17332`，修改后需重启；不要转发该端口。
-- 登录会话仅在受保护的 Electron `safeStorage` 后端可用时持久化：macOS 使用钥匙串，Windows 使用系统凭证保护；Linux 的 `basic_text`、`unknown` 或不可用后端均视为不安全，新登录 Cookie 不落盘且仅在当前进程有效。
+- 登录会话仅在受保护的 Electron `safeStorage` 后端可用时持久化。macOS 使用钥匙串，Windows 使用系统凭证保护；Linux 的 `basic_text`、`unknown` 或不可用后端均视为不安全，新登录 Cookie 不落盘且仅在当前进程有效。
+- 沿用 `account.json` v1 格式。账号和租户资料仍以明文保存，主进程先加密会话和设备 Cookie，再交给 Rust sidecar 一起写入。Rust 不可用时，TypeScript 读写同一个文件，保留相同的加密要求。
 - 各平台的下载文件、`SHA256SUMS.txt` 和构建来源证明随 GitHub Release 发布。核验时请使用同一版本的文件和清单。
 
 [阅读完整安全政策与私密漏洞报告流程](SECURITY.md)。

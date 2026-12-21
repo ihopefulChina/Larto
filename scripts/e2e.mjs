@@ -616,38 +616,58 @@ try {
     bridge.dom?.result?.content?.[0]?.text?.includes('<h3 id="h">') &&
       bridge.invalid?.result?.isError === true
   )
-  // Keep the probe's proxy and cookie jar separate from both the app and the user's profile.
-  const probe = resolve(MCP_PACKAGE_DIR, 'http-probe')
-  await build({
-    configFile: false,
-    logLevel: 'silent',
-    resolve: { alias: { '@shared': resolve(ROOT, 'src/shared') } },
-    build: {
-      ssr: resolve(ROOT, 'scripts/fixtures/http-session.ts'),
-      outDir: probe,
-      rollupOptions: {
-        external: ['electron'],
-        output: { entryFileNames: 'probe.mjs', format: 'es' }
+  // Use isolated profiles for the network and credential-storage probes.
+  for (const name of ['http', 'account']) {
+    const probe = resolve(MCP_PACKAGE_DIR, name + '-probe')
+    await build({
+      configFile: false,
+      logLevel: 'silent',
+      resolve: { alias: { '@shared': resolve(ROOT, 'src/shared') } },
+      ssr: { noExternal: ['zod'] },
+      build: {
+        ssr: resolve(ROOT, 'scripts/fixtures', name + '-session.ts'),
+        outDir: probe,
+        rollupOptions: {
+          external: ['electron'],
+          output: { entryFileNames: 'probe.mjs', format: 'es' }
+        }
+      }
+    })
+    const profile = resolve(probe, 'profile')
+    mkdirSync(profile)
+    const runProbe = (vars) =>
+      execFileSync(
+        ELECTRON_PATH,
+        [
+          ...(process.platform === 'darwin' ? ['--use-mock-keychain'] : []),
+          '--user-data-dir=' + profile,
+          resolve(probe, 'probe.mjs')
+        ],
+        {
+          cwd: ROOT,
+          env: { ...env, LARTO_USER_DATA: profile, ...vars },
+          timeout: 30000,
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'inherit']
+        }
+      )
+    if (name === 'http') {
+      runProbe({ LARTO_HTTP_TEST_PROFILE: profile })
+      check('Electron HTTP cookie isolation, response headers, redirects and manual proxy', true)
+    } else {
+      const results = ['write', 'read'].map((step) =>
+        runProbe({ LARTO_ACCOUNT_TEST_PROFILE: profile, LARTO_ACCOUNT_TEST_STEP: step })
+      )
+      if (results.every((s) => s.includes('account-memory-only'))) {
+        check('Electron account storage remains memory-only without a protected keyring', true)
+      } else {
+        check(
+          'Electron safeStorage survives process restart and clears encrypted cookies',
+          results.every((s) => s.includes('account-protected'))
+        )
       }
     }
-  })
-  const profile = resolve(probe, 'profile')
-  mkdirSync(profile)
-  execFileSync(
-    ELECTRON_PATH,
-    [
-      ...(process.platform === 'darwin' ? ['--use-mock-keychain'] : []),
-      '--user-data-dir=' + profile,
-      resolve(probe, 'probe.mjs')
-    ],
-    {
-      cwd: ROOT,
-      env: { ...env, LARTO_HTTP_TEST_PROFILE: profile },
-      timeout: 30000,
-      stdio: ['ignore', 'ignore', 'inherit']
-    }
-  )
-  check('Electron HTTP cookie isolation, response headers, redirects and manual proxy', true)
+  }
 } catch (err) {
   failures++
   console.error('E2E ERROR', err)

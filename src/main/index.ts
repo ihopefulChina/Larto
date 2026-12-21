@@ -14,7 +14,8 @@ import {
 } from '@shared/settings'
 import { parseOpdevDeepLink } from '@shared/url'
 import { consentBroker } from './consent'
-import { AccountService, hasSecureAccountStorage } from './account'
+import { AccountService } from './account'
+import { AccountStorage, hasSecureAccountStorage } from './account-storage'
 import { devToolsDock } from './devtools-dock'
 import { guestManager } from './guest'
 import { setHttpSidecar } from './http'
@@ -148,7 +149,8 @@ async function bootstrap(): Promise<void> {
   const account = new AccountService(
     () => settings.get().env,
     getLang,
-    () => settings.get().proxy
+    () => settings.get().proxy,
+    new AccountStorage(dataDir, executablePath)
   )
   const updater = new UpdaterService(settings)
   const sendCommand = (cmd: ShellCommand) => sendToRenderer('shell:command', cmd)

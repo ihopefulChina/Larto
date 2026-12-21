@@ -64,10 +64,10 @@ export async function pushPcPreviewAndOpen(
   const session = deps.account.getSession()
   if (!cookie || !session) return { ok: false, message: 'not signed in' }
   const env = deps.settings.get().env
+  const isCurrent = () => deps.settings.get().env === env && deps.account.getCookie() === cookie
   try {
-    await pushPcPreview({ env, session, cookie }, req.url, req.appId)
-    if (deps.settings.get().env !== env || deps.account.getCookie() !== cookie)
-      return { ok: false, message: 'account changed during preview' }
+    await pushPcPreview({ env, session, cookie, isCurrent }, req.url, req.appId)
+    if (!isCurrent()) return { ok: false, message: 'account changed during preview' }
     await shell.openExternal(LARK_OPEN_SCHEMA)
     return { ok: true }
   } catch (err) {

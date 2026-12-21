@@ -1,0 +1,243 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { RustSidecarClient } from '../src/main/rust-sidecar'
+import { requestJson, setHttpSidecar } from '../src/main/http'
+import {
+  confirmAccess,
+  pushPcPreview,
+  requestAccess,
+  requestAuthCode,
+  verifyJsapiSignature,
+  type OpenApiSession
+} from '../src/main/openapi'
+
+const { fetch, warn } = vi.hoisted(() => ({ fetch: vi.fn(), warn: vi.fn() }))
+vi.mock('electron', () => ({
+  app: { getVersion: () => 'test' },
+  session: { defaultSession: { fetch } }
+}))
+vi.mock('../src/main/logger', () => ({ createLogger: () => ({ warn }) }))
+
+// Capture the outgoing request only. No login, authorization result or server response is fabricated.
+const stop = new Error('transport stopped')
+const page = 'https://example.org/私有?key=private-url#fragment'
+const access = { appId: 'cli_example', scopeList: ['b', 'a', 'b'], state: 'private-state' }
+const cfg = {
+  appId: access.appId,
+  jsApiList: ['requestAccess', 'requestAuthCode'],
+  nonceStr: 'private-nonce',
+  signature: 'private-signature',
+  timestamp: '00123'
+}
+const auth = { session: 'private-id', cookie: 'session=private-id; session_list=private-list' }
+
+beforeEach(() => {
+  warn.mockClear()
+  fetch.mockReset().mockRejectedValue(stop)
+})
+afterEach(() => {
+  setHttpSidecar()
+})
+
+it('keeps malformed nested JSAPI inputs out of RPC', async () => {
+  const request = vi.fn()
+  setHttpSidecar({ request })
+  await expect(
+    verifyJsapiSignature({ ...auth, env: 'feishu' }, page, {
+      ...cfg,
+      jsApiList: [{ secret: 'private-data' } as never]
+    })
+  ).rejects.toBe(stop)
+  expect(request).not.toHaveBeenCalled()
+  expect(fetch).toHaveBeenCalledOnce()
+})
+
+async function capture(env: OpenApiSession['env']) {
+  const s = { ...auth, env }
+  const calls = [
+    () => verifyJsapiSignature(s, page, cfg),
+    () => requestAuthCode(s, access.appId, page),
+    () => requestAccess(s, access, page),
+    () => confirmAccess(s, access, page),
+    () => pushPcPreview(s, page),
+    () => pushPcPreview(s, page, 'cli_preview')
+  ]
+  for (const send of calls) await expect(send()).rejects.toBe(stop)
+  const domain = env === 'lark' ? 'larksuite.com' : 'feishu.cn'
+  const locale = env === 'lark' ? 'en-US' : 'zh-CN'
+  for (const operation of ['user', 'web_list', 'user_center', 'switch'] as const) {
+    const path =
+      operation === 'user'
+        ? 'web/user?app_id=7'
+        : operation === 'switch'
+          ? 'web/switch'
+          : 'security/user/' + operation
+    await expect(
+      requestJson('https://passport.' + domain + '/accounts/' + path, {
+        method: operation === 'user' ? 'GET' : 'POST',
+        passport: { env, locale, operation },
+        cookie: auth.cookie,
+        body:
+          operation === 'user'
+            ? undefined
+            : operation === 'switch'
+              ? { user_id: 'private-user', credential_id: 'private-credential' }
+              : { app_id: 7 }
+      })
+    ).rejects.toBe(stop)
+  }
+  expect(fetch).toHaveBeenCalledTimes(10)
+  return fetch.mock.calls.map(([target, init]) => {
+    expect(init).toMatchObject({ credentials: 'omit', redirect: 'manual' })
+    expect(init.signal).toBeInstanceOf(AbortSignal)
+    return {
+      target,
+      method: init.method,
+      headers: init.headers,
+      body: init.body === undefined ? undefined : JSON.parse(init.body)
+    }
+  })
+}
+
+describe.each(['feishu', 'lark'] as const)('%s platform requests', (env) => {
+  const domain = env === 'lark' ? 'larksuite.com' : 'feishu.cn'
+  const base = 'https://open.' + domain
+  it('preserves exact destinations, scoped credentials and body keys on RPC failure', async () => {
+    const request = vi.fn().mockRejectedValue(new Error('private-error'))
+    setHttpSidecar({ request })
+    const rows = await capture(env)
+    expect(rows.slice(0, 6).map((x) => [x.method, x.target])).toEqual([
+      ['POST', base + '/openapi/jssdk/verify'],
+      ['POST', base + '/open-platform/api/LoginH5'],
+      ['POST', base + '/authen/v1/get_auth_info_inner'],
+      ['POST', base + '/authen/v1/confirm_inner'],
+      ['PUT', base + '/miniprogram/api/v4/h5/push_preview'],
+      ['PUT', base + '/miniprogram/api/v4/h5/push_preview']
+    ])
+    for (const [i, row] of rows.entries()) {
+      expect(row.headers.Cookie).toBe(auth.cookie)
+      expect(row.headers['X-Session-ID']).toBe(i === 0 ? auth.session : undefined)
+      expect(row.headers['X-Device-Info']).toBe('platform=websdk')
+      expect(row.headers['Content-Type']).toBe(i === 6 ? undefined : 'application/json')
+    }
+    expect(rows[0]!.body).toEqual({
+      url: page,
+      app_id: cfg.appId,
+      js_api_list: cfg.jsApiList,
+      nonce_str: cfg.nonceStr,
+      signature: cfg.signature,
+      timestamp: '00123'
+    })
+    expect(rows[1]!.body).toEqual({ url: page, appid: access.appId, sessionid: auth.session })
+    expect(rows[2]!.body).toEqual({
+      app_id: access.appId,
+      scope: 'b a b',
+      state: access.state,
+      open_app_type: 2,
+      redirect_uri: page
+    })
+    expect(rows[3]!.body).toEqual(rows[2]!.body)
+    expect(rows[4]!.body).toEqual({ app_id: '', preview_url: page })
+    expect(rows[5]!.body).toEqual({ app_id: 'cli_preview', preview_url: page })
+    expect(rows[6]!.headers).toMatchObject({
+      'X-App-Id': '7',
+      'X-Terminal-Type': '2',
+      'X-Locale': env === 'feishu' ? 'zh-CN' : 'en-US'
+    })
+    expect(rows[9]!.body).toEqual({ user_id: 'private-user', credential_id: 'private-credential' })
+    expect(JSON.stringify([request.mock.calls, warn.mock.calls])).not.toContain('private-')
+  })
+
+  if (process.env.LARTO_TEST_SIDECAR)
+    it('matches the local transport and checks every native plan against the outgoing request', async () => {
+      const baseline = await capture(env)
+      const serialized = fetch.mock.calls.map(([, init]) => init.body)
+      fetch.mockClear()
+      const client = new RustSidecarClient({ executablePath: process.env.LARTO_TEST_SIDECAR })
+      const request = vi.spyOn(client, 'request')
+      setHttpSidecar(client)
+      try {
+        const actual = await capture(env)
+        expect(actual).toEqual(baseline)
+        expect(fetch.mock.calls.map(([, init]) => init.body)).toEqual(serialized)
+        expect(warn).not.toHaveBeenCalledWith(
+          'unexpected request plan, using local HTTP preparation'
+        )
+        expect(request).toHaveBeenCalledTimes(actual.length)
+        const plans = await Promise.all(request.mock.results.map((r) => r.value))
+        for (const [i, plan] of plans.entries()) {
+          const { Cookie, 'X-Session-ID': sessionId, ...headers } = actual[i]!.headers
+          const body = { ...actual[i]!.body }
+          for (const key of [
+            'url',
+            'nonce_str',
+            'signature',
+            'sessionid',
+            'redirect_uri',
+            'state',
+            'preview_url',
+            'user_id',
+            'credential_id'
+          ])
+            delete body[key]
+          expect(plan).toEqual({
+            method: actual[i]!.method,
+            url: actual[i]!.target,
+            timeoutMs: 15000,
+            headers,
+            ...(Object.keys(body).length ? { body } : {})
+          })
+        }
+        expect(JSON.stringify([request.mock.calls, plans])).not.toContain('private-')
+      } finally {
+        await client.close()
+      }
+    })
+})
+
+it.each([
+  { url: 'https://open.larksuite.com/authen/v1/confirm_inner' },
+  { url: 'https://open.feishu.cn/authen/v1/get_auth_info_inner' },
+  { method: 'GET' },
+  { body: { app_id: access.appId, scope: 'extra', open_app_type: 2 } },
+  { headers: { Cookie: 'injected' } }
+])('rejects an altered confirmation plan before binding any secrets: %j', async (change) => {
+  const request = vi.fn().mockResolvedValue({
+    url: 'https://open.feishu.cn/authen/v1/confirm_inner',
+    method: 'POST',
+    timeoutMs: 15000,
+    headers: {
+      Accept: 'application/json',
+      'X-Device-Info': 'platform=websdk',
+      'User-Agent': 'opdev-ide/test Larto',
+      'Content-Type': 'application/json'
+    },
+    body: { app_id: access.appId, scope: 'b a b', open_app_type: 2 },
+    ...change
+  })
+  setHttpSidecar({ request })
+  await expect(confirmAccess({ ...auth, env: 'feishu' }, access, page)).rejects.toBe(stop)
+  expect(warn).toHaveBeenCalledWith('unexpected request plan, using local HTTP preparation')
+  expect(fetch).toHaveBeenCalledTimes(1)
+  const [url, init] = fetch.mock.calls[0]!
+  expect(url).toBe('https://open.feishu.cn/authen/v1/confirm_inner')
+  expect(init.method).toBe('POST')
+  expect(init.headers.Cookie).toBe(auth.cookie)
+  expect(JSON.parse(init.body).scope).toBe('b a b')
+})
+
+it('does not send an approved confirm_inner if the document changes during preparation', async () => {
+  let current = true
+  let resume!: () => void
+  const request = vi.fn().mockReturnValue(
+    new Promise((resolve) => {
+      resume = () => resolve(null)
+    })
+  )
+  setHttpSidecar({ request })
+  const pending = confirmAccess({ ...auth, env: 'feishu', isCurrent: () => current }, access, page)
+  expect(request).toHaveBeenCalledOnce()
+  current = false
+  resume()
+  await expect(pending).rejects.toThrow('superseded')
+  expect(fetch).not.toHaveBeenCalled()
+})

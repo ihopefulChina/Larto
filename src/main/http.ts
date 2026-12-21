@@ -1,9 +1,46 @@
+import { isDeepStrictEqual } from 'node:util'
 import { app, session } from 'electron'
-import { APP_NAME } from '@shared/constants'
+import { APP_NAME, OPEN_PLATFORM_APP_ID } from '@shared/constants'
+import type { FeishuEnv, ResolvedLanguage } from '@shared/settings'
 import { createLogger } from './logger'
 import { summarizeErrorForLog } from './log-summary'
+import type { RustSidecarClient } from './rust-sidecar'
 
 const log = createLogger('http')
+const DEFAULT_TIMEOUT_MS = 15_000
+type Planner = Pick<RustSidecarClient, 'request'>
+let planner: Planner | undefined
+
+export function setHttpSidecar(client?: Planner): void {
+  planner = client
+}
+
+type OpenApiAction =
+  | { operation: 'config'; appId: string; timestamp: string | number; jsApiList: string[] }
+  | { operation: 'requestAuthCode'; appId: string }
+  | { operation: 'requestAccess' | 'confirmAccess'; appId: string; scopeList: string[] }
+  | { operation: 'pushPcPreview'; appId?: string }
+
+// Guest-supplied JSAPI values are not guaranteed to match their TypeScript types.
+// Never forward nested, unrecognised data to a child process.
+function canPlan(action: OpenApiAction): boolean {
+  if (action.operation === 'pushPcPreview' && action.appId === undefined) return true
+  if (typeof action.appId !== 'string') return false
+  const strings = (list: unknown) =>
+    Array.isArray(list) && list.every((item) => typeof item === 'string')
+  switch (action.operation) {
+    case 'config':
+      return (
+        (typeof action.timestamp === 'string' || Number.isFinite(action.timestamp)) &&
+        strings(action.jsApiList)
+      )
+    case 'requestAccess':
+    case 'confirmAccess':
+      return strings(action.scopeList)
+    default:
+      return true
+  }
+}
 
 export interface RequestOptions {
   method?: 'GET' | 'POST' | 'PUT'
@@ -12,6 +49,79 @@ export interface RequestOptions {
   /** Cookie header value, e.g. "session=…; session_list=…" */
   cookie?: string
   timeoutMs?: number
+  passport?: {
+    env: FeishuEnv
+    locale: ResolvedLanguage
+    operation: 'user' | 'switch' | 'web_list' | 'user_center'
+  }
+  /** Never forward the whole options object. Only action contains public RPC inputs. */
+  openApi?: { env: FeishuEnv; action: OpenApiAction }
+  isCurrent?: () => boolean
+}
+
+interface RequestPlan {
+  method: NonNullable<RequestOptions['method']>
+  headers: Record<string, string>
+  timeoutMs: number
+  url?: string
+  body?: Record<string, unknown>
+}
+
+async function prepare(url: string, opts: RequestOptions): Promise<RequestPlan> {
+  const version = app.getVersion()
+  const method = opts.method ?? 'GET'
+  const hasBody = opts.body !== undefined
+  const lang = opts.passport?.locale
+  const list = opts.passport?.operation === 'web_list' || opts.passport?.operation === 'user_center'
+  const local: RequestPlan = {
+    method,
+    timeoutMs: DEFAULT_TIMEOUT_MS,
+    headers: {
+      Accept: 'application/json',
+      'User-Agent': `opdev-ide/${version} ${APP_NAME}`,
+      'X-Device-Info': 'platform=websdk',
+      ...(hasBody ? { 'Content-Type': 'application/json' } : {}),
+      ...(lang
+        ? {
+            'X-Api-Version': '1.0.0',
+            'X-App-Id': OPEN_PLATFORM_APP_ID,
+            'X-Locale': lang,
+            'X-Terminal-Type': '2',
+            'Accept-Language': lang
+          }
+        : {})
+    },
+    ...(opts.passport || opts.openApi ? { url } : {})
+  }
+  if (!planner || (opts.openApi && !canPlan(opts.openApi.action))) return local
+  // Only these fields can be supplied by a plan. Private fields never leave the host.
+  if ((opts.openApi || list) && opts.body && typeof opts.body === 'object') {
+    const fields = ['appid', 'app_id', 'js_api_list', 'timestamp', 'scope', 'open_app_type']
+    local.body = Object.fromEntries(
+      Object.entries(opts.body).filter(([key]) => fields.includes(key))
+    )
+  }
+  try {
+    const remote = opts.openApi
+      ? await planner.request<RequestPlan>('openapi.prepare', {
+          version,
+          env: opts.openApi.env,
+          action: opts.openApi.action
+        })
+      : await planner.request<RequestPlan>('http.prepare', {
+          version,
+          method,
+          hasBody,
+          ...(opts.passport ? { passport: opts.passport } : {})
+        })
+    // The fallback also pins the precise origin, operation, headers and authorised scopes.
+    // Never bind a session to a different request even if a mismatched binary replies.
+    if (isDeepStrictEqual(remote, local)) return remote
+    log.warn('unexpected request plan, using local HTTP preparation')
+  } catch {
+    // Only preparation is replayable. Never log RPC errors or retry an HTTP exchange.
+  }
+  return local
 }
 
 export class HttpError extends Error {
@@ -35,30 +145,33 @@ export async function requestJson<T = unknown>(
   opts: RequestOptions = {}
 ): Promise<{ status: number; headers: Headers; data: T }> {
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? 15000)
-  const headers: Record<string, string> = {
-    Accept: 'application/json',
-    'User-Agent': `opdev-ide/${app.getVersion()} ${APP_NAME}`,
-    // Official BaseWindow marks every passport/open-api request with the websdk platform
-    // (official tool reference §3); callers may override via opts.headers.
-    'X-Device-Info': 'platform=websdk',
-    ...opts.headers
-  }
-  if (opts.cookie) headers['Cookie'] = opts.cookie
-  let body: string | undefined
-  if (opts.body !== undefined) {
-    body = typeof opts.body === 'string' ? opts.body : JSON.stringify(opts.body)
-    headers['Content-Type'] ??= 'application/json'
-  }
+  const { signal } = controller
+  const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? DEFAULT_TIMEOUT_MS)
   try {
-    const res = await session.defaultSession.fetch(url, {
-      method: opts.method ?? 'GET',
+    // One deadline covers planning, fetch and reading the response. A late plan cannot send.
+    const plan = await Promise.race([
+      prepare(url, opts),
+      new Promise<never>((_, reject) =>
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+      )
+    ])
+    const headers: Record<string, string> = { ...plan.headers, ...opts.headers }
+    if (opts.cookie) headers['Cookie'] = opts.cookie
+    // Preserve the original key order when binding the credentials to the public fields.
+    const payload =
+      plan.body && typeof opts.body === 'object' ? { ...opts.body, ...plan.body } : opts.body
+    const body = typeof payload === 'string' ? payload : JSON.stringify(payload)
+    // Recheck immediately before dispatch, including on RPC timeout or malformed reply.
+    signal.throwIfAborted()
+    if (opts.isCurrent && !opts.isCurrent()) throw new Error('request superseded')
+    const res = await session.defaultSession.fetch(plan.url ?? url, {
+      method: plan.method,
       headers,
       ...(body !== undefined ? { body } : {}),
       // Chromium otherwise replaces our explicit passport session with unrelated cookies from
       // the default session's jar (for example passport_web_did), which makes a fresh login 401.
       credentials: 'omit',
-      signal: controller.signal,
+      signal,
       redirect: 'manual'
     })
     const text = await res.text()

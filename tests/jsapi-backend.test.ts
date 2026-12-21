@@ -62,6 +62,37 @@ beforeEach(() => {
 })
 
 describe('JSAPI error logging', () => {
+  it('passes the document and account guard to the transport for every real auth method', async () => {
+    for (const method of ['config', 'requestAuthCode', 'requestAccess'] as const) {
+      const dependencies = signedInDeps()
+      const send = method === 'config' ? openapi.verifyJsapiSignature : openapi[method]
+      const current: boolean[] = []
+      send.mockImplementationOnce(async (session) => {
+        current.push(session.isCurrent())
+        const getCookie = dependencies.account.getCookie
+        dependencies.account.getCookie = () => null
+        current.push(session.isCurrent())
+        dependencies.account.getCookie = getCookie
+        consent.revision++
+        current.push(session.isCurrent())
+        throw new Error('request superseded')
+      })
+      const result = await handleJsapiBackend(dependencies, {
+        method,
+        params: {},
+        url: 'https://example.org/#fragment'
+      })
+      expect(send).toHaveBeenCalledOnce()
+      expect(current).toEqual([true, false, false])
+      expect(send.mock.calls[0]?.at(method === 'config' ? 1 : 2)).toBe(
+        method === 'config' ? 'https://example.org/' : 'https://example.org/#fragment'
+      )
+      expect(result.data).toMatchObject({ errorCode: JSAPI_ERROR.ACCESS_REFUSED })
+    }
+    expect(consent.ask).not.toHaveBeenCalled()
+    expect(openapi.confirmAccess).not.toHaveBeenCalled()
+  })
+
   it('discards an outstanding authorization lookup after the document changes', async () => {
     let finish!: () => void
     openapi.requestAccess.mockImplementationOnce(

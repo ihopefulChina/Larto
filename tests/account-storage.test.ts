@@ -32,6 +32,7 @@ vi.mock('electron', () => ({
 
 const { AccountService, denyAllSessionPermissions, hasSecureAccountStorage } =
   await import('../src/main/account')
+const { setHttpSidecar } = await import('../src/main/http')
 
 beforeEach(() => {
   storage.available = true
@@ -92,6 +93,37 @@ it('reports failed identity adoption and discards a pending cookie read across l
     await expect(pending).rejects.toThrow('superseded')
     expect(storage.fetch).toHaveBeenCalledTimes(1)
   } finally {
+    rmSync(storage.profile, { recursive: true, force: true })
+  }
+})
+
+it('does not send a pending Passport request after logout during request preparation', async () => {
+  storage.profile = mkdtempSync(join(tmpdir(), 'larto-passport-'))
+  storage.fetch.mockClear()
+  try {
+    const account = new AccountService(
+      () => 'lark',
+      () => 'en-US',
+      () => ({ mode: 'system', url: '', bypass: '' })
+    )
+    const request = vi.fn(async () => {
+      account.logout()
+      throw new Error('sidecar exited')
+    })
+    setHttpSidecar({ request })
+    await expect(
+      account.adoptSession(async () => ({ session: '', sessionList: [], extra: [] }))
+    ).rejects.toThrow('superseded')
+    expect(request).toHaveBeenCalledExactlyOnceWith('http.prepare', {
+      version: 'test',
+      method: 'GET',
+      hasBody: false,
+      passport: { env: 'lark', locale: 'en-US', operation: 'user' }
+    })
+    expect(storage.fetch).not.toHaveBeenCalled()
+    expect(account.getState()).toEqual({ status: 'signedOut' })
+  } finally {
+    setHttpSidecar()
     rmSync(storage.profile, { recursive: true, force: true })
   }
 })

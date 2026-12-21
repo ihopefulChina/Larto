@@ -390,6 +390,24 @@ try {
     Array.isArray(jsapi) &&
       ['getSystemInfo', 'biz.navigation.setTitle'].every((m) => jsapi.some((e) => e.method === m))
   )
+  // The isolated profile is signed out. Auth methods must go through the real guest bridge.
+  const authErrors = json(
+    await tool('evaluate', {
+      expression: `Promise.all(['config','requestAuthCode','requestAccess'].map(method =>
+        new Promise(resolve => {
+          const timer = setTimeout(() => resolve('timeout'), 5000)
+          window.WebViewJavascriptBridge.callHandler(method, {}, result => {
+            clearTimeout(timer)
+            resolve(result.errorCode)
+          })
+        })
+      )).then(values => JSON.stringify(values))`
+    })
+  )
+  check(
+    'signed-out config, requestAuthCode and requestAccess reject through the guest bridge',
+    authErrors.length === 3 && authErrors.every((code) => code === 99991691)
+  )
 
   const rapidSwitchStartedAt = Date.now()
   const delayedResponsesBeforeRapidSwitch = delayedPageResponses
@@ -562,6 +580,38 @@ try {
     bridgeState?.guest?.deviceId === 'iphone-17-pro',
     JSON.stringify({ deviceId: bridgeState?.guest?.deviceId, exit: bridge.exitCode })
   )
+  // Keep the probe's proxy and cookie jar separate from both the app and the user's profile.
+  const probe = resolve(MCP_PACKAGE_DIR, 'http-probe')
+  await build({
+    configFile: false,
+    logLevel: 'silent',
+    resolve: { alias: { '@shared': resolve(ROOT, 'src/shared') } },
+    build: {
+      ssr: resolve(ROOT, 'scripts/fixtures/http-session.ts'),
+      outDir: probe,
+      rollupOptions: {
+        external: ['electron'],
+        output: { entryFileNames: 'probe.mjs', format: 'es' }
+      }
+    }
+  })
+  const profile = resolve(probe, 'profile')
+  mkdirSync(profile)
+  execFileSync(
+    ELECTRON_PATH,
+    [
+      ...(process.platform === 'darwin' ? ['--use-mock-keychain'] : []),
+      '--user-data-dir=' + profile,
+      resolve(probe, 'probe.mjs')
+    ],
+    {
+      cwd: ROOT,
+      env: { ...env, LARTO_HTTP_TEST_PROFILE: profile },
+      timeout: 30000,
+      stdio: ['ignore', 'ignore', 'inherit']
+    }
+  )
+  check('Electron HTTP cookie isolation, response headers, redirects and manual proxy', true)
 } catch (err) {
   failures++
   console.error('E2E ERROR', err)

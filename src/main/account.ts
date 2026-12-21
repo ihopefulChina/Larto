@@ -92,18 +92,6 @@ export interface AccountEvents {
   change: [state: AccountState]
 }
 
-/** Extra headers passport expects from the IDE (official tool reference §4.1). */
-function passportHeaders(lang: ResolvedLanguage): Record<string, string> {
-  return {
-    'X-Api-Version': '1.0.0',
-    'X-App-Id': OPEN_PLATFORM_APP_ID,
-    'X-Device-Info': 'platform=websdk',
-    'X-Locale': lang,
-    'X-Terminal-Type': '2',
-    'Accept-Language': lang
-  }
-}
-
 export function cookieHeader(secrets: Secrets): string {
   return `session=${secrets.session}; session_list=${secrets.sessionList.join('_')}`
 }
@@ -320,7 +308,7 @@ export class AccountService extends EventEmitter<AccountEvents> {
     const sequence = ++this.refreshSequence
     const current = () => sequence === this.refreshSequence && this.canCommit(generation, secrets)
     try {
-      const account = await this.loadAccount(this.getEnv(), secrets, true)
+      const account = await this.loadAccount(this.getEnv(), secrets, true, current)
       if (!current()) return this.state
       this.persist(account, secrets)
       this.setState({ status: 'signedIn', account })
@@ -393,7 +381,7 @@ export class AccountService extends EventEmitter<AccountEvents> {
         throw new Error('account adoption superseded')
     }
     checkCurrent()
-    const account = await this.loadAccount(env, secrets, true)
+    const account = await this.loadAccount(env, secrets, true, isCurrent)
     checkCurrent()
     this.persist(account, secrets)
     this.secrets = secrets
@@ -415,7 +403,11 @@ export class AccountService extends EventEmitter<AccountEvents> {
     try {
       res = await requestJson<Envelope<unknown>>(`${ep.passport}/accounts/web/switch`, {
         method: 'POST',
-        headers: passportHeaders(this.getLang()),
+        passport: { env, locale: this.getLang(), operation: 'switch' },
+        isCurrent: () =>
+          generation === this.accountGeneration &&
+          env === this.getEnv() &&
+          previous === this.secrets,
         cookie: cookieHeader(this.secrets),
         body: {
           user_id: target.userId,
@@ -498,17 +490,23 @@ export class AccountService extends EventEmitter<AccountEvents> {
   private async loadAccount(
     env: FeishuEnv,
     secrets: Secrets,
-    signedIn: boolean
+    signedIn: boolean,
+    active?: () => boolean
   ): Promise<AccountInfo> {
     const ep = ENV_ENDPOINTS[env]
-    const headers = passportHeaders(this.getLang())
-    const cookie = cookieHeader(secrets)
+    const generation = this.accountGeneration
+    const locale = this.getLang()
+    const auth = {
+      cookie: cookieHeader(secrets),
+      isCurrent: () =>
+        generation === this.accountGeneration && env === this.getEnv() && (active?.() ?? true)
+    }
     const appId = Number(OPEN_PLATFORM_APP_ID)
     const me = unwrapPassport(
       (
         await requestJson<Envelope<{ user?: PassportUser }>>(
           `${ep.passport}/accounts/web/user?app_id=${OPEN_PLATFORM_APP_ID}`,
-          { headers, cookie }
+          { ...auth, passport: { env, locale, operation: 'user' } }
         )
       ).data,
       signedIn
@@ -516,14 +514,17 @@ export class AccountService extends EventEmitter<AccountEvents> {
     const u = me.user
     if (!u || typeof u.id !== 'string') throw new Error('passport: /accounts/web/user has no user')
 
-    const optional = async (path: string, label: string): Promise<PassportUserEntry[]> => {
+    const optional = async (label: 'web_list' | 'user_center'): Promise<PassportUserEntry[]> => {
       try {
-        const res = await requestJson<Envelope<unknown>>(`${ep.passport}${path}`, {
-          method: 'POST',
-          headers,
-          cookie,
-          body: { app_id: appId }
-        })
+        const res = await requestJson<Envelope<unknown>>(
+          `${ep.passport}/accounts/security/user/${label}`,
+          {
+            method: 'POST',
+            ...auth,
+            passport: { env, locale, operation: label },
+            body: { app_id: appId }
+          }
+        )
         // Optional tenant lists: treat code 4 as a missing list, not a dead session. 34/4401
         // and HTTP 401 still expire via `requestJson` / `unwrapPassport`.
         return toUserEntries(unwrapPassport(res.data, false))
@@ -533,8 +534,8 @@ export class AccountService extends EventEmitter<AccountEvents> {
         return []
       }
     }
-    const loggedIn = await optional('/accounts/security/user/web_list', 'web_list')
-    const bound = await optional('/accounts/security/user/user_center', 'user_center')
+    const loggedIn = await optional('web_list')
+    const bound = await optional('user_center')
 
     const user: AccountUser = {
       id: u.id,

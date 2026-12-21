@@ -2,6 +2,16 @@
 
 按时间倒序追加。每条写清：做了什么、怎么验证的、结论、遗留。不要写账号/租户/密钥。
 
+## 2026-12-21 — HTTP 与 OpenAPI 请求组装迁入 Rust sidecar
+
+- **范围**。新增 `http.prepare`、`openapi.prepare`。Rust 生成飞书和 Lark 的 Passport 资料、租户列表、切租户、签名校验、授权码、授权查询与确认、PC 预览请求的路由、方法、请求头和公开字段。主进程核对结果，负责绑定凭证、复查当前账号和授权页面、使用 Electron 代理发包及处理真实响应。两个 RPC 不传 Cookie、Session ID、租户凭证、网页 URL、签名、nonce 或 OAuth state。不改登录协议、凭证存储、授权弹窗和 guest 沙箱。
+- **回退**。缺失、禁用、RPC 失败或结果不匹配时由 TypeScript 组装。等待准备、发包及读响应共用一个超时时间。超出总时限、退出账号或授权页失效后不发包。两种品牌各比较 10 种调用，在发送前截获请求，核对目标、方法、请求头和序列化请求体。覆盖错误域名、篡改 scope、过期回包及日志脱敏。
+- **自动化**。Rust 格式、25 项 Rust 测试、sidecar 严格 Clippy、`pnpm format:check`、`pnpm typecheck`、170 项 Vitest、35 项 Node 测试、`pnpm build` 和 39 项 E2E 通过。禁用 sidecar 后通过 167 项 Vitest、35 项 Node 测试和 39 项 E2E。工作区 Clippy 仍有两处既有的 `devices.rs` 参数数量警告。
+- **登录和网络**。隔离配置下飞书、Lark 官方登录页均加载成功，取消后保持未登录。两种品牌在 Rust 和回退模式下匿名请求真实 Passport 资料接口均收到 HTTP 401。未登录网页通过真实桥调用 `config`、`requestAuthCode` 和 `requestAccess`，均返回 99991691。独立 Electron 回环检查覆盖显式 Cookie 隔离、两个 Set-Cookie、401、禁止跟随重定向和手动代理。
+- **超时与断连**。把真实 sidecar 的 4 个 HTTP 回包各延迟 2 秒，超过客户端 1.5 秒超时，39 项 E2E 通过，回环服务每个路径只收到一次请求。另测复用连接时服务端收完 POST 后主动断开且不返回响应。迁移前的 `c994caa`、Rust 和回退模式下，应用均调用一次 `fetch`，服务器均收到两次 POST。应用层没有在失败后重发，不能据此保证 Chromium 在连接中断时只发一次。
+- **打包**。macOS arm64 和 Rosetta x64 目录包通过 ad-hoc 签名校验、包内 HTTP/OpenAPI 等 RPC、Electron 页面加载和截图检查。x64 二进制另通过 11 项请求回归。
+- **待 UAT**。真实扫码登录成功、会话恢复、租户切换、有效签名、授权码、授权同意与拒绝、PC 预览以及 Windows、Linux 和 Intel Mac 原生环境尚未验证。本轮没有提交、推送或发布。
+
 ## 2026-12-21 — Rust 存储迁移三平台 CI 和发布包 smoke
 
 - **提交与修复**。在 `huangpengfei/rust-sidecar-packaging` 推送 [`b3bb565`](https://github.com/ihopefulChina/Larto/commit/b3bb5652ca44d7f65eaa1d32b47c6d0a8c51850f)。手动触发 CI 时也安装 Xvfb 并执行 Linux 启动验证。各平台开发版 smoke 显式指定本轮构建的 sidecar，避免误用默认路径或回退。两条工作流均以该分支和提交手动触发。

@@ -11,8 +11,50 @@ const dir = mkdtempSync(join(tmpdir(), 'larto-sidecar-'))
 try {
   const contents = JSON.stringify({ theme: 'light', simulatorColumnWidth: 5000 }, null, 2)
   const line = 'Larto 存储 smoke\n'
+  const headers = {
+    Accept: 'application/json',
+    'User-Agent': 'opdev-ide/test Larto',
+    'X-Device-Info': 'platform=websdk'
+  }
   const cases = [
     ['url.normalize', { input: 'localhost:17331' }, { url: 'http://localhost:17331' }],
+    [
+      'http.prepare',
+      {
+        version: 'test',
+        method: 'GET',
+        hasBody: false,
+        passport: { env: 'feishu', locale: 'zh-CN', operation: 'user' }
+      },
+      {
+        method: 'GET',
+        url: 'https://passport.feishu.cn/accounts/web/user?app_id=7',
+        timeoutMs: 15000,
+        headers: {
+          ...headers,
+          'X-Api-Version': '1.0.0',
+          'X-App-Id': '7',
+          'X-Locale': 'zh-CN',
+          'X-Terminal-Type': '2',
+          'Accept-Language': 'zh-CN'
+        }
+      }
+    ],
+    [
+      'openapi.prepare',
+      {
+        version: 'test',
+        env: 'lark',
+        action: { operation: 'requestAccess', appId: 'example', scopeList: ['a', 'b'] }
+      },
+      {
+        method: 'POST',
+        url: 'https://open.larksuite.com/authen/v1/get_auth_info_inner',
+        timeoutMs: 15000,
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: { app_id: 'example', scope: 'a b', open_app_type: 2 }
+      }
+    ],
     ['settings.load', {}, { contents: null }],
     ['settings.save', { contents }, { ok: true }],
     ['settings.load', {}, { contents }],
@@ -37,7 +79,7 @@ try {
   )
   assert.equal(readFileSync(join(dir, 'settings.json'), 'utf8'), contents)
   assert.equal(readFileSync(join(dir, 'logs', 'main.log'), 'utf8'), line)
-  console.log(`Verified sidecar JSON-RPC and storage: ${executable}`)
+  console.log(`Verified sidecar JSON-RPC, HTTP/OpenAPI and storage: ${executable}`)
 } finally {
   rmSync(dir, { recursive: true, force: true })
 }

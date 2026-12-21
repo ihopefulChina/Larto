@@ -93,6 +93,8 @@ passport 所有接口的响应体都是信封 `{ code, message, data }`（`http.
 
 `settings.proxy`（系统 / 直连 / 手动）→ `proxy.ts#applyProxy()`，恢复的账号在代理配置完成后刷新资料。代理同时应用到 `session.defaultSession`、当前 guest 分区与 electron-updater 分区，并关闭旧连接池，保证下一次请求立即采用新策略；登录子窗口每次新建临时 Session 后也先套用同一策略再加载扫码页，窗口打开期间切换策略会重配该临时 Session 并刷新登录页。手动模式的空地址只作为设置页草稿，不能落盘或静默退回系统代理。运行时修改按顺序应用；一次应用会等全部 Session settle 后才报告部分失败，随后恢复所有网络路径与持久设置到上一条已成功策略，避免迟到的原操作反向覆盖回滚；启动应用代理失败只记录并提示，不阻断主窗口。Passport / Open Platform 的 `http.ts#requestJson()` 使用 `session.defaultSession.fetch()`，因此不再绕开 Electron 代理；代理仍不读取或记录 Cookie。
 
+在 `requestJson()` 发包前，主进程通过 `http.prepare` 或 `openapi.prepare` 让 Rust 组装请求。主进程按本地规则逐项核对方法、完整 URL、请求头、超时和公开字段（包括 scope 的顺序与重复项），再绑定 Cookie、Session ID、签名、网页地址、OAuth state 或切租户凭证。主进程在等待期间遇到登录态、品牌或授权页面变化，会在发送前丢弃失效请求。RPC 失败、超时或结果不符时用 TypeScript 组装，整个请求仍受同一超时限制。应用层只调用一次 `fetch`。真实响应、登录态更新、授权确认和错误码映射继续在主进程处理。
+
 ### 2.8 MCP
 
 `mcp.ts` 用 `McpServer.registerTool` 注册工具（列表见 README），每个 HTTP 请求新建 `StreamableHTTPServerTransport`（无会话），只绑定回环地址。端口启停经串行生命周期队列执行，并以 generation 淘汰被新设置覆盖的旧监听，避免连续修改开关或端口时并发占用、旧回调覆盖状态。工具通过 `guestManager`（主进程直接操控 guest WebContents：`loadURL`、`executeJavaScript`、`capturePage`、console 缓冲）与 `shell:command` 事件（让渲染层执行 UI 级操作：切机型/缩放/DevTools/主题）完成。`set_device` 为每次调用生成 request id，在发命令前订阅完全匹配的 `guestManager.deviceApplied/deviceFailed`（默认等 30s，覆盖停当前加载 5s + 新 reload 15s + CDP）；新的 MCP 切机调用会在主进程先 `failDeviceRequest`（提升 generation 并打断 reload）再发新命令，renderer 的任何更新切机操作也会立即淘汰其尚未结束的带 id 请求，防止改 UA 让旧 reload 提前停止并误报成功。主进程完成 CDP、相关页面 reload 停止后才确认当前调用，不会被同机型的 ResizeObserver 事件误满足。离开 PC 后已排队的 ResizeObserver 回调会校验当前机型并退出，不能再覆盖新设备。`/health` 只在 renderer 真正就绪且首导航已完成尝试后返回 `guest.attached=true`。

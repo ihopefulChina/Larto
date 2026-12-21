@@ -13,6 +13,7 @@ export interface OpenApiSession {
   env: FeishuEnv
   session: string
   cookie: string
+  isCurrent?: () => boolean
 }
 
 export interface VerifyResult {
@@ -30,6 +31,16 @@ export async function verifyJsapiSignature(
     method: 'POST',
     headers: { 'X-Session-ID': s.session },
     cookie: s.cookie,
+    isCurrent: s.isCurrent,
+    openApi: {
+      env: s.env,
+      action: {
+        operation: 'config',
+        appId: cfg.appId,
+        jsApiList: cfg.jsApiList,
+        timestamp: cfg.timestamp
+      }
+    },
     body: {
       url,
       app_id: cfg.appId,
@@ -56,7 +67,16 @@ export async function requestAuthCode(
   const ep = ENV_ENDPOINTS[s.env]
   const res = await requestJson<{ code: number; msg?: string; data?: { code?: string } }>(
     `${ep.open}/open-platform/api/LoginH5`,
-    { method: 'POST', cookie: s.cookie, body: { appid: appId, sessionid: s.session, url } }
+    {
+      method: 'POST',
+      cookie: s.cookie,
+      isCurrent: s.isCurrent,
+      openApi: {
+        env: s.env,
+        action: { operation: 'requestAuthCode', appId }
+      },
+      body: { appid: appId, sessionid: s.session, url }
+    }
   )
   if (res.data.code !== 0 || !res.data.data?.code) {
     throw Object.assign(new Error(res.data.msg ?? 'LoginH5 failed'), { code: res.data.code })
@@ -109,16 +129,6 @@ export function parseAccessConsent(d: AuthInfoInnerData): AccessConsentInfo | nu
   }
 }
 
-function accessBody(p: RequestAccessParams, url: string) {
-  return {
-    app_id: p.appId,
-    scope: p.scopeList.join(' '),
-    state: p.state ?? '',
-    open_app_type: 2,
-    redirect_uri: url
-  }
-}
-
 async function postAuthen(
   s: OpenApiSession,
   path: 'get_auth_info_inner' | 'confirm_inner',
@@ -130,9 +140,23 @@ async function postAuthen(
     `${ep.open}/authen/v1/${path}`,
     {
       method: 'POST',
-      headers: { 'X-Device-Info': 'platform=websdk' },
       cookie: s.cookie,
-      body: accessBody(p, url)
+      isCurrent: s.isCurrent,
+      openApi: {
+        env: s.env,
+        action: {
+          operation: path === 'confirm_inner' ? 'confirmAccess' : 'requestAccess',
+          appId: p.appId,
+          scopeList: p.scopeList
+        }
+      },
+      body: {
+        app_id: p.appId,
+        scope: p.scopeList.join(' '),
+        state: p.state ?? '',
+        open_app_type: 2,
+        redirect_uri: url
+      }
     }
   )
   if (res.data.code !== 0)
@@ -180,6 +204,11 @@ export async function pushPcPreview(
     {
       method: 'PUT',
       cookie: s.cookie,
+      isCurrent: s.isCurrent,
+      openApi: {
+        env: s.env,
+        action: { operation: 'pushPcPreview', appId }
+      },
       body: { preview_url: previewUrl, app_id: appId ?? '' }
     }
   )

@@ -84,7 +84,7 @@ export async function handleJsapiBackend(
     const cookie = deps.account.getCookie()
     const session = deps.account.getSession()
     if (!cookie || !session) return null
-    return { env: deps.settings.get().env, session, cookie }
+    return { env: deps.settings.get().env, session, cookie, isCurrent: () => stillCurrent() }
   }
 
   const s = requiresRealAuth(method) ? withSession() : null

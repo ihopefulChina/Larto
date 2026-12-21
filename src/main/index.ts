@@ -17,6 +17,7 @@ import { consentBroker } from './consent'
 import { AccountService, hasSecureAccountStorage } from './account'
 import { devToolsDock } from './devtools-dock'
 import { guestManager } from './guest'
+import { setHttpSidecar } from './http'
 import { getAppInfo, registerIpc } from './ipc'
 import { createLogger, initLogger, shutdownLogger } from './logger'
 import { summarizeErrorForLog } from './log-summary'
@@ -75,6 +76,7 @@ async function bootstrap(): Promise<void> {
   log.info(`starting ${app.getVersion()} (${process.arch}) logs=${logDir}`)
   log.debug(`rust sidecar candidate=${executablePath ?? 'none'}`)
   const rustSidecar = new RustSidecarClient({ logger: log })
+  if (executablePath) setHttpSidecar(rustSidecar)
 
   const smoke = process.argv.some((a) => a.startsWith('--smoke-test='))
   process.on('uncaughtException', (err) => {

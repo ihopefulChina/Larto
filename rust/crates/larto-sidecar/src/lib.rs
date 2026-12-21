@@ -4,7 +4,7 @@
 //! written to stdout per line. Logs must stay off stdout so an Electron host can
 //! parse the stream safely.
 
-use larto_core::{jsapi, mock_rules, settings, url};
+use larto_core::{http, jsapi, mock_rules, settings, url};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use std::path::Path;
@@ -163,6 +163,17 @@ fn dispatch_method(
     profile: Option<&Path>,
 ) -> Result<Value, DispatchError> {
     match method {
+        "http.prepare" | "openapi.prepare" => {
+            // Do not echo a malformed parameter (it may contain private data).
+            let invalid = |_| DispatchError::invalid_params("invalid request parameters");
+            let request = if method == "http.prepare" {
+                http::prepare(serde_json::from_value(params.clone()).map_err(invalid)?)
+            } else {
+                http::prepare_openapi(serde_json::from_value(params.clone()).map_err(invalid)?)
+            }
+            .map_err(DispatchError::invalid_params)?;
+            Ok(serde_json::to_value(request).expect("request plan is serializable"))
+        }
         "settings.load" | "settings.save" | "logs.append" => {
             storage::dispatch(profile, method, params_object(params)?)
         }
@@ -395,5 +406,152 @@ mod tests {
         assert_eq!(response(&output)["error"]["code"], -32602);
         let output = handle_line("{").unwrap().unwrap();
         assert_eq!(response(&output)["error"]["code"], -32700);
+    }
+}
+
+#[cfg(test)]
+mod http_tests {
+    use super::*;
+
+    fn rpc(method: &str, params: Value) -> Value {
+        let line = json!({"jsonrpc":"2.0", "id":1, "method":method, "params":params});
+        serde_json::from_str(&handle_line(&line.to_string()).unwrap().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn passport_routes_and_headers_are_specific_to_the_selected_brand() {
+        for (env, domain, locale) in [
+            ("feishu", "feishu.cn", "zh-CN"),
+            ("lark", "larksuite.com", "en-US"),
+        ] {
+            for (op, method, path) in [
+                ("user", "GET", "/accounts/web/user?app_id=7"),
+                ("switch", "POST", "/accounts/web/switch"),
+                ("web_list", "POST", "/accounts/security/user/web_list"),
+                ("user_center", "POST", "/accounts/security/user/user_center"),
+            ] {
+                let reply = rpc(
+                    "http.prepare",
+                    json!({
+                        "method":method, "version":"0.2.2", "hasBody":method=="POST",
+                        "passport":{"operation":op,"env":env,"locale":locale}
+                    }),
+                );
+                let plan = &reply["result"];
+                assert_eq!(plan["url"], format!("https://passport.{domain}{path}"));
+                assert_eq!(plan["method"], method);
+                assert_eq!(plan["timeoutMs"], 15000);
+                let headers = &plan["headers"];
+                assert_eq!(headers["X-App-Id"], "7");
+                assert_eq!(headers["Accept-Language"], locale);
+                assert_eq!(headers["X-Locale"], locale);
+                assert_eq!(headers["User-Agent"], "opdev-ide/0.2.2 Larto");
+                assert_eq!(headers.get("Content-Type").is_some(), method == "POST");
+                assert!(headers.get("Cookie").is_none());
+                if matches!(op, "user" | "switch") {
+                    assert!(plan.get("body").is_none());
+                } else {
+                    assert_eq!(plan["body"], json!({"app_id":7}));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn verify_preserves_timestamp_type_and_api_order_without_secrets() {
+        for timestamp in [json!(123), json!("000123")] {
+            let reply = rpc(
+                "openapi.prepare",
+                json!({
+                    "version":"test","env":"feishu","action":{
+                        "operation":"config","appId":"cli_a","timestamp":timestamp,"jsApiList":["b","a"]
+                    }
+                }),
+            );
+            let plan = &reply["result"];
+            assert_eq!(plan["url"], "https://open.feishu.cn/openapi/jssdk/verify");
+            assert_eq!(
+                plan["body"],
+                json!({"app_id":"cli_a","timestamp":timestamp,"js_api_list":["b","a"]})
+            );
+            assert!(plan["headers"].get("X-Session-ID").is_none());
+        }
+    }
+
+    #[test]
+    fn auth_and_preview_use_distinct_operations_and_explicit_scope_order() {
+        for (op, path, method, body) in [
+            (
+                "requestAuthCode",
+                "open-platform/api/LoginH5",
+                "POST",
+                json!({"appid":"cli_a"}),
+            ),
+            (
+                "requestAccess",
+                "authen/v1/get_auth_info_inner",
+                "POST",
+                json!({"app_id":"cli_a","scope":"b a b","open_app_type":2}),
+            ),
+            (
+                "confirmAccess",
+                "authen/v1/confirm_inner",
+                "POST",
+                json!({"app_id":"cli_a","scope":"b a b","open_app_type":2}),
+            ),
+            (
+                "pushPcPreview",
+                "miniprogram/api/v4/h5/push_preview",
+                "PUT",
+                json!({"app_id":""}),
+            ),
+        ] {
+            let mut action = json!({"operation":op});
+            if op != "pushPcPreview" {
+                action["appId"] = json!("cli_a");
+            }
+            if op.ends_with("Access") {
+                action["scopeList"] = json!(["b", "a", "b"]);
+            }
+            let reply = rpc(
+                "openapi.prepare",
+                json!({"version":"test","env":"lark","action":action}),
+            );
+            let plan = &reply["result"];
+            assert_eq!(plan["url"], format!("https://open.larksuite.com/{path}"));
+            assert_eq!(plan["method"], method);
+            assert_eq!(plan["body"], body);
+            assert_eq!(plan["headers"]["X-Device-Info"], "platform=websdk");
+        }
+    }
+
+    #[test]
+    fn rejects_arbitrary_targets_credentials_and_invalid_methods_without_echoing_them() {
+        let http = json!({"version":"test","method":"GET","hasBody":false});
+        let mut extra = http.clone();
+        extra["cookie"] = json!("private-value");
+        let mut wrong = http.clone();
+        wrong["passport"] = json!({"env":"feishu","operation":"switch","locale":"en-US"});
+        for params in [
+            extra,
+            wrong,
+            json!({"version":"test","method":"DELETE","hasBody":false}),
+        ] {
+            let reply = rpc("http.prepare", params);
+            assert_eq!(reply["error"]["code"], -32602);
+            assert!(!reply.to_string().contains("private-value"));
+        }
+        for action in [
+            json!({"operation":"requestAuthCode","appId":"a","sessionid":"private-value"}),
+            json!({"operation":"requestAccess","appId":"a","scopeList":[],"url":"private-value"}),
+            json!({"operation":"private-value"}),
+        ] {
+            let reply = rpc(
+                "openapi.prepare",
+                json!({"version":"test","env":"feishu","action":action}),
+            );
+            assert_eq!(reply["error"]["code"], -32602);
+            assert!(!reply.to_string().contains("private-value"));
+        }
     }
 }

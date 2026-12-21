@@ -2,6 +2,14 @@
 
 按时间倒序追加。每条写清：做了什么、怎么验证的、结论、遗留。不要写账号/租户/密钥。
 
+## 2026-12-21 — 账号和 Cookie 持久化迁移通过三平台 CI 和发布包 smoke
+
+- 将 [`020890f`](https://github.com/ihopefulChina/Larto/commit/020890f279025eb9460c9624722ee2e54c24a144) 推送到 `huangpengfei/rust-sidecar-packaging`。两条工作流均在该分支手动触发，首次运行通过，无需修复或重跑。桌面应用与 MCP 桥保持 0.2.2。`publish-release` 和 `publish-mcp` 均已跳过，未合并、打标签或发布。
+- [CI](https://github.com/ihopefulChina/Larto/actions/runs/50792743877) 在 macOS arm64、Intel Mac、Windows x64 和 Linux x64 均通过构建、原生 sidecar 账号读写与清空、Electron 启动和 Rust MCP 的 `get_state` 检查。两个 macOS 环境和 Linux 各通过 34 项 Rust、223 项 Vitest、35 项 Node 测试。Windows 通过 33 项 Rust、221 项 Vitest、34 项 Node 测试，按平台规则排除 1 项 Rust 符号链接测试，跳过 2 项 Vitest 和 1 项 Node 符号链接测试。
+- Apple Silicon 通过 45 项 E2E 和错误导航反例。使用隔离目录、测试钥匙串和随机测试值，验证 Electron `safeStorage` 跨进程解密及清空，并验证未登录的 `config`、`requestAuthCode` 和 `requestAccess` 均被拒绝。本机提交前通过 Rust 格式、单测、sidecar 严格 Clippy、`pnpm format:check`、`pnpm typecheck`、`pnpm test`、`pnpm build` 和 `pnpm e2e`。本机禁用 Rust 后另通过 197 项 Vitest、35 项 Node、构建及 45 项 E2E。
+- [发布包 smoke](https://github.com/ihopefulChina/Larto/actions/runs/50792737873) 在对应原生机器解压两个 macOS ZIP、Windows ZIP 和 Linux tar.gz。四份包均直接调用包内 `--account` 验证记录写入、读取和清空，再启动应用检查页面、Rust MCP 和 `url.normalize`。macOS、Windows、Linux 分别校验 9、5、5 个交付文件。下载 CI 和发布包的 8 份截图归档，SHA-256 均与 Actions 摘要一致，PNG 均可解码且有非单色内容。
+- **待 UAT**。实际系统钥匙串、Windows DPAPI 和 Linux keyring，真实飞书扫码登录、重启恢复、租户切换、登录后的 JSAPI 鉴权、退出及过期行为，安装器、升级、正式签名和公证。
+
 ## 2026-12-21 — Rust 接管账号和 Cookie 文件持久化
 
 - **实现**。主进程的 `AccountStorage` 继续用 Electron `safeStorage` 加解密会话、会话列表和附加 Cookie。独立的 `larto-sidecar --account` 只读写 `account.json`，按 v1 格式整体替换账号资料和密文。退出和会话过期写空记录，防止旧目录重新导入。普通 RPC 和 MCP 不提供这三个文件方法。真实登录、租户切换、guest 会话同步和 JSAPI 网络请求仍由 Electron 处理。

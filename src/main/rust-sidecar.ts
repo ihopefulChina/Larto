@@ -1,5 +1,5 @@
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createInterface, type Interface } from 'node:readline'
@@ -24,12 +24,18 @@ interface PendingRequest {
 export interface RustSidecarClientOptions {
   /** Explicit binary path, mainly for tests and local development. */
   executablePath?: string
+  /** Only file operations get the profile selected by the main process. */
+  dataDir?: string
   timeoutMs?: number
   logger?: Pick<Logger, 'debug' | 'warn'>
 }
 
 const DEFAULT_TIMEOUT_MS = 1500
 const moduleDir = dirname(fileURLToPath(import.meta.url))
+
+function sidecarEnv(dataDir?: string): NodeJS.ProcessEnv {
+  return { ...process.env, LARTO_SIDECAR_DATA_DIR: dataDir }
+}
 
 /** Installed apps must never launch a development binary from their current working directory. */
 export function resolveRustSidecarPath(
@@ -55,6 +61,67 @@ export function resolveRustSidecarPath(
 }
 
 /**
+ * Settings are needed before Electron ready, and patch() must commit before notifying
+ * subscribers. Use one bounded, synchronous RPC per disk operation (never per get()).
+ * spawnSync waits for termination even on timeout, so a late rename cannot undo fallback.
+ */
+export class RustSettingsFile {
+  private available = true
+
+  constructor(
+    private readonly dataDir: string,
+    private readonly executable = resolveRustSidecarPath(),
+    private readonly timeoutMs = DEFAULT_TIMEOUT_MS
+  ) {}
+
+  /** null means absent, undefined asks the caller to use its local file reader. */
+  load(): string | null | undefined {
+    const result = this.call('settings.load', {})
+    if (result?.contents === null || typeof result?.contents === 'string') return result.contents
+    this.available = false
+    return undefined
+  }
+
+  save(contents: string): boolean {
+    if (!this.executable || !this.available) return false
+    if (this.call('settings.save', { contents })?.ok === true) return true
+    this.available = false
+    // The rename may have succeeded just before the reply was lost. Do not replace
+    // an already committed file again or incorrectly report that commit as failed.
+    try {
+      return readFileSync(join(this.dataDir, 'settings.json'), 'utf8') === contents
+    } catch {
+      return false
+    }
+  }
+
+  private call(
+    method: string,
+    params: Record<string, unknown>
+  ): Record<string, unknown> | undefined {
+    if (!this.executable || !this.available) return
+    try {
+      const child = spawnSync(this.executable, [], {
+        input: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) + '\n',
+        encoding: 'utf8',
+        env: sidecarEnv(this.dataDir),
+        windowsHide: true,
+        timeout: this.timeoutMs,
+        killSignal: 'SIGKILL',
+        maxBuffer: 16 * 1024 * 1024
+      })
+      if (child.error || child.status !== 0) return
+      const response = JSON.parse(child.stdout) as RpcResponse
+      if (response?.jsonrpc !== '2.0' || response.id !== 1 || response.error) return
+      return response.result as Record<string, unknown>
+    } catch {
+      // Never log the response: settings may contain sensitive URLs or proxy data.
+      return undefined
+    }
+  }
+}
+
+/**
  * Small JSON-RPC client for the optional Rust process. Callers should use
  * `tryRequest` so an absent, slow or crashed sidecar immediately falls back to
  * the existing TypeScript implementation.
@@ -64,6 +131,7 @@ export class RustSidecarClient {
   private reader: Interface | null = null
   private nextId = 1
   private unavailable = false
+  private stopped = Promise.resolve()
   private readonly pending = new Map<RpcId, PendingRequest>()
 
   constructor(private readonly options: RustSidecarClientOptions = {}) {}
@@ -103,14 +171,15 @@ export class RustSidecarClient {
     })
   }
 
-  close(): void {
+  close(): Promise<void> {
     this.unavailable = true
     this.reader?.close()
     this.reader = null
     const child = this.child
     this.child = null
     this.rejectPending(new Error('rust sidecar closed'))
-    if (child && !child.killed) child.kill()
+    if (child && !child.killed) child.kill('SIGKILL')
+    return this.stopped
   }
 
   private ensureStarted(): ChildProcessWithoutNullStreams {
@@ -124,6 +193,7 @@ export class RustSidecarClient {
     let child: ChildProcessWithoutNullStreams
     try {
       child = spawn(executable, [], {
+        env: sidecarEnv(this.options.dataDir),
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true
       }) as ChildProcessWithoutNullStreams
@@ -133,13 +203,17 @@ export class RustSidecarClient {
     }
     this.options.logger?.debug(`rust sidecar started: ${executable}`)
     this.child = child
+    if (child.pid) this.stopped = new Promise((resolve) => child.once('exit', () => resolve()))
     this.reader = createInterface({ input: child.stdout })
     this.reader.on('line', (line) => this.handleLine(line))
     child.stderr.on('data', (chunk: Buffer | string) => {
       this.options.logger?.debug('rust sidecar stderr', String(chunk).trim())
     })
     child.once('error', (error) => this.handleExit(error))
-    child.stdin.once('error', (error) => this.handleExit(error))
+    child.stdin.once('error', (error) => {
+      if (child.pid && !child.killed) child.kill('SIGKILL')
+      this.handleExit(error)
+    })
     child.once('exit', (code, signal) =>
       this.handleExit(new Error(`rust sidecar exited (${code ?? 'signal ' + signal})`))
     )
@@ -151,7 +225,7 @@ export class RustSidecarClient {
     try {
       response = JSON.parse(line) as RpcResponse
     } catch {
-      this.options.logger?.warn('rust sidecar returned invalid JSON', line)
+      this.options.logger?.warn('rust sidecar returned invalid JSON')
       return
     }
     if (!response || response.jsonrpc !== '2.0') return

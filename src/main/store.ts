@@ -11,8 +11,10 @@ import {
 } from '@shared/settings'
 import { SettingsSchema } from './settings-schema'
 import { createLogger } from './logger'
+import type { RustSettingsFile } from './rust-sidecar'
 
 const log = createLogger('store')
+type SettingsFile = Pick<RustSettingsFile, 'load' | 'save'>
 
 /**
  * Minimal JSON file store with atomic writes and schema validation.
@@ -23,7 +25,8 @@ export class JsonStore<T> {
 
   constructor(
     private readonly file: string,
-    private readonly schema: z.ZodType<T>
+    private readonly schema: z.ZodType<T>,
+    private readonly settingsFile?: SettingsFile
   ) {
     this.value = this.read()
   }
@@ -31,7 +34,8 @@ export class JsonStore<T> {
   private read(): T {
     let raw: unknown = {}
     try {
-      raw = JSON.parse(readFileSync(this.file, 'utf8'))
+      const contents = this.settingsFile?.load()
+      if (contents !== null) raw = JSON.parse(contents ?? readFileSync(this.file, 'utf8'))
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT')
         log.warn(`unreadable ${this.file}`, (err as NodeJS.ErrnoException).code ?? 'invalid JSON')
@@ -65,10 +69,16 @@ export class JsonStore<T> {
 
   set(next: T): void {
     const validated = this.schema.parse(next)
+    const contents = JSON.stringify(validated, null, 2)
+    if (!this.settingsFile?.save(contents)) this.writeLocal(contents)
+    this.value = validated
+  }
+
+  private writeLocal(contents: string): void {
     mkdirSync(dirname(this.file), { recursive: true })
     const tmp = `${this.file}.${process.pid}.tmp`
     try {
-      writeFileSync(tmp, JSON.stringify(validated, null, 2))
+      writeFileSync(tmp, contents)
       renameSync(tmp, this.file)
     } catch (err) {
       // A failed disk commit must not make callers observe settings that cannot survive restart.
@@ -80,7 +90,6 @@ export class JsonStore<T> {
       }
       throw err
     }
-    this.value = validated
   }
 }
 
@@ -91,9 +100,9 @@ export interface SettingsStoreEvents {
 export class SettingsStore extends EventEmitter<SettingsStoreEvents> {
   private readonly store: JsonStore<Settings>
 
-  constructor(file = join(app.getPath('userData'), 'settings.json')) {
+  constructor(file = join(app.getPath('userData'), 'settings.json'), settingsFile?: SettingsFile) {
     super()
-    this.store = new JsonStore(file, SettingsSchema)
+    this.store = new JsonStore(file, SettingsSchema, settingsFile)
   }
 
   get(): Settings {

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 vi.mock('electron', () => ({ app: { getPath: () => tmpdir() } }))
 
 const { JsonStore, SettingsStore } = await import('../src/main/store')
+const { RustSettingsFile } = await import('../src/main/rust-sidecar')
 const { SettingsSchema } = await import('../src/main/settings-schema')
 const { DEFAULT_SETTINGS } = await import('../src/shared/settings')
 
@@ -113,6 +114,88 @@ describe('JsonStore', () => {
 })
 
 describe('SettingsStore', () => {
+  const executable = process.env.LARTO_TEST_SIDECAR
+  if (executable)
+    it('round-trips through the native settings and log transports without fallback', async () => {
+      const { RustSidecarClient } = await import('../src/main/rust-sidecar')
+      const { LogFile } = await import('../src/main/logger')
+      const path = join(dir, 'settings.json')
+      const disk = new RustSettingsFile(dir, executable)
+      const load = vi.spyOn(disk, 'load')
+      const save = vi.spyOn(disk, 'save')
+      const store = new SettingsStore(path, disk)
+      expect(load).toHaveReturnedWith(null)
+      store.pushHistory('https://example.org/书')
+      store.patch({ simulatorColumnWidth: 5000 })
+      expect(save.mock.results.map((result) => result.value)).toEqual([true, true])
+      const contents = JSON.stringify(store.get(), null, 2)
+      expect(new RustSettingsFile(dir, executable).load()).toBe(contents)
+      expect(readFileSync(path, 'utf8')).toBe(contents)
+
+      const transport = new RustSidecarClient({ executablePath: executable, dataDir: dir })
+      const request = vi.spyOn(transport, 'request')
+      const log = new LogFile(join(dir, 'logs'), transport)
+      log.append('第一\n')
+      log.append('last\n')
+      await log.close()
+      expect(request).toHaveResolvedWith({ size: 7 })
+      expect(request).toHaveResolvedWith({ size: 12 })
+      expect(readFileSync(join(dir, 'logs', 'main.log'), 'utf8')).toBe('第一\nlast\n')
+    })
+
+  it('repairs sidecar input and commits only validated, changed settings before publication', () => {
+    const load = vi.fn(() => '{"theme":"light","zoom":"huge","simulatorColumnWidth":5000}')
+    const save = vi.fn((_contents: string) => {
+      expect(store.get().theme).toBe('light')
+      return true
+    })
+    const store = new SettingsStore(join(dir, 'settings.json'), { load, save })
+    const change = vi.fn()
+    store.on('change', change)
+    expect(store.get()).toMatchObject({
+      theme: 'light',
+      zoom: DEFAULT_SETTINGS.zoom,
+      simulatorColumnWidth: 5000
+    })
+    store.patch({ theme: 'light' })
+    expect(() => store.patch({ simulatorColumnWidth: 16001 })).toThrow()
+    expect(save).not.toHaveBeenCalled()
+    const result = store.patchWritable({ theme: 'dark', urlHistory: ['forbidden'] } as never)
+    expect(result.urlHistory).toEqual([])
+    expect(load).toHaveBeenCalledTimes(1)
+    expect(save).toHaveBeenCalledExactlyOnceWith(JSON.stringify(result, null, 2))
+    expect(change).toHaveBeenCalledExactlyOnceWith(result, ['theme'])
+    expect(save).toHaveBeenCalledBefore(change)
+    expect(readdirSync(dir)).toEqual([])
+  })
+
+  it('can load and save an existing profile locally when the sidecar is missing', () => {
+    const path = join(dir, 'settings.json')
+    writeFileSync(path, '{"theme":"light"}')
+    const store = new SettingsStore(path, new RustSettingsFile(dir, join(dir, 'missing')))
+    expect(store.get().theme).toBe('light')
+    store.pushHistory('https://example.org/书')
+    expect(new SettingsStore(path).get()).toEqual(store.get())
+    expect(readdirSync(dir)).toEqual(['settings.json'])
+  })
+
+  it('uses local atomic commits after a failed RPC, preserving state if both writes fail', () => {
+    const path = join(dir, 'settings.json')
+    const save = vi.fn(() => false)
+    const store = new SettingsStore(path, { load: () => null, save })
+    const change = vi.fn()
+    store.on('change', change)
+    const committed = store.patch({ theme: 'light' })
+    expect(new SettingsStore(path).get()).toEqual(committed)
+    rmSync(path)
+    mkdirSync(path)
+    expect(() => store.patch({ theme: 'dark' })).toThrow()
+    expect(save).toHaveBeenCalledTimes(2)
+    expect(change).toHaveBeenCalledTimes(1)
+    expect(store.get()).toEqual(committed)
+    expect(readdirSync(dir)).toEqual(['settings.json'])
+  })
+
   it('pushHistory dedupes, caps and updates lastUrl', () => {
     const store = new SettingsStore(join(dir, 'settings.json'))
     for (let i = 0; i < 12; i++) store.pushHistory(`https://example.com/${i}`)

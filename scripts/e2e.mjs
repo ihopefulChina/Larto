@@ -162,6 +162,7 @@ const app = spawn(
     stdio: ['ignore', 'pipe', 'pipe']
   }
 )
+const appExited = new Promise((resolve) => app.once('exit', () => resolve(true)))
 if (process.env.LARTO_E2E_VERBOSE) app.stdout.on('data', (d) => process.stdout.write('[app] ' + d))
 app.stderr.on('data', (d) => {
   const s = String(d)
@@ -567,7 +568,29 @@ try {
 } finally {
   app.kill('SIGTERM')
   srv.close()
-  await sleep(300)
+  const exited = await Promise.race([appExited, sleep(8000).then(() => false)])
+  check('Electron exits after draining file logs', exited)
+  if (!exited) {
+    app.kill('SIGKILL')
+    await appExited
+  }
+  // Windows terminates processes directly on SIGTERM, bypassing window close handlers.
+  if (!failures && process.platform !== 'win32') {
+    try {
+      const saved = JSON.parse(readFileSync(resolve(USER_DATA, 'settings.json'), 'utf8'))
+      const logs = readFileSync(resolve(USER_DATA, 'logs/main.log'), 'utf8')
+      check(
+        'window bounds persisted on close',
+        saved.windowBounds?.width > 0 && saved.windowBounds?.height > 0
+      )
+      check(
+        'main log contains one startup and guest activity',
+        logs.split('[main] starting ').length === 2 && logs.includes('[guest] guest ready:')
+      )
+    } catch (err) {
+      check('shutdown files readable', false, String(err))
+    }
+  }
   if (process.env.LARTO_E2E_KEEP_USER_DATA) console.log(`kept E2E userData: ${USER_DATA}`)
   else rmSync(USER_DATA, { recursive: true, force: true })
   rmSync(MCP_PACKAGE_DIR, { recursive: true, force: true })

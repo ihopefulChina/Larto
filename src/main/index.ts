@@ -18,14 +18,14 @@ import { AccountService, hasSecureAccountStorage } from './account'
 import { devToolsDock } from './devtools-dock'
 import { guestManager } from './guest'
 import { getAppInfo, registerIpc } from './ipc'
-import { createLogger, initLogger } from './logger'
+import { createLogger, initLogger, shutdownLogger } from './logger'
 import { summarizeErrorForLog } from './log-summary'
 import { McpService } from './mcp'
 import { buildMenu, showErrorDialog } from './menu'
 import { applyProxy } from './proxy'
 import { hasSandboxOptOut } from './security'
 import { SettingsStore } from './store'
-import { resolveRustSidecarPath, RustSidecarClient } from './rust-sidecar'
+import { resolveRustSidecarPath, RustSettingsFile, RustSidecarClient } from './rust-sidecar'
 import { applyThemeMode, onThemeUpdated, resolveTheme, windowBackgroundColor } from './theme'
 import { UpdaterService } from './updater'
 import { createMainWindow, fitWindowToDevice, getMainWindow, sendToRenderer } from './window'
@@ -65,26 +65,34 @@ if (hasSandboxOptOut(process.argv, process.env, app.commandLine)) {
 }
 
 async function bootstrap(): Promise<void> {
-  const logDir = initLogger()
+  const dataDir = app.getPath('userData')
+  const executablePath = resolveRustSidecarPath()
+  // Keep log transport separate from domain traffic and its own diagnostic output.
+  const logDir = initLogger(
+    executablePath ? new RustSidecarClient({ executablePath, dataDir }) : undefined
+  )
   const log = createLogger('main')
   log.info(`starting ${app.getVersion()} (${process.arch}) logs=${logDir}`)
-  log.debug(`rust sidecar candidate=${resolveRustSidecarPath() ?? 'none'}`)
+  log.debug(`rust sidecar candidate=${executablePath ?? 'none'}`)
   const rustSidecar = new RustSidecarClient({ logger: log })
 
   const smoke = process.argv.some((a) => a.startsWith('--smoke-test='))
   process.on('uncaughtException', (err) => {
     log.error('uncaughtException', err)
-    if (smoke) app.exit(1)
+    if (smoke) void shutdownLogger().finally(() => app.exit(1))
   })
   process.on('unhandledRejection', (reason) => {
     log.error('unhandledRejection', reason)
-    if (smoke) app.exit(1)
+    if (smoke) void shutdownLogger().finally(() => app.exit(1))
   })
   // A smoke run is an isolated CI process. Keep a hard process watchdog because some Electron
   // builds can finish app teardown yet leave the main process alive waiting on native helpers.
   if (smoke) setTimeout(() => process.exit(1), 60_000)
 
-  const settings = new SettingsStore()
+  const settings = new SettingsStore(
+    join(dataDir, 'settings.json'),
+    new RustSettingsFile(dataDir, executablePath)
+  )
   const getLang = (): ResolvedLanguage => resolveLanguage(settings.get().language, app.getLocale())
   applyThemeMode(settings.get().theme)
 
@@ -274,10 +282,18 @@ async function bootstrap(): Promise<void> {
     if (windowsReady && BrowserWindow.getAllWindows().length === 0) openWindow()
   })
   app.on('window-all-closed', () => app.quit())
-  app.on('before-quit', () => {
-    rustSidecar.close()
+  app.once('before-quit', () => {
+    void rustSidecar.close()
     void mcp.stop()
   })
+  // Window close handlers may still save bounds and log after before-quit.
+  if (executablePath)
+    app.once('will-quit', (event) => {
+      event.preventDefault()
+      // When logging has already fallen back, draining may finish inside this event.
+      // Electron ignores a reentrant quit until it has processed preventDefault().
+      void shutdownLogger().finally(() => setImmediate(() => app.quit()))
+    })
 
   await app.whenReady()
   // macOS may also deliver open-url while the first CLI link is still being resolved.
@@ -442,7 +458,10 @@ async function bootstrap(): Promise<void> {
         })
         // This is an isolated CI-only process. Even app.exit() can wait on Electron/native helper
         // teardown after the screenshot is complete (notably under Rosetta), so exit deterministically.
-        .finally(() => process.exit(exitCode))
+        .finally(async () => {
+          await shutdownLogger()
+          process.exit(exitCode)
+        })
     }
     guestManager.once('loadFailed', ({ code }) => finish(false, 'guest load failed: ' + code))
     guestManager.once('attached', async (contents) => {

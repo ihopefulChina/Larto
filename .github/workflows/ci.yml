@@ -57,8 +57,10 @@ jobs:
       - run: cargo test --locked --manifest-path rust/Cargo.toml
       - run: pnpm format:check
       - run: pnpm typecheck
-      - run: pnpm test
       - run: pnpm rust:build
+      - run: pnpm test
+        env:
+          LARTO_TEST_SIDECAR: ${{ github.workspace }}/${{ matrix.sidecar }}
       - name: Verify native sidecar RPC
         run: node scripts/verify-packaged-sidecar.mjs "${{ matrix.sidecar }}"
       - run: pnpm build
@@ -68,7 +70,7 @@ jobs:
           LARTO_RUST_SIDECAR: ${{ github.workspace }}/${{ matrix.sidecar }}
         run: pnpm e2e
       - name: Install Linux display dependencies
-        if: runner.os == 'Linux' && github.event_name == 'push'
+        if: runner.os == 'Linux' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y xvfb
@@ -82,6 +84,7 @@ jobs:
       - name: Smoke test (macOS)
         if: runner.os == 'macOS'
         env:
+          LARTO_RUST_SIDECAR: ${{ github.workspace }}/${{ matrix.sidecar }}
           LARTO_USER_DATA: ${{ runner.temp }}/larto-smoke-profile
         run: |
           mkdir -p "$LARTO_USER_DATA"
@@ -92,6 +95,7 @@ jobs:
       - name: Reject a failed guest navigation in smoke mode
         if: matrix.artifact == 'macos-arm64'
         env:
+          LARTO_RUST_SIDECAR: ${{ github.workspace }}/${{ matrix.sidecar }}
           LARTO_USER_DATA: ${{ runner.temp }}/larto-failed-smoke-profile
         run: |
           mkdir -p "$LARTO_USER_DATA"
@@ -99,8 +103,9 @@ jobs:
           if pnpm exec electron . --use-mock-keychain --smoke-test="$RUNNER_TEMP/failed-smoke.png"; then exit 1; fi
           test -s "$RUNNER_TEMP/failed-smoke.png"
       - name: Smoke test (Linux)
-        if: runner.os == 'Linux' && github.event_name == 'push'
+        if: runner.os == 'Linux' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         env:
+          LARTO_RUST_SIDECAR: ${{ github.workspace }}/${{ matrix.sidecar }}
           LARTO_USER_DATA: ${{ runner.temp }}/larto-smoke-profile
         run: |
           mkdir -p "$LARTO_USER_DATA"
@@ -111,6 +116,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         env:
+          LARTO_RUST_SIDECAR: ${{ github.workspace }}/${{ matrix.sidecar }}
           LARTO_USER_DATA: ${{ runner.temp }}\larto-smoke-profile
         run: |
           $smoke = Join-Path $env:RUNNER_TEMP 'smoke.png'

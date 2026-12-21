@@ -7,6 +7,9 @@
 use larto_core::{jsapi, mock_rules, settings, url};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
+use std::path::Path;
+
+mod storage;
 
 const JSONRPC_VERSION: &str = "2.0";
 
@@ -56,6 +59,10 @@ impl RpcResponse {
 /// response. Blank lines are ignored. Parse errors return a JSON-RPC error with
 /// a null id so the caller can recover without restarting the process.
 pub fn handle_line(line: &str) -> Result<Option<String>, String> {
+    handle_line_in(line, None)
+}
+
+pub fn handle_line_in(line: &str, profile: Option<&Path>) -> Result<Option<String>, String> {
     if line.trim().is_empty() {
         return Ok(None);
     }
@@ -71,7 +78,7 @@ pub fn handle_line(line: &str) -> Result<Option<String>, String> {
         }
     };
 
-    let (has_id, response) = dispatch(request);
+    let (has_id, response) = dispatch(request, profile);
     if !has_id {
         return Ok(None);
     }
@@ -82,7 +89,7 @@ fn serialize_response(response: RpcResponse) -> Result<String, String> {
     serde_json::to_string(&response).map_err(|error| error.to_string())
 }
 
-fn dispatch(request: Value) -> (bool, RpcResponse) {
+fn dispatch(request: Value, profile: Option<&Path>) -> (bool, RpcResponse) {
     let id = request.get("id").cloned().unwrap_or(Value::Null);
     let has_id = request
         .as_object()
@@ -103,7 +110,7 @@ fn dispatch(request: Value) -> (bool, RpcResponse) {
         );
     };
     let params = object.get("params").cloned().unwrap_or_else(|| json!({}));
-    let result = match dispatch_method(method, &params) {
+    let result = match dispatch_method(method, &params, profile) {
         Ok(value) => RpcResponse::result(id, value),
         Err(error) => RpcResponse::error(id, error.code, error.message),
     };
@@ -131,7 +138,7 @@ impl DispatchError {
     }
 }
 
-fn params_object<'a>(params: &'a Value) -> Result<&'a Map<String, Value>, DispatchError> {
+fn params_object(params: &Value) -> Result<&Map<String, Value>, DispatchError> {
     params
         .as_object()
         .ok_or_else(|| DispatchError::invalid_params("params must be an object"))
@@ -150,8 +157,15 @@ fn required_string<'a>(
         })
 }
 
-fn dispatch_method(method: &str, params: &Value) -> Result<Value, DispatchError> {
+fn dispatch_method(
+    method: &str,
+    params: &Value,
+    profile: Option<&Path>,
+) -> Result<Value, DispatchError> {
     match method {
+        "settings.load" | "settings.save" | "logs.append" => {
+            storage::dispatch(profile, method, params_object(params)?)
+        }
         "settings.defaults" => {
             Ok(serde_json::to_value(settings::Settings::default())
                 .expect("Settings is serializable"))

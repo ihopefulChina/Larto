@@ -2,6 +2,16 @@
 
 按时间倒序追加。每条写清：做了什么、怎么验证的、结论、遗留。不要写账号/租户/密钥。
 
+## 2026-12-21 — Rust sidecar 设置持久化和文件日志
+
+- **实现**。新增 `settings.load`、`settings.save` 和 `logs.append`。主进程选择 userData，文件名固定。原有设置格式、Zod 逐项恢复、写入成功后才更新内存和发送事件的行为不变。Rust 分栏宽度上限与 TypeScript 对齐为 16000。账号、Cookie 和 `safeStorage` 路径保持不变。
+- **故障处理**。设置只在实际读写时启动同步进程，默认超时 1.5 秒。日志使用独立常驻进程，按顺序写入并在写前检查 5 MiB 轮转阈值。进程退出或回包异常后，先检查设置原文或日志偏移与尾部内容，再由 TypeScript 接管。退出时最多给日志队列 2 秒使用 sidecar，之后停止进程并在本地写剩余行。
+- **实测修复**。隔离启动 Electron，分别正常回包、写完后丢弃回包、写完后延迟 4 秒。发现已回退的日志队列可能在 `will-quit` 内立即结束，重入退出被忽略。改为下一轮事件循环调用 `app.quit()` 后，三次均以 0 退出、保存窗口尺寸，8 条日志无重复。另在本机复现直接覆盖已执行的 Mach-O 后启动被 `SIGKILL`，构建改为同目录重命名替换，连续两轮构建后两个架构的原生存储 RPC 检查均通过。
+- **回归**。Rust 格式和 21 项单测、sidecar 严格 Clippy、`pnpm format:check`、`pnpm typecheck`、151 项 Vitest（含真实进程读写）、35 项 Node 测试及 `pnpm build` 通过。工作区 Clippy 有两处既有 `devices.rs` 参数数量警告，按 `-D warnings` 运行会失败。CI 在四类 runner 构建后运行原生客户端测试，发布包校验新增隔离目录中的设置读写和日志内容核对。
+- **桌面验证**。指定 release sidecar、禁用 sidecar 和模拟超时三种模式下，`pnpm e2e` 各通过 37 项，新增进程退出、窗口尺寸落盘和日志内容检查。禁用模式与打包应用并行运行时出现过一次 PC 切换超时，当时设置已落盘，未见设备应用日志。隔离复跑该项耗时 2209 毫秒，通过原有标准，未确定首次超时原因。禁用 Rust 后另跑 150 项 Vitest 和 35 项 Node 测试通过。
+- **包验证**。本机 electron-builder 目录包 macOS arm64 和 Rosetta x64 均通过 ad-hoc 签名校验、包内 sidecar 的文件读写与 URL RPC、Electron 页面 smoke 和非空截图检查，退出后日志中保留了成功记录。
+- **待 UAT**。本轮未在 Windows、Linux 或 Intel Mac 原生环境运行，未验证真实飞书登录和 JSAPI、升级、正式签名与公证。未提交、推送或发布。
+
 ## 2026-12-21 — Rust sidecar：CI、extraResources 与发布包 smoke
 
 - **实现**。三平台 `dist` 和 Release 工作流按锁文件构建 Rust，通过 electron-builder 的 `extraResources` 按目标系统、架构选入单个 sidecar。CI 增加 Rust 格式、单测与 RPC 检查。Release 从 ZIP 或 tar.gz 运行独立 RPC、Electron 主进程 RPC 和隔离页面截图，避免 TypeScript 回退掩盖缺包。

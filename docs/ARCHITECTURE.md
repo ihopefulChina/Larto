@@ -115,10 +115,11 @@ passport 所有接口的响应体都是信封 `{ code, message, data }`（`http.
 ## 4. 存储与路径
 
 平台 userData 目录（macOS `~/Library/Application Support/Larto`、Windows `%APPDATA%/Larto`、Linux `~/.config/Larto`）：
-- `settings.json`：`Settings`（`shared/settings.ts`），version 字段用于迁移。
+- `settings.json` 保存 `Settings`（`shared/settings.ts`），version 字段用于迁移。主进程启动时通过 `settings.load` 读取原文，按 Zod 规则逐项恢复。变更先校验，再调用 `settings.save` 写同目录临时文件、同步并重命名。写入成功后才更新缓存和通知订阅者。启动早于 Electron ready，窗口关闭时也要保存，所以每次实际读写使用一次同步 RPC，读取缓存不启动子进程。
 - `account.json`：仅在系统提供受保护的 `safeStorage` 后端时存在；`sessionEnc` / `sessionListEnc` 是加密后的 base64。Linux `basic_text`/未知后端只使用内存，不写会话文件。
 - 环境变量 `LARTO_USER_DATA=<dir>` 可把 userData / sessionData 整体指到别处（`scripts/e2e.mjs` 用临时目录，避免测试污染真实设置）。
-- `logs/main.log`：超过 5MB 轮转为 `main.log.1`。
+- `logs/main.log` 的文本和控制台输出由主进程生成。独立的常驻 sidecar 串行处理 `logs.append`，写前文件大于 5 MiB 才轮转到 `main.log.1`。收到的文件字节数用于在下一次回包丢失时核对偏移和末尾内容。退出时等待队列写完，超过 2 秒则停止子进程，把剩余日志交给本地实现。
+- 主进程仅为文件操作子进程设置 `LARTO_SIDECAR_DATA_DIR`，取值是当前 userData 绝对路径。请求不能传文件名。设置和日志各自处理故障，进程缺失、禁用、超时或响应异常时沿用 TypeScript 实现和同一组文件。账号、Cookie、密钥保护仍由 Electron 管理。
 - `Partitions/h5-guest/`：受保护存储可用时的 H5 会话 `persist:h5-guest`（清缓存会 `clearStorageData` + `clearCache`）。
 - 登录子窗口使用非持久分区 `login-<timestamp>`，关闭即丢弃。
 

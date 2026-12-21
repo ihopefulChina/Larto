@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { chmodSync, copyFileSync, mkdirSync } from 'node:fs'
+import { chmodSync, copyFileSync, mkdirSync, renameSync, rmSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 
 const root = resolve(import.meta.dirname, '..')
@@ -41,7 +41,14 @@ for (const [arch, target] of Object.entries(targets[platform])) {
   )
   const destination = resolve(root, 'build/sidecar', platform, arch, binary)
   mkdirSync(dirname(destination), { recursive: true })
-  copyFileSync(resolve(targetDir, target, 'release', binary), destination)
-  if (platform !== 'win') chmodSync(destination, 0o755)
+  // Replacing an already executed Mach-O in place can make macOS kill the next launch.
+  const staged = `${destination}.${process.pid}.tmp`
+  try {
+    copyFileSync(resolve(targetDir, target, 'release', binary), staged)
+    if (platform !== 'win') chmodSync(staged, 0o755)
+    renameSync(staged, destination)
+  } finally {
+    rmSync(staged, { force: true })
+  }
   console.log(`Staged ${target} sidecar at ${destination}`)
 }

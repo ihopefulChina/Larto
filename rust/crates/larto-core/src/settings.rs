@@ -8,7 +8,7 @@ pub const MAX_URL_HISTORY: usize = 10;
 pub const MAX_URL_LENGTH: usize = 2048;
 pub const DEFAULT_MCP_PORT: u16 = 17331;
 pub const SIMULATOR_COLUMN_MIN_W: u32 = 410;
-pub const SIMULATOR_COLUMN_MAX_W: u32 = 1600;
+pub const SIMULATOR_COLUMN_MAX_W: u32 = 16_000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -240,6 +240,8 @@ mod tests {
         let settings = Settings::default();
         let json = serde_json::to_string(&settings).unwrap();
         assert!(json.contains("deviceId"));
+        assert!(Settings::from_json(r#"{"simulatorColumnWidth":16000}"#).is_ok());
+        assert!(Settings::from_json(r#"{"simulatorColumnWidth":16001}"#).is_err());
         assert!(Settings::from_json(&json).is_ok());
         assert_eq!(Settings::from_json("{}").unwrap(), Settings::default());
         assert_eq!(Settings::from_json("[]").unwrap(), Settings::default());

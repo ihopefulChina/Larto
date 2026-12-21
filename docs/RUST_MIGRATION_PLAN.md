@@ -22,7 +22,7 @@ cargo fmt --manifest-path rust/Cargo.toml -- --check
 
 ## 阶段 1：Rust sidecar 试点（已开始）
 
-`larto-sidecar` 使用标准 JSON-RPC 2.0 的逐行传输。每行一个请求，stdout 只写 JSON 响应，诊断写 stderr。无 `id` 的通知不返回内容。sidecar 是无状态转换进程，文件路径和持久化仍由 Electron 负责。
+`larto-sidecar` 使用标准 JSON-RPC 2.0 的逐行传输。每行一个请求，stdout 只写 JSON 响应，诊断写 stderr。无 `id` 的通知不返回内容。领域逻辑保持无状态，文件操作只接受主进程在子进程启动时选定的配置目录。
 
 当前方法如下。
 
@@ -32,6 +32,9 @@ cargo fmt --manifest-path rust/Cargo.toml -- --check
 | `settings.normalize` | `{ settings }` | 规范化后的 `Settings` |
 | `settings.push_history` | `{ settings, url }` | 更新地址历史后的 `Settings` |
 | `settings.clear_history` | `{ settings }` | 清空地址历史后的 `Settings` |
+| `settings.load` | `{}` | `{ contents }`，文件原文，缺失时为 `null` |
+| `settings.save` | `{ contents }`，已校验的 JSON 对象原文 | `{ ok: true }` |
+| `logs.append` | `{ line }`，包含行尾换行 | `{ size }`，写入后当前文件的字节数 |
 | `url.normalize` | `{ input }` | `{ url }` |
 | `url.display` | `{ url }` | `{ url }` |
 | `url.is_local_preview` | `{ url }` | `{ local }` |
@@ -58,12 +61,14 @@ Electron 主进程暂时保留 TypeScript fallback，先用相同 fixture 做结
 
 - `pnpm rust:build` 使用 `rust/Cargo.lock` 构建 release 程序。macOS 一次构建 arm64、x64 两个目标。Windows x64 使用 MSVC，Linux x64 使用 GNU。各平台的 `pnpm dist:*` 会自动执行这一步。
 - electron-builder 从 `build/sidecar/${os}/${arch}` 选取当前目标，放到 `process.resourcesPath/sidecar/<arch>/larto-sidecar`，Windows 带 `.exe` 后缀。
-- CI 在四类 runner 上执行 Rust 格式、单测、构建和原生 RPC 检查。Release 工作流解压 ZIP 或 tar.gz，使用 `node scripts/verify-packaged-sidecar.mjs <可执行文件>` 检查 JSON-RPC 回包及退出码。随后启动打包后的 Electron，以隔离配置加载本地测试页，核对页面、截图与主进程的真实 RPC。此时 TypeScript 回退不能使 smoke 通过。
+- CI 在四类 runner 上执行 Rust 格式、单测、构建和原生 RPC 检查。设置 `LARTO_TEST_SIDECAR` 指向当前架构的可执行文件后，`pnpm test` 会额外核对 TypeScript 客户端的实际读写回包和文件内容。Release 工作流解压 ZIP 或 tar.gz，使用 `node scripts/verify-packaged-sidecar.mjs <可执行文件>` 在临时目录检查 URL、设置、日志和进程退出码。随后启动打包后的 Electron，以隔离配置加载本地测试页，核对页面、截图与主进程的真实 RPC。
 - 在分支上手动运行 `release.yml` 只构建和验证，发布作业只接受版本标签。
 
-## 阶段 2：无 UI 主进程能力
+## 阶段 2：无 UI 主进程能力（已开始）
 
-在 sidecar 结果稳定后，再评估迁移文件日志、设置持久化、HTTP/OpenAPI 和 MCP 服务。账号 Cookie 的保护必须分别验证 macOS Keychain、Windows Credential Manager 和 Linux keyring，不能把 Electron `safeStorage` 直接替换成明文文件。
+- 已接入设置持久化和文件日志。主进程仅向文件操作进程传入 `LARTO_SIDECAR_DATA_DIR`。未指定绝对目录返回 `-32001`，文件操作失败返回 `-32002`，额外的路径参数返回 `-32602`。文件方法只操作 `settings.json`、`logs/main.log` 及相应的临时文件和轮转文件。
+- 保留原有设置格式、Zod 逐字段恢复、可写字段白名单和同步变更事件。设置读写单次启动进程，日志使用独立常驻进程，单次请求默认超时 1.5 秒。失败时先结束对应进程，再核对已完成的写入和执行 TypeScript 回退，避免迟到写入覆盖新状态或重复追加日志。
+- HTTP/OpenAPI 和 MCP 服务尚未迁移。账号 Cookie 的保护必须分别验证 macOS Keychain、Windows Credential Manager 和 Linux keyring，不能把 Electron `safeStorage` 直接替换成明文文件。
 
 ## 阶段 3：窗口层技术验证
 

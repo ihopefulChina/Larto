@@ -1,0 +1,12 @@
+[package]
+name = "larto-core"
+version = "0.1.0"
+edition = "2021"
+description = "Rust domain core for Larto's cross-platform web debugger"
+license = "MIT"
+
+[dependencies]
+regex = "1.11"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+url = "2.5"

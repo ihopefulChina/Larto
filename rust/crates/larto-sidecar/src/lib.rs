@@ -1,0 +1,385 @@
+//! Line-delimited JSON-RPC adapter for the platform-independent Larto core.
+//!
+//! One JSON-RPC request is read from stdin per line and at most one response is
+//! written to stdout per line. Logs must stay off stdout so an Electron host can
+//! parse the stream safely.
+
+use larto_core::{jsapi, mock_rules, settings, url};
+use serde::Serialize;
+use serde_json::{json, Map, Value};
+
+const JSONRPC_VERSION: &str = "2.0";
+
+#[derive(Debug, Serialize)]
+struct RpcError {
+    code: i32,
+    message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    data: Option<Value>,
+}
+
+#[derive(Debug, Serialize)]
+struct RpcResponse {
+    jsonrpc: &'static str,
+    id: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    result: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<RpcError>,
+}
+
+impl RpcResponse {
+    fn result(id: Value, result: Value) -> Self {
+        Self {
+            jsonrpc: JSONRPC_VERSION,
+            id,
+            result: Some(result),
+            error: None,
+        }
+    }
+
+    fn error(id: Value, code: i32, message: impl Into<String>) -> Self {
+        Self {
+            jsonrpc: JSONRPC_VERSION,
+            id,
+            result: None,
+            error: Some(RpcError {
+                code,
+                message: message.into(),
+                data: None,
+            }),
+        }
+    }
+}
+
+/// Handles one input line. `None` means the line was a notification and has no
+/// response. Blank lines are ignored. Parse errors return a JSON-RPC error with
+/// a null id so the caller can recover without restarting the process.
+pub fn handle_line(line: &str) -> Result<Option<String>, String> {
+    if line.trim().is_empty() {
+        return Ok(None);
+    }
+    let request = match serde_json::from_str::<Value>(line) {
+        Ok(request) => request,
+        Err(error) => {
+            return serialize_response(RpcResponse::error(
+                Value::Null,
+                -32700,
+                format!("Parse error: {error}"),
+            ))
+            .map(Some);
+        }
+    };
+
+    let (has_id, response) = dispatch(request);
+    if !has_id {
+        return Ok(None);
+    }
+    serialize_response(response).map(Some)
+}
+
+fn serialize_response(response: RpcResponse) -> Result<String, String> {
+    serde_json::to_string(&response).map_err(|error| error.to_string())
+}
+
+fn dispatch(request: Value) -> (bool, RpcResponse) {
+    let id = request.get("id").cloned().unwrap_or(Value::Null);
+    let has_id = request
+        .as_object()
+        .is_some_and(|object| object.contains_key("id"));
+    let Some(object) = request.as_object() else {
+        return (has_id, RpcResponse::error(id, -32600, "Invalid Request"));
+    };
+    if object.get("jsonrpc").and_then(Value::as_str) != Some(JSONRPC_VERSION) {
+        return (
+            has_id,
+            RpcResponse::error(id, -32600, "Invalid Request: jsonrpc must be \"2.0\""),
+        );
+    }
+    let Some(method) = object.get("method").and_then(Value::as_str) else {
+        return (
+            has_id,
+            RpcResponse::error(id, -32600, "Invalid Request: method is required"),
+        );
+    };
+    let params = object.get("params").cloned().unwrap_or_else(|| json!({}));
+    let result = match dispatch_method(method, &params) {
+        Ok(value) => RpcResponse::result(id, value),
+        Err(error) => RpcResponse::error(id, error.code, error.message),
+    };
+    (has_id, result)
+}
+
+struct DispatchError {
+    code: i32,
+    message: String,
+}
+
+impl DispatchError {
+    fn invalid_params(message: impl Into<String>) -> Self {
+        Self {
+            code: -32602,
+            message: message.into(),
+        }
+    }
+
+    fn method_not_found(method: &str) -> Self {
+        Self {
+            code: -32601,
+            message: format!("Method not found: {method}"),
+        }
+    }
+}
+
+fn params_object<'a>(params: &'a Value) -> Result<&'a Map<String, Value>, DispatchError> {
+    params
+        .as_object()
+        .ok_or_else(|| DispatchError::invalid_params("params must be an object"))
+}
+
+fn required_string<'a>(
+    params: &'a Map<String, Value>,
+    name: &str,
+) -> Result<&'a str, DispatchError> {
+    params
+        .get(name)
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            DispatchError::invalid_params(format!("params.{name} must be a non-empty string"))
+        })
+}
+
+fn dispatch_method(method: &str, params: &Value) -> Result<Value, DispatchError> {
+    match method {
+        "settings.defaults" => {
+            Ok(serde_json::to_value(settings::Settings::default())
+                .expect("Settings is serializable"))
+        }
+        "settings.normalize" => {
+            let settings = read_settings(params)?;
+            serde_json::to_value(settings)
+                .map_err(|error| DispatchError::invalid_params(error.to_string()))
+        }
+        "settings.push_history" => {
+            let params = params_object(params)?;
+            let mut settings = read_settings(&Value::Object(params.clone()))?;
+            let input = required_string(params, "url")?;
+            settings.url_history.retain(|item| item != input);
+            settings.url_history.insert(0, input.to_owned());
+            settings.url_history.truncate(settings::MAX_URL_HISTORY);
+            settings.last_url = input.to_owned();
+            serde_json::to_value(settings)
+                .map_err(|error| DispatchError::invalid_params(error.to_string()))
+        }
+        "settings.clear_history" => {
+            let mut settings = read_settings(params)?;
+            settings.url_history.clear();
+            serde_json::to_value(settings)
+                .map_err(|error| DispatchError::invalid_params(error.to_string()))
+        }
+        "url.normalize" => {
+            let params = params_object(params)?;
+            let input = required_string(params, "input")?;
+            Ok(json!({ "url": url::normalize_url(input) }))
+        }
+        "url.display" => {
+            let params = params_object(params)?;
+            let input = params
+                .get("url")
+                .and_then(Value::as_str)
+                .ok_or_else(|| DispatchError::invalid_params("params.url must be a string"))?;
+            Ok(json!({ "url": url::display_url(input) }))
+        }
+        "url.is_local_preview" => {
+            let params = params_object(params)?;
+            let input = required_string(params, "url")?;
+            Ok(json!({ "local": url::is_local_preview_url(input) }))
+        }
+        "url.parse_opdev" => {
+            let params = params_object(params)?;
+            let input = required_string(params, "url")?;
+            Ok(json!({ "url": url::parse_opdev_deep_link(input) }))
+        }
+        "url.guest_hash_mode" => {
+            let params = params_object(params)?;
+            let input = required_string(params, "url")?;
+            Ok(json!({ "mode": url::guest_hash_mode(input) }))
+        }
+        "mock.normalize_rules" => {
+            let params = params_object(params)?;
+            let rules = params.get("rules").unwrap_or(&Value::Null);
+            Ok(json!({ "rules": mock_rules::parse_mock_rules(rules) }))
+        }
+        "mock.match" => {
+            let params = params_object(params)?;
+            let rules = mock_rules::parse_mock_rules(params.get("rules").unwrap_or(&Value::Null));
+            let method = required_string(params, "method")?;
+            let call_params = params
+                .get("params")
+                .and_then(Value::as_object)
+                .ok_or_else(|| DispatchError::invalid_params("params.params must be an object"))?;
+            let hit = mock_rules::match_mock_rule(&rules, method, call_params);
+            serde_json::to_value(hit)
+                .map_err(|error| DispatchError::invalid_params(error.to_string()))
+        }
+        "jsapi.classify" => {
+            let params = params_object(params)?;
+            let method = required_string(params, "method")?;
+            Ok(json!({
+                "kind": match jsapi::classify(method) {
+                    jsapi::HandlerKind::Main => "main",
+                    jsapi::HandlerKind::Shell => "shell",
+                    jsapi::HandlerKind::Mock => "mock",
+                },
+                "requiresRealAuth": jsapi::requires_real_auth(method)
+            }))
+        }
+        _ => Err(DispatchError::method_not_found(method)),
+    }
+}
+
+fn read_settings(params: &Value) -> Result<settings::Settings, DispatchError> {
+    let params = params_object(params)?;
+    let value = params
+        .get("settings")
+        .ok_or_else(|| DispatchError::invalid_params("params.settings is required"))?;
+    let json = serde_json::to_string(value)
+        .map_err(|error| DispatchError::invalid_params(error.to_string()))?;
+    settings::Settings::from_json(&json).map_err(DispatchError::invalid_params)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request(id: i32, method: &str, params: Value) -> String {
+        json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }).to_string()
+    }
+
+    fn response(line: &str) -> Value {
+        serde_json::from_str(line).unwrap()
+    }
+
+    #[test]
+    fn normalizes_url_and_returns_a_single_json_response() {
+        let output = handle_line(&request(
+            1,
+            "url.normalize",
+            json!({ "input": "localhost:5173" }),
+        ))
+        .unwrap()
+        .unwrap();
+        assert_eq!(response(&output)["result"]["url"], "http://localhost:5173");
+        assert_eq!(response(&output)["id"], 1);
+    }
+
+    #[test]
+    fn normalizes_settings_with_defaults_and_tolerant_mock_rules() {
+        let output = handle_line(&request(
+            2,
+            "settings.normalize",
+            json!({ "settings": { "mockRules": [{ "apiName": "showToast" }] } }),
+        ))
+        .unwrap()
+        .unwrap();
+        let value = response(&output);
+        assert_eq!(
+            value["result"]["deviceId"],
+            larto_core::devices::DEFAULT_DEVICE_ID
+        );
+        assert_eq!(value["result"]["mockRules"][0]["apiName"], "showToast");
+    }
+
+    #[test]
+    fn updates_settings_history_without_persisting_files() {
+        let output = handle_line(&request(
+            7,
+            "settings.push_history",
+            json!({ "settings": { "urlHistory": ["https://old.test"] }, "url": "https://new.test" }),
+        ))
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            response(&output)["result"]["urlHistory"][0],
+            "https://new.test"
+        );
+        assert_eq!(response(&output)["result"]["lastUrl"], "https://new.test");
+
+        let output = handle_line(&request(
+            8,
+            "settings.clear_history",
+            json!({ "settings": { "urlHistory": ["https://old.test"] } }),
+        ))
+        .unwrap()
+        .unwrap();
+        assert_eq!(response(&output)["result"]["urlHistory"], json!([]));
+    }
+
+    #[test]
+    fn matches_mock_rules_and_keeps_auth_methods_real() {
+        let rules = json!([{ "apiName": "showToast", "response": { "data": [{ "json": { "code": 7 } }] } }]);
+        let output = handle_line(&request(
+            3,
+            "mock.match",
+            json!({ "rules": rules, "method": "showToast", "params": {} }),
+        ))
+        .unwrap()
+        .unwrap();
+        assert_eq!(response(&output)["result"]["ok"], true);
+        assert_eq!(response(&output)["result"]["payload"]["code"], 7);
+
+        let output = handle_line(&request(
+            4,
+            "mock.match",
+            json!({ "rules": [{ "apiName": "config" }], "method": "config", "params": {} }),
+        ))
+        .unwrap()
+        .unwrap();
+        assert!(response(&output)["result"].is_null());
+    }
+
+    #[test]
+    fn exposes_guest_hash_mode_and_normalized_rule_shape() {
+        let output = handle_line(&request(
+            9,
+            "url.guest_hash_mode",
+            json!({ "url": "https://example.com/#mode=debug&x=1" }),
+        ))
+        .unwrap()
+        .unwrap();
+        assert_eq!(response(&output)["result"]["mode"], "debug");
+
+        let output = handle_line(&request(
+            10,
+            "mock.normalize_rules",
+            json!({ "rules": [{ "apiName": "showToast" }] }),
+        ))
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            response(&output)["result"]["rules"][0]["apiName"],
+            "showToast"
+        );
+    }
+
+    #[test]
+    fn notifications_do_not_write_to_stdout() {
+        let line = json!({ "jsonrpc": "2.0", "method": "url.normalize", "params": { "input": "example.com" } }).to_string();
+        assert!(handle_line(&line).unwrap().is_none());
+    }
+
+    #[test]
+    fn reports_standard_method_and_parameter_errors() {
+        let output = handle_line(&request(5, "unknown", json!({})))
+            .unwrap()
+            .unwrap();
+        assert_eq!(response(&output)["error"]["code"], -32601);
+        let output = handle_line(&request(6, "url.normalize", json!({})))
+            .unwrap()
+            .unwrap();
+        assert_eq!(response(&output)["error"]["code"], -32602);
+        let output = handle_line("{").unwrap().unwrap();
+        assert_eq!(response(&output)["error"]["code"], -32700);
+    }
+}

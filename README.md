@@ -172,6 +172,13 @@ pnpm e2e            # 需要本机显示器；截图输出到 /tmp/larto-e2e/
 pnpm screenshots    # 匿名临时 profile 重建明暗主题的 6 张官网截图
 ```
 
+打包需要通过 rustup 安装的稳定版 Rust 和当前平台的原生链接工具。macOS 还需要 Xcode 命令行工具，构建脚本会准备两个 Apple 目标。开发模式缺少 sidecar 时自动使用 TypeScript。
+
+```bash
+pnpm rust:test      # Rust 领域逻辑和 JSON-RPC
+pnpm rust:build     # 单独构建 sidecar，各 dist 命令也会自动执行
+```
+
 按平台本机构建示例：
 
 ```bash

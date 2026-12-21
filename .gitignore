@@ -15,5 +15,7 @@ build/icon.iconset
 .eslintcache
 coverage
 .pnpm-store
+rust/target
+build/sidecar
 *.tsbuildinfo
 packages/larto-mcp/*.tgz

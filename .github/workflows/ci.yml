@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -25,31 +26,46 @@ jobs:
           - name: Linux x64
             runner: ubuntu-latest
             artifact: linux-x64
+            sidecar: build/sidecar/linux/x64/larto-sidecar
           - name: Windows x64
             runner: windows-latest
             artifact: windows-x64
+            sidecar: build/sidecar/win/x64/larto-sidecar.exe
           - name: macOS Apple Silicon
             runner: macos-latest
             artifact: macos-arm64
+            sidecar: build/sidecar/mac/arm64/larto-sidecar
           - name: macOS Intel
             runner: macos-15-intel
             artifact: macos-x64
+            sidecar: build/sidecar/mac/x64/larto-sidecar
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+          components: rustfmt
       - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6.0.10
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - run: cargo fmt --manifest-path rust/Cargo.toml --all --check
+      - run: cargo test --locked --manifest-path rust/Cargo.toml
       - run: pnpm format:check
       - run: pnpm typecheck
       - run: pnpm test
+      - run: pnpm rust:build
+      - name: Verify native sidecar RPC
+        run: node scripts/verify-packaged-sidecar.mjs "${{ matrix.sidecar }}"
       - run: pnpm build
       - name: Exercise desktop workflows
         if: matrix.artifact == 'macos-arm64'
+        env:
+          LARTO_RUST_SIDECAR: ${{ github.workspace }}/${{ matrix.sidecar }}
         run: pnpm e2e
       - name: Install Linux display dependencies
         if: runner.os == 'Linux' && github.event_name == 'push'

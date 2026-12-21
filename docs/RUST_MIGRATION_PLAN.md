@@ -1,0 +1,74 @@
+# Rust 迁移计划
+
+## 结论
+
+Larto 的核心体验依赖 Electron 44 的 Chromium 能力，包括 `<webview>` 的沙箱、`webContents.debugger` 的 CDP 设备仿真和 `WebContentsView` 停靠 DevTools。Tauri 2、wry 或系统 WebView 可以承载网页和 React，但在 macOS WKWebView、Windows WebView2、Linux WebKitGTK 上无法直接提供同一套 Chromium DevTools/CDP 行为。一次性替换窗口层会改变产品验收标准，尤其是右侧停靠 DevTools、移动设备 UA/视口仿真和真实 JSAPI 桥。
+
+因此采用可回退的增量迁移。
+
+## 阶段 0：Rust 领域核心（已开始）
+
+- 新增 `rust/` Cargo workspace 和 `larto-core` crate。
+- 迁移不依赖 Electron 的设置模型、URL/deep-link 解析、设备目录/视口计算、JSAPI 分类和 mock 规则。
+- 用 Rust 单元测试锁定当前 TypeScript 行为。
+- Electron 继续作为运行时宿主，现有登录、Cookie、guest WebView、CDP、DevTools 和 MCP 行为不变。
+
+验收命令：
+
+```bash
+cargo test --manifest-path rust/Cargo.toml
+cargo fmt --manifest-path rust/Cargo.toml -- --check
+```
+
+## 阶段 1：Rust sidecar 试点（已开始）
+
+`larto-sidecar` 使用标准 JSON-RPC 2.0 的逐行传输。每行一个请求，stdout 只写 JSON 响应，诊断写 stderr。无 `id` 的通知不返回内容。sidecar 是无状态转换进程，文件路径和持久化仍由 Electron 负责。
+
+当前方法如下。
+
+| 方法 | 参数 | 返回 |
+| --- | --- | --- |
+| `settings.defaults` | 无 | 默认 `Settings` |
+| `settings.normalize` | `{ settings }` | 规范化后的 `Settings` |
+| `settings.push_history` | `{ settings, url }` | 更新地址历史后的 `Settings` |
+| `settings.clear_history` | `{ settings }` | 清空地址历史后的 `Settings` |
+| `url.normalize` | `{ input }` | `{ url }` |
+| `url.display` | `{ url }` | `{ url }` |
+| `url.is_local_preview` | `{ url }` | `{ local }` |
+| `url.guest_hash_mode` | `{ url }` | `{ mode }` |
+| `url.parse_opdev` | `{ url }` | `{ url }` |
+| `mock.normalize_rules` | `{ rules }` | `{ rules }` |
+| `mock.match` | `{ rules, method, params }` | `MockHit` 或 `null` |
+| `jsapi.classify` | `{ method }` | handler 类型和真实鉴权标记 |
+
+示例请求和响应如下。
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"url.normalize","params":{"input":"localhost:5173"}}
+{"jsonrpc":"2.0","id":1,"result":{"url":"http://localhost:5173"}}
+```
+
+标准错误码使用 `-32700`、`-32600`、`-32601` 和 `-32602`。`config`、`requestAuthCode`、`requestAccess` 始终绕过 Mock 规则。
+
+Electron 主进程暂时保留 TypeScript fallback，先用相同 fixture 做结果对比。当前 client 已接入设置 IPC 的规范化、地址历史更新/清空、冷启动 deep-link 解析和手机预览本机判断。`src/preload/guest.ts` 的同步 Mock 回调继续使用 TypeScript，避免改变 JSAPI 回调时序。此阶段不迁移 Cookie、safeStorage 或登录协议。
+
+开发时可用 `LARTO_RUST_SIDECAR=/absolute/path/to/larto-sidecar` 指定程序，也可使用 `rust/target/{debug,release}` 的本机构建。设置 `LARTO_DISABLE_RUST_SIDECAR=1` 可停用。已打包应用只从自身资源目录启动当前架构的程序，缺失、进程退出或请求超时时保留 TypeScript 回退。
+
+### 打包与验证
+
+- `pnpm rust:build` 使用 `rust/Cargo.lock` 构建 release 程序。macOS 一次构建 arm64、x64 两个目标。Windows x64 使用 MSVC，Linux x64 使用 GNU。各平台的 `pnpm dist:*` 会自动执行这一步。
+- electron-builder 从 `build/sidecar/${os}/${arch}` 选取当前目标，放到 `process.resourcesPath/sidecar/<arch>/larto-sidecar`，Windows 带 `.exe` 后缀。
+- CI 在四类 runner 上执行 Rust 格式、单测、构建和原生 RPC 检查。Release 工作流解压 ZIP 或 tar.gz，使用 `node scripts/verify-packaged-sidecar.mjs <可执行文件>` 检查 JSON-RPC 回包及退出码。随后启动打包后的 Electron，以隔离配置加载本地测试页，核对页面、截图与主进程的真实 RPC。此时 TypeScript 回退不能使 smoke 通过。
+- 在分支上手动运行 `release.yml` 只构建和验证，发布作业只接受版本标签。
+
+## 阶段 2：无 UI 主进程能力
+
+在 sidecar 结果稳定后，再评估迁移文件日志、设置持久化、HTTP/OpenAPI 和 MCP 服务。账号 Cookie 的保护必须分别验证 macOS Keychain、Windows Credential Manager 和 Linux keyring，不能把 Electron `safeStorage` 直接替换成明文文件。
+
+## 阶段 3：窗口层技术验证
+
+若确实需要纯 Rust 桌面壳，单独建立 Tauri 2/wry spike，验收单窗口、远程 H5、桥注入、权限提示和三平台打包。只有在能够接受 DevTools/CDP 行为差异，或完成 Chromium 嵌入方案后，才评估替换 Electron。当前阶段不把 Tauri 原型宣称为产品实现。
+
+## 当前未迁移能力
+
+真实飞书扫码登录、Cookie/session、JSAPI preload 注入、Chromium DevTools 停靠、CDP 设备模拟、Electron 权限策略、自动更新和发布打包仍由现有 Electron 实现负责。Rust 核心测试通过不代表这些运行时能力已经迁移或完成跨平台 UAT。

@@ -25,6 +25,7 @@ import { buildMenu, showErrorDialog } from './menu'
 import { applyProxy } from './proxy'
 import { hasSandboxOptOut } from './security'
 import { SettingsStore } from './store'
+import { resolveRustSidecarPath, RustSidecarClient } from './rust-sidecar'
 import { applyThemeMode, onThemeUpdated, resolveTheme, windowBackgroundColor } from './theme'
 import { UpdaterService } from './updater'
 import { createMainWindow, fitWindowToDevice, getMainWindow, sendToRenderer } from './window'
@@ -67,6 +68,8 @@ async function bootstrap(): Promise<void> {
   const logDir = initLogger()
   const log = createLogger('main')
   log.info(`starting ${app.getVersion()} (${process.arch}) logs=${logDir}`)
+  log.debug(`rust sidecar candidate=${resolveRustSidecarPath() ?? 'none'}`)
+  const rustSidecar = new RustSidecarClient({ logger: log })
 
   const smoke = process.argv.some((a) => a.startsWith('--smoke-test='))
   process.on('uncaughtException', (err) => {
@@ -101,8 +104,14 @@ async function bootstrap(): Promise<void> {
       ])
     else app.setAsDefaultProtocolClient(URL_SCHEME)
   }
-  const handleDeepLink = (raw: string): void => {
-    const target = parseOpdevDeepLink(raw)
+  let deepLinkGeneration = 0
+  const handleDeepLink = async (raw: string): Promise<void> => {
+    const generation = ++deepLinkGeneration
+    const sidecar = await rustSidecar.tryRequest<{ url: string | null }>('url.parse_opdev', {
+      url: raw
+    })
+    if (generation !== deepLinkGeneration) return
+    const target = sidecar?.url ?? parseOpdevDeepLink(raw)
     if (!target || target.length > MAX_URL_LENGTH) {
       log.warn('ignored unsupported deep link')
       return
@@ -114,7 +123,7 @@ async function bootstrap(): Promise<void> {
   /** Deep link received before the shell window existed (macOS cold launch). */
   let pendingDeepLink: string | null = null
   const initialLink = process.argv.find((arg) => arg.startsWith(`${URL_SCHEME}://`))
-  if (initialLink) handleDeepLink(initialLink)
+  let initialDeepLinkReady = initialLink ? handleDeepLink(initialLink) : undefined
   const flushPendingDeepLink = (): void => {
     if (!pendingDeepLink) return
     const target = pendingDeepLink
@@ -123,7 +132,7 @@ async function bootstrap(): Promise<void> {
   }
   app.on('open-url', (event, url) => {
     event.preventDefault()
-    handleDeepLink(url)
+    initialDeepLinkReady = handleDeepLink(url)
   })
 
   const account = new AccountService(
@@ -251,7 +260,7 @@ async function bootstrap(): Promise<void> {
   app.on('second-instance', (_event, commandLine) => {
     // The deep link arrives in the *second* process's command line, delivered here.
     const link = commandLine.find((a) => a.startsWith(`${URL_SCHEME}://`))
-    if (link) handleDeepLink(link)
+    if (link) initialDeepLinkReady = handleDeepLink(link)
     const win = getMainWindow()
     if (win) {
       if (win.isMinimized()) win.restore()
@@ -265,9 +274,18 @@ async function bootstrap(): Promise<void> {
     if (windowsReady && BrowserWindow.getAllWindows().length === 0) openWindow()
   })
   app.on('window-all-closed', () => app.quit())
-  app.on('before-quit', () => void mcp.stop())
+  app.on('before-quit', () => {
+    rustSidecar.close()
+    void mcp.stop()
+  })
 
   await app.whenReady()
+  // macOS may also deliver open-url while the first CLI link is still being resolved.
+  while (initialDeepLinkReady) {
+    const pending = initialDeepLinkReady
+    initialDeepLinkReady = undefined
+    await pending
+  }
   // Paint the shell before the OS can ask the user to unlock its credential store.
   const sessionReady = new Promise<void>((resolve) => openWindow(resolve)).then(async () => {
     await guestManager
@@ -334,7 +352,8 @@ async function bootstrap(): Promise<void> {
     remoteDebuggingActive,
     sessionReady,
     mcpReady,
-    waitForGuestNetwork
+    waitForGuestNetwork,
+    rustSidecar
   })
   windowsReady = true
   rebuildMenu()
@@ -437,10 +456,20 @@ async function bootstrap(): Promise<void> {
           document.uri !== 'chrome-error://chromewebdata/' &&
           document.uri !== 'about:blank' &&
           (!expected || (document.uri === expected && document.title === 'Larto Smoke'))
-        finish(Boolean(valid), valid ? 'guest document loaded' : 'unexpected guest document')
+        if (!valid) return finish(false, 'unexpected guest document')
       } catch {
-        finish(false, 'could not verify guest document')
+        return finish(false, 'could not verify guest document')
       }
+      if (app.isPackaged) {
+        // A working TS fallback can hide a missing or non-executable release resource.
+        const result = await rustSidecar.tryRequest<{ url: string }>('url.normalize', {
+          input: 'localhost:17331'
+        })
+        if (result?.url !== 'http://localhost:17331')
+          return finish(false, 'packaged sidecar RPC failed')
+        log.info('packaged sidecar RPC passed')
+      }
+      finish(true, 'guest document loaded')
     })
   }
 }

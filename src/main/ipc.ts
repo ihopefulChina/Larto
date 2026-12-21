@@ -3,7 +3,7 @@ import { GUEST_PARTITION, REMOTE_DEBUGGING_PORT } from '@shared/constants'
 import { DEVICES } from '@shared/devices'
 import { guestHashMode } from '@shared/url'
 import type { AppInfo, IpcArgs, IpcRequestChannel, IpcResult } from '@shared/ipc'
-import type { ResolvedLanguage } from '@shared/settings'
+import type { ResolvedLanguage, Settings } from '@shared/settings'
 import type { AccountService } from './account'
 import { devToolsDock } from './devtools-dock'
 import { guestManager } from './guest'
@@ -18,6 +18,7 @@ import type { UpdaterService } from './updater'
 import { consentBroker } from './consent'
 import { IdeSplitController } from './ide-split-drag'
 import { fitWindowToDevice, getMainWindow, isCurrentShellUrl } from './window'
+import type { RustSidecarClient } from './rust-sidecar'
 
 export interface IpcDeps {
   settings: SettingsStore
@@ -30,6 +31,7 @@ export interface IpcDeps {
   sessionReady: Promise<void>
   mcpReady: Promise<void>
   waitForGuestNetwork: () => Promise<void>
+  rustSidecar?: RustSidecarClient
 }
 
 type Handler<C extends IpcRequestChannel> = (
@@ -95,13 +97,41 @@ export function registerIpc(deps: IpcDeps): void {
 
   handle('settings:get', () => deps.settings.get())
   handle('settings:set', async (_e, patch) => {
-    const before = deps.settings.get().env
-    const saved = deps.settings.patchWritable(patch)
-    if (saved.env !== before) await guestManager.waitForCookieSync()
+    const before = deps.settings.get()
+    const normalized = await deps.rustSidecar?.tryRequest<Settings>('settings.normalize', {
+      settings: { ...before, ...patch }
+    })
+    // Do not replay a full pre-RPC snapshot over a concurrent menu or MCP update.
+    const current = deps.settings.get()
+    const saved = deps.settings.patchWritable(
+      normalized && current === before
+        ? Object.fromEntries(
+            Object.entries(normalized).filter(([key]) => Object.hasOwn(patch, key))
+          )
+        : patch
+    )
+    if (saved.env !== current.env) await guestManager.waitForCookieSync()
     return saved
   })
-  handle('settings:pushHistory', (_e, url) => deps.settings.pushHistory(url))
-  handle('settings:clearHistory', () => deps.settings.clearHistory())
+  handle('settings:pushHistory', async (_e, url) => {
+    const before = deps.settings.get()
+    const normalized = await deps.rustSidecar?.tryRequest<Settings>('settings.push_history', {
+      settings: before,
+      url
+    })
+    return normalized && deps.settings.get() === before
+      ? deps.settings.patch({ urlHistory: normalized.urlHistory, lastUrl: normalized.lastUrl })
+          .urlHistory
+      : deps.settings.pushHistory(url)
+  })
+  handle('settings:clearHistory', async () => {
+    const normalized = await deps.rustSidecar?.tryRequest<Settings>('settings.clear_history', {
+      settings: deps.settings.get()
+    })
+    return normalized
+      ? deps.settings.patch({ urlHistory: normalized.urlHistory }).urlHistory
+      : deps.settings.clearHistory()
+  })
 
   handle('theme:resolve', () => resolveTheme())
   handle('devices:list', () => [...DEVICES])
@@ -201,7 +231,7 @@ export function registerIpc(deps: IpcDeps): void {
     return deps.settings.patchWritable({ guestDebugIdentity: true })
   })
 
-  handle('preview:mobileQr', (_e, req) => buildMobilePreviewQr(req))
+  handle('preview:mobileQr', (_e, req) => buildMobilePreviewQr(req, deps.rustSidecar))
   handle('preview:pushPc', (_e, req) => pushPcPreviewAndOpen(deps, req))
 
   handle('jsapi:backend', (_e, req) =>

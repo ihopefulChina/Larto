@@ -2,6 +2,98 @@
 
 按时间倒序追加。每条写清：做了什么、怎么验证的、结论、遗留。不要写账号/租户/密钥。
 
+## 2026-12-21 — Rust sidecar：CI、extraResources 与发布包 smoke
+
+- **实现**。三平台 `dist` 和 Release 工作流按锁文件构建 Rust，通过 electron-builder 的 `extraResources` 按目标系统、架构选入单个 sidecar。CI 增加 Rust 格式、单测与 RPC 检查。Release 从 ZIP 或 tar.gz 运行独立 RPC、Electron 主进程 RPC 和隔离页面截图，避免 TypeScript 回退掩盖缺包。
+- **回归处理**。E2E 首次发现异步链接解析落后于首窗创建，导致冷启动先打开历史页面。首窗现等待启动链接解析。发布包不搜索启动目录里的程序，日常使用仍支持回退。补齐短链接端口、IPv6 本机判断和设置并发更新保护。
+- **本机验证**。Rust 格式、17 项 Rust 测试、`pnpm format:check`、`pnpm typecheck`、135 项 Vitest、35 项 Node 测试和 `pnpm build` 通过。指定本轮 arm64 release sidecar 的 `pnpm e2e` 34 项通过，含冷启动。macOS 两架构可执行文件均已通过 JSON-RPC。
+- **待验证**。三平台原生打包结果以本分支的 GitHub Actions 记录为准。真实飞书登录与 JSAPI、各安装格式和升级待 UAT。未打标签或发布。
+
+## 2026-12-21 — Rust sidecar client：Electron 接入与 fallback
+
+**做了什么**
+
+- 新增 `src/main/rust-sidecar.ts`，实现可选 sidecar 的进程发现、启动、逐行 JSON-RPC 请求匹配、超时、退出清理和错误回退。
+- 支持 `LARTO_RUST_SIDECAR` 指定路径、开发目录 `rust/target/{debug,release}` 和未来的 `resources/sidecar` 路径。设置 `LARTO_DISABLE_RUST_SIDECAR=1` 可关闭。
+- `settings:set`、`settings:pushHistory`、`settings:clearHistory` 优先走 Rust 规范化，失败后沿用 `SettingsStore` 的同步 TypeScript 实现。
+- 冷启动和二次唤起的 `opdev://` 解析、手机预览本机地址判断优先走 Rust，解析失败时回退现有 URL 逻辑。
+- guest preload 的同步 Mock 规则仍保留 TypeScript 路径，避免改变 JSAPI 回调时序。sidecar 尚未打入 Electron 发布包。
+
+**验证**
+
+- `pnpm format:check`
+- `pnpm typecheck`
+- `pnpm test`，23 个测试文件、134 项通过
+- `pnpm build`
+- `cargo fmt --manifest-path rust/Cargo.toml -- --check`
+- `cargo test --manifest-path rust/Cargo.toml`，larto-core 10 项、larto-sidecar 7 项通过
+- `cargo build --manifest-path rust/Cargo.toml --release -p larto-sidecar`
+- 使用显式 `LARTO_RUST_SIDECAR` 路径运行 Electron E2E，Rust sidecar 启动日志出现，34 项 E2E 全部通过
+- `git diff --check`
+
+**结论**
+
+- Rust sidecar 已在 Electron 主进程的异步边界实际生效，设置、deep-link 和手机预览均保留可用 fallback。
+
+**遗留**
+
+- sidecar 尚未由 CI 在四类原生 runner 构建，也未通过 electron-builder `extraResources` 分发。guest preload Mock 和 renderer 同步 URL 规范化仍待独立的异步 IPC 设计。
+
+## 2026-12-21 — Rust sidecar 阶段 1：JSON-RPC 试点
+
+**做了什么**
+
+- 新增 `larto-sidecar` Rust 可执行程序，采用逐行 JSON-RPC 2.0，stdout 只输出响应，通知请求不回包，解析和参数错误使用标准错误码。
+- 通过 sidecar 暴露设置默认值、设置规范化、地址历史更新/清空、URL 规范化/展示/本机预览/deep-link/hash 模式、Mock 规则规范化/匹配，以及 JSAPI handler 分类。
+- `config`、`requestAuthCode`、`requestAccess` 仍强制走真实鉴权分类，不能被 Mock 规则截获。
+- 增加 `pnpm rust:test` 和 `pnpm rust:sidecar` 开发命令。sidecar 当前无状态，不读取 userData，也没有接入 Electron 打包。
+
+**验证**
+
+- `cargo fmt --manifest-path rust/Cargo.toml -- --check`
+- `cargo test --manifest-path rust/Cargo.toml`，larto-core 10 项、larto-sidecar 7 项通过
+- `pnpm rust:test`
+- `cargo build --manifest-path rust/Cargo.toml --release -p larto-sidecar`
+- 通过 stdin 实际运行 `pnpm rust:sidecar`，验证 `url.guest_hash_mode` JSON-RPC 响应
+- `pnpm format:check`
+- `pnpm typecheck`
+- `pnpm test`（132 项 Vitest、35 项 Node）
+- `pnpm build`
+- `git diff --check`
+
+**结论**
+
+- Rust sidecar 已能独立处理设置、URL 和 Mock 领域逻辑，Electron 仍可保留原有 TypeScript fallback。
+
+**遗留**
+
+- 尚未把 sidecar 接入 Electron 主进程，也没有加入 electron-builder 的跨平台 extraResources。下一步应先做 TypeScript JSON-RPC client 和 fallback 对拍，再决定开发包与 Release 包的 sidecar 构建矩阵。
+
+## 2026-12-21 — Rust 迁移阶段 0：领域核心骨架
+
+**做了什么**
+
+- 新增 `rust/` Cargo workspace 和 `larto-core` crate，保留现有 Electron/React 运行时不变。
+- 迁移并用 Rust 类型表达设置默认值/边界、设备目录和视口计算、URL/deep-link 规范化、JSAPI handler 分类、mock rule 解析与匹配。
+- 新增 `docs/RUST_MIGRATION_PLAN.md`，记录 Electron Chromium 能力的保留边界、sidecar 路线和纯 Rust 窗口层的技术验证门槛。
+
+**验证**
+
+- `cargo test --manifest-path rust/Cargo.toml`
+- `cargo fmt --manifest-path rust/Cargo.toml -- --check`
+- `pnpm format:check`
+- `pnpm typecheck`
+- `pnpm test`（132 项 Vitest、35 项 Node）
+- `pnpm build`
+
+**结论**
+
+- Rust 领域核心可以独立测试，当前 Electron 的 guest WebView、CDP、DevTools、登录和 JSAPI 运行时没有被替换。
+
+**遗留**
+
+- 尚未建立 Rust sidecar，也未迁移 Cookie/safeStorage、账号网络协议或窗口层。下一步应先做 stdin/stdout JSON-RPC 试点并与 TypeScript fixture 对拍。
+
 ## 2026-12-03 — 0.2.2 补丁发版
 
 - 桌面应用和 `larto-mcp` 同步升至 0.2.2。更新 CHANGELOG、安装命令、安全说明及官网的下载链接，收录本日两轮审查修复。

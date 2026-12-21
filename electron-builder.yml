@@ -12,6 +12,12 @@ artifactName: ${productName}-${version}-${os}-${arch}.${ext}
 directories:
   buildResources: build
   output: dist
+extraResources:
+  - from: build/sidecar/${os}/${arch}
+    to: sidecar/${arch}
+    filter:
+      - larto-sidecar
+      - larto-sidecar.exe
 files:
   - out/**
   - package.json

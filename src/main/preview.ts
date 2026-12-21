@@ -7,29 +7,42 @@ import type { AccountService } from './account'
 import type { SettingsStore } from './store'
 import { getLanIp } from './jsapi-backend'
 import { pushPcPreview } from './openapi'
+import type { RustSidecarClient } from './rust-sidecar'
 
 /** Replaces localhost/127.0.0.1 with the machine's LAN IP so a phone can reach the dev server. */
-export function toLanUrl(url: string): { url: string; replaced: boolean } {
-  const ip = isLocalPreviewUrl(url) && getLanIp()
+export function toLanUrl(
+  url: string,
+  localOverride = isLocalPreviewUrl(url)
+): { url: string; replaced: boolean } {
+  const ip = localOverride && getLanIp()
   if (!ip) return { url, replaced: false }
   const target = new URL(url)
   target.hostname = ip
   return { url: target.href, replaced: true }
 }
 
-export async function buildMobilePreviewQr(req: {
-  url: string
-  appId?: string
-  useLanIp?: boolean
-}): Promise<PreviewQrResult> {
+export async function buildMobilePreviewQr(
+  req: {
+    url: string
+    appId?: string
+    useLanIp?: boolean
+  },
+  rustSidecar?: RustSidecarClient
+): Promise<PreviewQrResult> {
   const warnings: string[] = []
   let target = req.url
+  const localPreview =
+    (
+      await rustSidecar?.tryRequest<{ local: boolean }>('url.is_local_preview', {
+        url: req.url
+      })
+    )?.local ?? isLocalPreviewUrl(req.url)
   if (req.useLanIp) {
-    const r = toLanUrl(target)
+    const r = toLanUrl(target, localPreview)
     target = r.url
-    if (!r.replaced && isLocalPreviewUrl(req.url))
+    if (!r.replaced && localPreview)
       warnings.push('no LAN IPv4 address found; phone cannot reach localhost')
-  } else if (isLocalPreviewUrl(target)) {
+  } else if (localPreview) {
     warnings.push('localhost is not reachable from a phone; enable "Replace localhost with LAN IP"')
   }
   const schema = buildMobilePreviewSchema(target, req.appId)

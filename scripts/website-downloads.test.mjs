@@ -9,6 +9,38 @@ const links = new Map(
   [...html.matchAll(/data-asset="([^"]+)"\s+href="([^"]+)"/g)].map(([, key, href]) => [key, href])
 )
 
+test('the website, desktop app and MCP installer point to the same release', () => {
+  const version = JSON.parse(readFileSync(new URL('../package.json', import.meta.url))).version
+  const bridge = JSON.parse(
+    readFileSync(new URL('../packages/larto-mcp/package.json', import.meta.url))
+  )
+  assert.equal(bridge.version, version)
+  assert.ok(script.includes(`var SITE_VERSION = '${version}'`))
+  assert.ok(html.includes(`script.js?v=${version}`))
+  assert.ok(html.includes(`npx --yes larto-mcp@${version} install cursor`))
+  const releases = 'https://github.com/ihopefulChina/Larto/releases'
+  assert.ok(html.includes(`href="${releases}/tag/v${version}"`))
+  const expected = {
+    'mac-arm64-dmg': 'mac-arm64.dmg',
+    'mac-arm64-zip': 'mac-arm64.zip',
+    'mac-x64-dmg': 'mac-x64.dmg',
+    'mac-x64-zip': 'mac-x64.zip',
+    'windows-x64-setup': 'windows-x64-setup.exe',
+    'windows-x64-portable': 'windows-x64-portable.exe',
+    'windows-x64-zip': 'windows-x64.zip',
+    'linux-x64-appimage': 'linux-x64.AppImage',
+    'linux-x64-deb': 'linux-x64.deb',
+    'linux-x64-rpm': 'linux-x64.rpm',
+    'linux-x64-targz': 'linux-x64.tar.gz'
+  }
+  const base = `${releases}/download/v${version}`
+  assert.equal(links.size, Object.keys(expected).length + 1)
+  for (const [key, suffix] of Object.entries(expected)) {
+    assert.equal(links.get(key), `${base}/Larto-${version}-${suffix}`)
+  }
+  assert.equal(links.get('checksums'), `${base}/SHA256SUMS.txt`)
+})
+
 async function offlineDownload(platform, architecture, bitness, userAgent = '') {
   const primary = {}
   runInNewContext(script, {

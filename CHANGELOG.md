@@ -4,6 +4,21 @@
 
 ## [Unreleased]
 
+## [0.3.0] — 2026-12-22
+
+Larto 现在为 macOS Apple Silicon、Intel Mac、Windows x64 和 Linux x64 随包提供 Rust 辅助进程。升级时无需安装 Rust，也无需迁移原有设置或重配 MCP 客户端。
+
+### 本次更新
+
+- 设置、地址历史和文件日志由 Rust 处理。账号资料与加密后的 Cookie 仍使用原有 v1 文件，切换租户时一起写入，退出时一并清空。
+- Electron 继续通过 `safeStorage` 加解密 Cookie。系统没有受保护的存储后端时，新会话仅在当前进程内有效。账号和租户资料仍是明文。
+- Rust 负责组装 Passport 与 OpenAPI 的请求参数。实际登录、网络请求、代理和 JSAPI 鉴权仍由 Electron 处理。
+- 本机 MCP 服务保留原有的 18 个工具、HTTP 地址和 stdio 桥。Rust 服务异常退出时，TypeScript 在同一端口接管新请求。中断的工具调用不会自动重放，重试前请检查页面状态。
+
+### 安装与验收范围
+
+下载后请核对同一版本的 `SHA256SUMS.txt`。macOS 应用仅做 ad-hoc 签名，未经 Apple 公证。Windows 和 Linux 软件包未签名。真实飞书与 Lark 账号的登录恢复、租户切换、JSAPI 鉴权、系统密钥环和安装升级仍待 UAT。
+
 ## [0.2.2] — 2026-12-03
 
 本次补丁修复了 macOS 偶发启动空白、页面身份接管失效，以及自动化操作提前返回成功等问题。
@@ -283,6 +298,7 @@
 - 本版本为 **ad-hoc 签名、未公证**。首次打开需在「系统设置 → 隐私与安全性」选择「仍要打开」；若提示「已损坏」，执行 `xattr -dr com.apple.quarantine /Applications/Larto.app` 后重试。macOS 上 electron-updater 的静默安装需要 Developer ID 签名，因此应用内更新会跳转下载页。
 - 仅 macOS 13+ Apple Silicon（arm64）。不做 Intel / Windows / 小程序等其它模块。
 
+[0.3.0]: https://github.com/ihopefulChina/Larto/releases/tag/v0.3.0
 [0.2.2]: https://github.com/ihopefulChina/Larto/releases/tag/v0.2.2
 [0.1.8]: https://github.com/ihopefulChina/Larto/releases/tag/v0.1.8
 [0.1.7]: https://github.com/ihopefulChina/Larto/releases/tag/v0.1.7

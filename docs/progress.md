@@ -2,6 +2,13 @@
 
 按时间倒序追加。每条写清：做了什么、怎么验证的、结论、遗留。不要写账号/租户/密钥。
 
+## 2026-12-22 — 主窗口尺寸计算跨平台验证通过
+
+- **提交与本机复验**。[56c2962](https://github.com/ihopefulChina/Larto/commit/56c296222d7035fb4b129e4d38f8161f98d569bb) 已推送到 `main`。34 项专项测试、Rust 格式和 45 项测试、双架构 sidecar 构建与 RPC、Prettier、类型检查、268 项 Vitest、36 项 Node 测试、应用构建及 49 项 E2E 均通过。
+- **[三平台 CI](https://github.com/ihopefulChina/Larto/actions/runs/50971323844)**。macOS arm64、Intel x64、Windows x64 和 Linux x64 各通过 14 项窗口测试。四端应用日志均确认加载 Rust 窗口尺寸表，二维码、Rust MCP 和截图检查通过。Apple Silicon 的桌面 E2E 还验证了多次切机和缩放只请求一次 `window.sizes`。
+- **[发布包 smoke](https://github.com/ihopefulChina/Larto/actions/runs/50971333550)**。四个原生运行器分别解压对应的 ZIP 或 tar.gz，确认包内二进制覆盖 28 个机型和 6 档缩放。应用启动、截图和退出检查均通过，四份截图均已上传。macOS 9 项、Windows 5 项、Linux 5 项产物通过清单检查。
+- **发布边界**。两条工作流均在首次运行通过。`verify-npm`、`publish-release`、`publish-mcp` 均跳过。未打标签或发布。实体多屏切换、不同显示缩放下的实际窗口边框、真实飞书登录与 JSAPI、安装升级和正式签名仍待 UAT。
+
 ## 2026-12-22 — 主窗口目标尺寸和最小尺寸迁入 Rust
 
 - **范围**。评估窗口尺寸、JSAPI 路由、登录入口、更新和代理策略后，优先复用已有机型目录。空参 `window.sizes` 一次生成 28 个机型 × 6 档缩放的尺寸表。启动时并行读取，全表比对后同步用于首次打开、切机和缩放。Electron 保留工作区裁剪、原生边框、已有窗口恢复、全屏和最大化处理。未新增公开 IPC，未向 Rust 发送屏幕或窗口位置。

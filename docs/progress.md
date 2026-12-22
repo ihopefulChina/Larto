@@ -2,6 +2,14 @@
 
 按时间倒序追加。每条写清：做了什么、怎么验证的、结论、遗留。不要写账号/租户/密钥。
 
+## 2026-12-22 — 手机预览链接和 LAN 替换迁入 Rust
+
+- **实现**。新增普通 sidecar RPC `preview.mobile`，在一次请求中判断本机地址、替换主机名、编码链接并选择提示。修正 Rust 对 `localhost..` 的误判。Electron 按需读取一次网卡，逐项核对链接和提示，异常或不一致时整体回退 TypeScript。二维码绘制、复制、PC 推送和公开 IPC 保持原样。
+- **回归**。53 项相关测试通过，覆盖 IPv4、IPv6、子域、端口、中文、查询、片段、可选 appId、禁用和缺少 LAN、无效响应与真实二进制对照。PC 测试在传输边界拦截请求，验证原始 URL、单次 PUT、未登录和切换账号或环境时不发包、失败不唤起客户端。未模拟成功响应。
+- **本机验证**。Rust 格式和 42 项测试、双架构 sidecar 构建与 RPC、Prettier、类型检查、258 项 Vitest、36 项 Node 测试和应用构建通过。启用与禁用 sidecar 各通过 48 项 E2E。另用当前二进制、缺少方法的旧二进制和纯 TypeScript 生成同一测试地址的二维码，三份 240×240 PNG 的 SHA-256 一致，macOS Core Image 离线解码均还原预期链接。
+- **应用 smoke**。开发构建启用与禁用 sidecar 均通过 shell IPC 生成二维码。macOS arm64 原生和 x64（Rosetta）临时签名 ZIP 解压后通过签名完整性、包内 RPC、二维码 IPC、Rust MCP、截图与退出检查。两份应用日志均记录了 `preview.mobile` 调用，未出现测试链接。Clippy 仅报告已有的两处设备构造函数参数过多提示。
+- **边界**。原生 Intel、Windows、Linux、正式签名、真实飞书手机扫码及局域网可达性、PC 推送成功后唤起、登录与 JSAPI 仍待 UAT。未触发远端 CI、未发布。
+
 ## 2026-12-22 — 设备预设、视口与 UA 跨平台验证通过
 
 - **提交与本机复验**。[6a33809](https://github.com/ihopefulChina/Larto/commit/6a3380930a25648c866c6b26115cb2ebeb787eca) 已推送到 `main`。提交前 69 项相关用例、Rust 格式与 37 项测试、双架构 sidecar 检查、格式、类型、237 项 Vitest、36 项 Node 测试、构建和 48 项 E2E 均通过。

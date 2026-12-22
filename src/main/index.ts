@@ -1,10 +1,16 @@
 import { cpSync, existsSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
-import { app, BrowserWindow, dialog, protocol } from 'electron'
-import { APP_ID, APP_NAME, REMOTE_DEBUGGING_PORT, URL_SCHEME } from '@shared/constants'
+import { app, BrowserWindow, dialog, nativeImage, protocol } from 'electron'
+import {
+  APP_ID,
+  APP_NAME,
+  REMOTE_DEBUGGING_PORT,
+  URL_SCHEME,
+  buildMobilePreviewSchema
+} from '@shared/constants'
 import { resolveLanguage } from '@shared/i18n'
-import type { ShellCommand } from '@shared/ipc'
+import type { PreviewQrResult, ShellCommand } from '@shared/ipc'
 import {
   MAX_URL_LENGTH,
   DEFAULT_SETTINGS,
@@ -498,6 +504,24 @@ async function bootstrap(): Promise<void> {
         if (!valid) return finish(false, 'unexpected guest document')
       } catch {
         return finish(false, 'could not verify guest document')
+      }
+      // Exercise the shell preload and QR renderer without depending on the runner's network.
+      try {
+        const url = 'http://localhost:5173/demo?x=1+2#tab'
+        const qr = (await win.webContents.executeJavaScript(
+          `window.larto.invoke('preview:mobileQr', ${JSON.stringify({ url, useLanIp: false })})`
+        )) as PreviewQrResult
+        const { width, height } = nativeImage.createFromDataURL(qr.dataUrl).getSize()
+        if (
+          qr.schema !== buildMobilePreviewSchema(url) ||
+          qr.warnings.length !== 1 ||
+          width !== 240 ||
+          height !== 240
+        )
+          return finish(false, 'unexpected mobile preview QR')
+        log.info('mobile preview QR passed')
+      } catch {
+        return finish(false, 'could not verify mobile preview QR')
       }
       if (process.env.LARTO_SMOKE_RUST_MCP === '1') {
         await mcpReady

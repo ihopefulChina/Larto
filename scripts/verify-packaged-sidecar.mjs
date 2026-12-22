@@ -107,6 +107,20 @@ try {
   const cases = [
     ['url.normalize', { input: 'localhost:17331' }, { url: 'http://localhost:17331' }],
     [
+      'preview.mobile',
+      {
+        url: 'http://[::1]:5173/demo?x=1+2#tab',
+        useLanIp: true,
+        lanIp: '192.0.2.10',
+        appId: 'cli_preview'
+      },
+      {
+        schema:
+          'lark://client/web?isDev=1&url=http%3A%2F%2F192.0.2.10%3A5173%2Fdemo%3Fx%3D1%2B2%23tab&app_id=cli_preview',
+        warnings: []
+      }
+    ],
+    [
       'http.prepare',
       {
         version: 'test',
@@ -184,7 +198,7 @@ try {
   console.log('Verified isolated account record save, load and clear')
   assert.equal(readFileSync(join(dir, 'settings.json'), 'utf8'), contents)
   assert.equal(readFileSync(join(dir, 'logs', 'main.log'), 'utf8'), line)
-  console.log(`Verified sidecar JSON-RPC, HTTP/OpenAPI and storage: ${executable}`)
+  console.log(`Verified sidecar JSON-RPC, mobile preview, HTTP/OpenAPI and storage: ${executable}`)
   await verifyMcp()
 } finally {
   rmSync(dir, { recursive: true, force: true })

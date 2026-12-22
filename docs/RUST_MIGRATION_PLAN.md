@@ -41,6 +41,7 @@ cargo fmt --manifest-path rust/Cargo.toml -- --check
 | `url.normalize` | `{ input }` | `{ url }` |
 | `url.display` | `{ url }` | `{ url }` |
 | `url.is_local_preview` | `{ url }` | `{ local }` |
+| `preview.mobile` | `{ url, appId?, useLanIp?, lanIp? }`，`lanIp` 仅接受 IPv4 | `{ schema, warnings }` |
 | `url.guest_hash_mode` | `{ url }` | `{ mode }` |
 | `url.parse_opdev` | `{ url }` | `{ url }` |
 | `mock.normalize_rules` | `{ rules }` | `{ rules }` |
@@ -56,7 +57,7 @@ cargo fmt --manifest-path rust/Cargo.toml -- --check
 
 标准错误码使用 `-32700`、`-32600`、`-32601` 和 `-32602`。`config`、`requestAuthCode`、`requestAccess` 始终绕过 Mock 规则。
 
-Electron 主进程暂时保留 TypeScript fallback，先用相同 fixture 做结果对比。当前 client 已接入设置 IPC 的规范化、地址历史更新/清空、冷启动 deep-link 解析和手机预览本机判断。`src/preload/guest.ts` 的同步 Mock 回调继续使用 TypeScript，避免改变 JSAPI 回调时序。此阶段不迁移 Cookie、safeStorage 或登录协议。
+Electron 主进程暂时保留 TypeScript fallback，先用相同 fixture 做结果对比。当前 client 已接入设置 IPC 的规范化、地址历史更新/清空、冷启动 deep-link 解析和手机预览链接生成。`src/preload/guest.ts` 的同步 Mock 回调继续使用 TypeScript，避免改变 JSAPI 回调时序。此阶段不迁移 Cookie、safeStorage 或登录协议。
 
 开发时可用 `LARTO_RUST_SIDECAR=/absolute/path/to/larto-sidecar` 指定程序，也可使用 `rust/target/{debug,release}` 的本机构建。设置 `LARTO_DISABLE_RUST_SIDECAR=1` 可停用。已打包应用只从自身资源目录启动当前架构的程序，缺失、进程退出或请求超时时保留 TypeScript 回退。
 
@@ -91,8 +92,8 @@ Electron 主进程暂时保留 TypeScript fallback，先用相同 fixture 做结
 
 ## 剩余能力的优先级
 
-1. **本轮已接入设备预设**。已有 Rust 目录可复用，能用全量数据和首屏行为验证，且无需传递账号或网页数据。
-2. **下一候选为手机预览**。`src/main/preview.ts` 已把本机地址判断交给 sidecar。可继续迁移 LAN 主机替换、预览链接编码及警告选择，先对照 IPv6、端口、查询参数和片段的编码行为。主机保留网卡枚举、二维码绘制和实际推送。
+1. **已接入设备预设**。已有 Rust 目录可复用，能用全量数据和首屏行为验证，且无需传递账号或网页数据。
+2. **已接入手机预览**。`preview.mobile` 在一次请求内处理本机判断、LAN 主机替换、表单编码和提示选择。Electron 保留网卡枚举、完整结果校验、TypeScript 回退、二维码绘制和独立的 PC 推送。包内 RPC 检查覆盖 IPv6 替换与参数编码，应用 smoke 通过 shell IPC 检查链接、提示和 PNG 尺寸。
 3. **暂缓单独迁移更新策略**。`src/main/updater.ts` 的平台与安装格式判断可独立测试，但需依赖宿主的签名与安装状态，单独调用 RPC 收益有限。
 
 真实扫码登录、运行中的 Cookie/session、JSAPI preload 注入、Chromium DevTools 停靠、CDP 命令执行、Electron 权限策略、更新安装和发布打包继续由宿主负责。真实飞书与原生平台验收另行记录。

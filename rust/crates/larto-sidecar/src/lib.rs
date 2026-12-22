@@ -4,7 +4,7 @@
 //! written to stdout per line. Logs must stay off stdout so an Electron host can
 //! parse the stream safely.
 
-use larto_core::{devices, http, jsapi, mock_rules, settings, url};
+use larto_core::{devices, http, jsapi, mock_rules, preview, settings, url};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use std::path::Path;
@@ -191,6 +191,13 @@ fn dispatch_method(
                     .expect("device profiles are serializable"),
             )
         }
+        "preview.mobile" => {
+            params_object(params)?;
+            let request = serde_json::from_value(params.clone())
+                .map_err(|_| DispatchError::invalid_params("invalid mobile preview parameters"))?;
+            Ok(serde_json::to_value(preview::mobile(request))
+                .expect("mobile preview is serializable"))
+        }
         "http.prepare" | "openapi.prepare" => {
             // Do not echo a malformed parameter (it may contain private data).
             let invalid = |_| DispatchError::invalid_params("invalid request parameters");
@@ -346,6 +353,39 @@ mod tests {
                 .unwrap();
             assert_eq!(response(&result)["error"]["code"], -32602);
             assert!(!result.contains("unexpected"));
+        }
+    }
+
+    #[test]
+    fn mobile_preview_uses_only_the_supplied_ipv4() {
+        let output = handle_line(&request(1, "preview.mobile", json!({
+            "url": "http://app.localhost:3000", "appId": "cli", "useLanIp": true, "lanIp": "192.0.2.10"
+        }))).unwrap().unwrap();
+        assert_eq!(
+            response(&output)["result"],
+            json!({
+                "schema": "lark://client/web?isDev=1&url=http%3A%2F%2F192.0.2.10%3A3000%2F&app_id=cli",
+                "warnings": []
+            })
+        );
+    }
+
+    #[test]
+    fn mobile_preview_rejects_invalid_parameters_without_echoing_them() {
+        for params in [
+            json!({}),
+            json!(["private", null, true, null]),
+            json!({"url": "private", "lanIp": "::1"}),
+            json!({"url": "private", "lanIp": "192.0.2.1:3000"}),
+            json!({"url": "private", "useLanIp": "1"}),
+            json!({"url": "private", "appId": {}}),
+            json!({"url": "private", "cookie": "private"}),
+        ] {
+            let output = handle_line(&request(1, "preview.mobile", params))
+                .unwrap()
+                .unwrap();
+            assert_eq!(response(&output)["error"]["code"], -32602);
+            assert!(!output.contains("private"));
         }
     }
 

@@ -1,4 +1,4 @@
-use url::Url;
+use url::{Host, Url};
 
 use crate::settings::MAX_URL_LENGTH;
 
@@ -40,25 +40,23 @@ pub fn normalize_url(input: &str) -> Option<String> {
 }
 
 pub fn is_local_preview_url(raw: &str) -> bool {
-    let Ok(url) = Url::parse(raw) else {
-        return false;
-    };
+    local_preview_url(raw).is_some()
+}
+
+pub(crate) fn local_preview_url(raw: &str) -> Option<Url> {
+    let url = Url::parse(raw).ok()?;
     if !matches!(url.scheme(), "http" | "https") {
-        return false;
+        return None;
     }
-    let host = url
-        .host_str()
-        .unwrap_or("")
-        .trim_end_matches('.')
-        .to_ascii_lowercase();
-    host == "localhost"
-        || host.ends_with(".localhost")
-        || host == "0.0.0.0"
-        || host == "[::1]"
-        || host == "[::]"
-        || host.split('.').count() == 4
-            && host.split('.').all(|part| part.parse::<u8>().is_ok())
-            && host.split('.').next().unwrap() == "127"
+    let local = match url.host()? {
+        Host::Domain(host) => {
+            let host = host.strip_suffix('.').unwrap_or(host);
+            host == "localhost" || host.ends_with(".localhost")
+        }
+        Host::Ipv4(ip) => ip.is_loopback() || ip.is_unspecified(),
+        Host::Ipv6(ip) => ip.is_loopback() || ip.is_unspecified(),
+    };
+    local.then_some(url)
 }
 
 pub fn is_default_page(raw: &str) -> bool {
@@ -138,6 +136,10 @@ mod tests {
     fn recognizes_preview_hosts_and_hidden_default_pages() {
         assert!(is_local_preview_url("http://127.0.0.1:3000"));
         assert!(is_local_preview_url("http://foo.localhost/x"));
+        assert!(is_local_preview_url("https://SUB.LOCALHOST.:443"));
+        assert!(is_local_preview_url("http://127.1"));
+        assert!(!is_local_preview_url("http://localhost.."));
+        assert!(!is_local_preview_url("file://localhost/x"));
         assert!(is_local_preview_url("http://[::1]:5173/"));
         assert!(is_local_preview_url("http://[::]/"));
         assert!(!is_local_preview_url("https://127.example.com"));

@@ -25,7 +25,7 @@ Electron 44 · electron-vite 5 · React 19 · TypeScript 5.9（strict）· zusta
 │ openapi.ts    JSAPI 签名校验、requestAuthCode、requestAccess(+confirm)、PC 预览推送 │
 │ consent.ts    requestAccess 授权确认：主进程等待 shell 弹窗的决定    │
 │ jsapi-backend.ts  `main` 类 JSAPI（剪贴板/网关 IP/定位/鉴权）       │
-│ preview.ts    二维码生成（qrcode）、localhost→LAN、lark:// schema    │
+│ preview.ts    网卡选择、预览链接校验和回退、二维码绘制、PC 推送      │
 │ updater.ts    electron-updater（GitHub Releases）状态机             │
 │ proxy.ts      default/guest/login/updater Session 的统一代理策略    │
 │ permissions.ts guest 按来源授权策略（敏感能力询问、未知能力拒绝）   │
@@ -121,6 +121,12 @@ Rust 绑定成功后在私有管道发送 `mcp.ready`。随后只通过 `mcp.gue
 **stdio 桥（`packages/larto-mcp`，npm）**：面向只支持 stdio 的客户端与“由 AI 调用工具时拉起应用”的场景。`bin.mjs` 只启动 stdin 处理；`server.mjs` 在本地响应 `initialize`、`ping`、`tools/list` 与空资源/提示词列表，后台连接、枚举、重连和通知都不会探测或拉起应用。`src/tools.json` 保存完整的公开工具目录；`tests/mcp.test.ts` 启动隔离的真实 `McpService` HTTP 服务，严格比对目录与 `tools/list` 全量响应，防止工具参数漂移。变更工具后可通过 `LARTO_UPDATE_MCP_TOOLS=1 pnpm exec vitest run tests/mcp.test.ts -t 'complete HTTP tools/list'` 重新生成，再格式化目录文件。Rust 通过 `include_str!` 嵌入同一份目录，变更后需重新构建 sidecar，再设置 `LARTO_TEST_SIDECAR` 指向新程序执行双路径测试。
 
 只有具备请求 id 的已知 `tools/call` 才执行 `ensureApp()`：`GET /health` 不通则按系统尝试启动已安装应用——macOS 用 bundle id，Windows 查 LocalAppData/Program Files 与 PATH，Linux 查常见 bin/opt 路径与 PATH；非标准或 portable 位置可用 `LARTO_PATH` 明确指定。随后轮询到 `guest.attached`（45 s 超时）；`--no-launch` 时只报告应用未运行，握手和工具发现仍可正常完成。同一个桥里的并发工具请求共享一次启动操作，失败会逐个回复请求 id，下一次显式调用可以重试。工具调用再由 `bridge.mjs` 转发到无会话的 `/mcp`，将 SSE/JSON 响应逐条写回 stdout（诊断只走 stderr）。桥跟踪每个请求 id：SSE 中断、空/非 JSON/未完成响应与超时都会为尚未完成的请求返回一次 `-32000`，通知保持静默。`install <cursor|claude-code|claude-desktop|codex>` 合并写入对应客户端配置，统一注册 `npx --yes larto-mcp@latest`。桥只内置公开工具描述，不缓存应用状态、不持有凭证；升级桌面安装包不会替换客户端固定的旧 npm 包或本地桥脚本，需同步更新入口。
+
+### 2.9 手机和 PC 预览
+
+手机页通过 `preview:mobileQr` 传入原始地址。仅当用户启用替换且 HTTP(S) 地址指向本机时，主进程读取一次网卡，选取首个非内部 IPv4。普通 sidecar 的 `preview.mobile` 检查主机名、替换地址、选择提示并生成 `lark://client/web` 链接。未替换时保留原始 URL。TypeScript 用同一份输入核对完整链接和提示，RPC 不可用或不一致时采用本地结果。主进程只绘制一次 240×240 PNG，复制文本沿用同一链接。
+
+PC 页通过 `preview:pushPc` 提交原始 URL。主进程在发送前和返回后检查当前环境与 Cookie，推送成功且会话仍有效才打开 `lark://client/open`。手机页的 LAN 选项和预览链接不参与 PC 推送。
 
 ## 3. 安全模型
 

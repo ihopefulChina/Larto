@@ -1,7 +1,8 @@
+import { isDeepStrictEqual } from 'node:util'
 import QRCode from 'qrcode'
 import { isLocalPreviewUrl } from '@shared/url'
 import { LARK_OPEN_SCHEMA, buildMobilePreviewSchema } from '@shared/constants'
-import type { PreviewQrResult } from '@shared/ipc'
+import type { IpcArgs, PreviewQrResult } from '@shared/ipc'
 import { shell } from 'electron'
 import type { AccountService } from './account'
 import type { SettingsStore } from './store'
@@ -9,43 +10,65 @@ import { getLanIp } from './jsapi-backend'
 import { pushPcPreview } from './openapi'
 import type { RustSidecarClient } from './rust-sidecar'
 
-/** Replaces localhost/127.0.0.1 with the machine's LAN IP so a phone can reach the dev server. */
+type MobileRequest = IpcArgs<'preview:mobileQr'>[0]
+type MobilePreview = Pick<PreviewQrResult, 'schema' | 'warnings'>
+type PreviewClient = Pick<RustSidecarClient, 'request'>
+
 export function toLanUrl(
   url: string,
-  localOverride = isLocalPreviewUrl(url)
+  local = isLocalPreviewUrl(url),
+  ip = local ? getLanIp() : null
 ): { url: string; replaced: boolean } {
-  const ip = localOverride && getLanIp()
-  if (!ip) return { url, replaced: false }
+  if (!local || !ip) return { url, replaced: false }
   const target = new URL(url)
   target.hostname = ip
   return { url: target.href, replaced: true }
 }
 
-export async function buildMobilePreviewQr(
-  req: {
-    url: string
-    appId?: string
-    useLanIp?: boolean
-  },
-  rustSidecar?: RustSidecarClient
-): Promise<PreviewQrResult> {
+export async function prepareMobilePreview(
+  { url, appId, useLanIp = false }: MobileRequest,
+  client?: PreviewClient
+): Promise<MobilePreview> {
+  // Both implementations must see the same interface, even if the network changes mid-RPC.
+  const local = isLocalPreviewUrl(url)
+  const lanIp = useLanIp && local ? getLanIp() : null
+  const target = toLanUrl(url, local, lanIp)
   const warnings: string[] = []
-  let target = req.url
-  const localPreview =
-    (
-      await rustSidecar?.tryRequest<{ local: boolean }>('url.is_local_preview', {
-        url: req.url
-      })
-    )?.local ?? isLocalPreviewUrl(req.url)
-  if (req.useLanIp) {
-    const r = toLanUrl(target, localPreview)
-    target = r.url
-    if (!r.replaced && localPreview)
-      warnings.push('no LAN IPv4 address found; phone cannot reach localhost')
-  } else if (localPreview) {
-    warnings.push('localhost is not reachable from a phone; enable "Replace localhost with LAN IP"')
+  if (local && !target.replaced) {
+    warnings.push(
+      useLanIp
+        ? 'no LAN IPv4 address found; phone cannot reach localhost'
+        : 'localhost is not reachable from a phone; enable "Replace localhost with LAN IP"'
+    )
   }
-  const schema = buildMobilePreviewSchema(target, req.appId)
+  const fallback = { schema: buildMobilePreviewSchema(target.url, appId), warnings }
+  if (
+    client &&
+    typeof url === 'string' &&
+    typeof useLanIp === 'boolean' &&
+    (appId === undefined || typeof appId === 'string')
+  ) {
+    try {
+      const preview = await client.request<MobilePreview>('preview.mobile', {
+        url,
+        useLanIp,
+        ...(appId ? { appId } : {}),
+        ...(lanIp ? { lanIp } : {})
+      })
+      // Pin the entire link and warnings before encoding a scannable destination.
+      if (isDeepStrictEqual(preview, fallback)) return preview
+    } catch {
+      // Missing method, timeout or process exit. URLs and RPC errors may carry private data.
+    }
+  }
+  return fallback
+}
+
+export async function buildMobilePreviewQr(
+  req: MobileRequest,
+  rustSidecar?: PreviewClient
+): Promise<PreviewQrResult> {
+  const { schema, warnings } = await prepareMobilePreview(req, rustSidecar)
   // Official layout: 240×240 canvas with a 200×200 code. `margin` is in modules; 4 modules ≈ 20px at this size.
   const dataUrl = await QRCode.toDataURL(schema, {
     width: 240,

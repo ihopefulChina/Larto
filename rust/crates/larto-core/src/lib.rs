@@ -9,5 +9,6 @@ pub mod devices;
 pub mod http;
 pub mod jsapi;
 pub mod mock_rules;
+pub mod preview;
 pub mod settings;
 pub mod url;

@@ -1,14 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { WebviewTag } from 'electron'
 import { ENV_ENDPOINTS } from '@shared/constants'
 import {
   ZOOM_LEVELS,
-  buildUserAgent,
   clampPcSize,
   cssViewportFromVisualBox,
   deviceCornerRadius,
-  findDevice,
-  guestViewport,
+  findDeviceProfile,
   zoomScale
 } from '@shared/devices'
 import { attachJsapiHost } from '@/jsapi/host'
@@ -32,12 +30,10 @@ export function Simulator({ columnWidth }: { columnWidth?: number }) {
   const setSetting = useApp((s) => s.setSetting)
   const toast = useApp((s) => s.toast)
   const t = useT()
-  const device = useMemo(() => findDevice(settings.deviceId), [settings.deviceId])
+  const profiles = useApp((s) => s.deviceProfiles)
+  const { device, userAgents } = findDeviceProfile(profiles, settings.deviceId)
   const zoom = ZOOM_LEVELS.includes(settings.zoom) ? settings.zoom : 100
-  const ua = useMemo(
-    () => buildUserAgent(device, lang === 'zh-CN' ? 'zh_CN' : 'en_US'),
-    [device, lang]
-  )
+  const ua = userAgents[lang]
   const webviewRef = useRef<WebviewTag>(null)
   const boxRef = useRef<HTMLDivElement>(null)
   const isPc = device.platform === 'pc'
@@ -114,14 +110,13 @@ export function Simulator({ columnWidth }: { columnWidth?: number }) {
             currentSettings.language
           ])
           if (currentKey !== beforeKey) continue
-          const current = findDevice(currentSettings.deviceId)
-          wv.setUserAgent(
-            buildUserAgent(current, useApp.getState().lang === 'zh-CN' ? 'zh_CN' : 'en_US')
-          )
+          const profile = findDeviceProfile(profiles, currentSettings.deviceId)
+          const current = profile.device
+          wv.setUserAgent(profile.userAgents[useApp.getState().lang])
           let initialViewport =
             current.platform === 'pc' && currentSettings.pcViewport
               ? currentSettings.pcViewport
-              : guestViewport(current)
+              : profile.viewport
           if (current.platform === 'pc' && !currentSettings.pcViewport) {
             // Adaptive PC fills its rendered box, which is often much smaller than the preset's
             // nominal 900×866. Measure it before allowing the real page's first script to run.
@@ -246,7 +241,7 @@ export function Simulator({ columnWidth }: { columnWidth?: number }) {
       wv.removeEventListener('did-fail-load', onFail)
       sim.setWebview(null, null)
     }
-  }, [attachRetry])
+  }, [attachRetry, profiles])
 
   /**
    * Background emulation updates are single-flight with a latest-value queue. A raw
@@ -282,11 +277,11 @@ export function Simulator({ columnWidth }: { columnWidth?: number }) {
 
   const queuePcEmulation = useCallback(
     (size: { width: number; height: number }) => {
-      if (findDevice(useApp.getState().settings.deviceId).platform !== 'pc') return
+      if (!isPc || useApp.getState().settings.deviceId !== device.id) return
       pcPreviewQueue.current = { deviceId: device.id, size }
       void drainPcPreviews()
     },
-    [device.id, drainPcPreviews]
+    [device.id, isPc, drainPcPreviews]
   )
 
   const previewPcViewport = useCallback(
@@ -669,7 +664,7 @@ function PcSizeFields({
   onFit: () => void
 }) {
   const t = useT()
-  const device = findDevice(useApp((s) => s.settings.deviceId))
+  const device = useApp((s) => findDeviceProfile(s.deviceProfiles, s.settings.deviceId).device)
   const shown = fallback
   const [w, setW] = useState(String(shown.width))
   const [h, setH] = useState(String(shown.height))

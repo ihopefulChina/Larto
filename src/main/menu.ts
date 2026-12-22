@@ -5,7 +5,7 @@ import {
   OFFICIAL_TOOL_DOCS_URL,
   WEBSITE_URL
 } from '@shared/constants'
-import { DEVICES, ZOOM_LEVELS } from '@shared/devices'
+import { ZOOM_LEVELS, type DeviceProfile } from '@shared/devices'
 import { translate, type I18nKey } from '@shared/i18n'
 import type { ShellCommand } from '@shared/ipc'
 import type { Language, ResolvedLanguage, ThemeMode } from '@shared/settings'
@@ -15,6 +15,7 @@ import type { UpdaterService } from './updater'
 import { getMainWindow } from './window'
 
 export interface MenuDeps {
+  deviceProfiles: readonly DeviceProfile[]
   settings: SettingsStore
   updater: UpdaterService
   getLang: () => ResolvedLanguage
@@ -170,7 +171,7 @@ export function createMenuTemplate(
         { type: 'separator' },
         {
           label: t('menu.device'),
-          submenu: DEVICES.map((d) => ({
+          submenu: deps.deviceProfiles.map(({ device: d }) => ({
             label: d.name,
             type: 'radio' as const,
             checked: s.deviceId === d.id,

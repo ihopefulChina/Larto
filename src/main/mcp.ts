@@ -397,7 +397,7 @@ export class McpService {
       },
       async () =>
         text(
-          DEVICES.map((d) => ({
+          guestManager.deviceProfiles.map(({ device: d }) => ({
             id: d.id,
             name: d.name,
             width: d.width,

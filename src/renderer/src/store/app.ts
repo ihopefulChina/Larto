@@ -1,6 +1,7 @@
 import { useCallback, useLayoutEffect, type RefObject } from 'react'
 import { create } from 'zustand'
 import type { AccountState } from '@shared/account'
+import { LOCAL_DEVICE_PROFILES, type DeviceProfile } from '@shared/devices'
 import { rectsOverlap } from '@shared/ide-split'
 import { resolveLanguage, translate, type I18nKey } from '@shared/i18n'
 import type {
@@ -23,6 +24,7 @@ export type ModalId =
 
 interface AppState {
   ready: boolean
+  deviceProfiles: readonly DeviceProfile[]
   settings: Settings
   dark: boolean
   lang: ResolvedLanguage
@@ -63,6 +65,7 @@ const systemLocale = navigator.language
 
 export const useApp = create<AppState>((set, get) => ({
   ready: false,
+  deviceProfiles: LOCAL_DEVICE_PROFILES,
   settings: DEFAULT_SETTINGS,
   dark: matchMedia('(prefers-color-scheme: dark)').matches,
   lang: resolveLanguage('system', systemLocale),
@@ -123,17 +126,19 @@ export const useApp = create<AppState>((set, get) => ({
             get().openModal('update')
         })
         subscribe('jsapi:consent', (consent) => set({ consent, modal: 'consent' }))
-        const [settings, theme, account, update, info, mcp] = await Promise.all([
+        const [settings, theme, account, update, info, mcp, deviceProfiles] = await Promise.all([
           invoke('settings:get'),
           invoke('theme:resolve'),
           invoke('account:getState'),
           invoke('update:getState'),
           invoke('app:getInfo'),
-          invoke('mcp:getStatus')
+          invoke('mcp:getStatus'),
+          invoke('devices:profiles')
         ])
         const current = get()
         const initialSettings = seen.has('settings:changed') ? current.settings : settings
         set({
+          deviceProfiles,
           settings: initialSettings,
           dark: seen.has('theme:changed') ? current.dark : theme.dark,
           lang: resolveLanguage(initialSettings.language, systemLocale),

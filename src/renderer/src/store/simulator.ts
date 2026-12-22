@@ -1,11 +1,6 @@
 import { create } from 'zustand'
 import type { WebviewTag } from 'electron'
-import {
-  buildUserAgent,
-  cssViewportFromVisualBox,
-  findDevice,
-  guestViewport
-} from '@shared/devices'
+import { cssViewportFromVisualBox, findDeviceProfile, type DeviceProfile } from '@shared/devices'
 import { translate } from '@shared/i18n'
 import { invoke } from '@/lib/bridge'
 import { afterLayout } from '@/lib/layout'
@@ -149,7 +144,7 @@ let pendingUrl: string | null = null
 let deviceChangeGeneration = 0
 let activeDeviceChange: { generation: number; deviceId: string; requestId?: string } | null = null
 
-function resolveDeviceViewport(device: ReturnType<typeof findDevice>): {
+function resolveDeviceViewport({ device, viewport }: DeviceProfile): {
   width: number
   height: number
 } {
@@ -161,7 +156,7 @@ function resolveDeviceViewport(device: ReturnType<typeof findDevice>): {
   if (rect && rect.width >= 50 && rect.height >= 50) {
     return cssViewportFromVisualBox(rect, useApp.getState().settings.zoom)
   }
-  return guestViewport(device)
+  return viewport
 }
 
 function failDeviceCommand(deviceId: string, requestId: string | undefined, message: string): void {
@@ -249,11 +244,10 @@ export const simulatorActions = {
         failDeviceCommand(deviceId, requestId, 'simulator is not ready')
         return
       }
-      const device = findDevice(deviceId)
-      webview.setUserAgent(
-        buildUserAgent(device, useApp.getState().lang === 'zh-CN' ? 'zh_CN' : 'en_US')
-      )
-      const viewport = resolveDeviceViewport(device)
+      const { deviceProfiles, lang } = useApp.getState()
+      const profile = findDeviceProfile(deviceProfiles, deviceId)
+      webview.setUserAgent(profile.userAgents[lang])
+      const viewport = resolveDeviceViewport(profile)
       try {
         await invoke('guest:setDevice', {
           webContentsId,
@@ -275,11 +269,11 @@ export const simulatorActions = {
           await app.setSetting('deviceId', previousDeviceId)
           await afterLayout()
           if (generation !== deviceChangeGeneration) return
-          const previous = findDevice(previousDeviceId)
-          webview.setUserAgent(buildUserAgent(previous, app.lang === 'zh-CN' ? 'zh_CN' : 'en_US'))
+          const previous = findDeviceProfile(deviceProfiles, previousDeviceId)
+          webview.setUserAgent(previous.userAgents[useApp.getState().lang])
           await invoke('guest:setDevice', {
             webContentsId,
-            deviceId: previous.id,
+            deviceId: previous.device.id,
             viewport: resolveDeviceViewport(previous),
             reload: true
           })

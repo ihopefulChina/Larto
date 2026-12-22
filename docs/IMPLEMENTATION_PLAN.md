@@ -170,7 +170,7 @@ pnpm format           # prettier --write
 
 ## 4. 关键实现约定（改代码前必读）
 
-- **设备仿真**走 `webContents.debugger`（CDP `Emulation.setDeviceMetricsOverride` + `setTouchEmulationEnabled` + `setUserAgentOverride`），不是 `enableDeviceEmulation`。渲染层通过 `guest:setDevice` 把 `guestViewport(device)` 计算出的 CSS 视口尺寸传给主进程，主进程按 `{ width, height, deviceScaleFactor, mobile, screenWidth, screenHeight }` 下发。改机型 = `simulatorActions.changeDevice()` 一处。
+- **设备仿真**。启动时批量读取 `devices.profiles`，整表校验失败时保留 TypeScript 预设。改机型走 `simulatorActions.changeDevice()`，渲染层同步设置当前语言的 UA，经 `guest:setDevice` 传递移动端 CSS 视口或 PC 实际尺寸。主进程用 `webContents.debugger` 发送 `Emulation.setDeviceMetricsOverride`、`setTouchEmulationEnabled` 和 `setEmitTouchEventsForMouse`。保留首航屏障和重载确认。
 - **DevTools 停靠**：`<webview>` 不能做 DevTools 宿主（electron#15874 Elements 空白）。用主进程 `WebContentsView` 叠加在窗口上，渲染层 `DevToolsPane` 只负责占位与上报 `getBoundingClientRect()`。两个坑已在 `devtools-dock.ts` 注释：① devtools:// 前端提交后 RWHV 处于 hidden，`did-finish-load` 后需 remove+add 一次 child view 才会绘制；② 相同 bounds 不要重复 `setBounds`，否则 surface 重置、`capturePage` 失败。模态框打开时 `setDevToolsBounds(visible=false)` 隐藏叠层。
 - **JSAPI 桥**：`preload/guest.ts` 在主世界注入三种桥（iOS `WebViewJavascriptBridge`、PC `__LarkPCSDK__`、Android `LkWebViewJavascriptBridge`），根据机型 UA 选择；消息经 `ipcRenderer.sendToHost` → 渲染层 `jsapi/host.ts` 路由：`main` 走 `jsapi:backend` IPC，`shell` 由 React 覆盖层渲染，`mock` 直接回。所有调用记入 `jsapi:log`（MCP `get_jsapi_log`）。
 - **账号**：`account.ts` 在子窗口加载 passport 登录页（研究文档 §4），成功页跳转时抓 `session` 等 Cookie；Cookie 明文只存在内存，落盘经 `safeStorage.encryptString`。`env` 切换必登出。

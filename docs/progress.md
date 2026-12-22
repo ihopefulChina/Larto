@@ -2,6 +2,13 @@
 
 按时间倒序追加。每条写清：做了什么、怎么验证的、结论、遗留。不要写账号/租户/密钥。
 
+## 2026-12-22 — Rust 接管设备预设、默认视口和双语 UA
+
+- **范围**。按[迁移计划](RUST_MIGRATION_PLAN.md)优先接入可一次生成、无需登录数据的设备预设。主进程启动时调用一次 `devices.profiles`，逐字段核对 28 个机型和 56 条 UA。shell 通过只读 `devices:profiles` 获取快照，原生菜单、模拟器、`devices:list` 和 MCP 共用同一目录。保持原有公开字段、首屏屏障、PC 实测尺寸、触控、CDP 队列与重载确认。修正 iOS 26.0.0 被截成 26 的问题，并保留 Nexus 5x 的 2.6 DPR 精度。
+- **回退验证**。缺少程序、禁用、超时、方法缺失或任一预设不一致时，整表回退 TypeScript。实测旧程序返回 `-32601` 后，Electron 用本地预设启动 Nexus 5x，Rust MCP 仍可调用 `get_state`。回归测试覆盖切机失败后按最新语言恢复原机型及视口、PC 固定尺寸和 MCP 公开列表。
+- **本机验证**。Rust 格式、37 项 Rust 测试、格式检查、类型检查、237 项 Vitest、36 项 Node 测试和构建通过。Rust 与禁用 sidecar 两种模式分别通过 48 项 E2E，含首屏 UA、小数 DPR、快速切机、PC 自适应、stdio 桥和未登录鉴权拒绝。工作区 Clippy 保留 `devices.rs` 两处既有的函数参数数量警告。
+- **发布包验证范围**。本机新建的 macOS arm64 和 x64 ZIP（x64 通过 Rosetta）解压后均通过 ad-hoc 签名校验、包内设备 RPC、18 项工具目录核对、Rust 设备预设加载、应用启动和截图检查。原生 Intel、Windows、Linux、真实飞书登录与 JSAPI、手机预览和正式签名仍待 UAT。版本保持 0.3.0，未发布。
+
 ## 2026-12-22 — 修复 larto-mcp 的 GitHub Actions 自动发布认证
 
 - **原因与修复**。npm 返回的可信发布者列表为空，原来的 `publish-mcp` 虽有 `id-token: write`，仍会报 `ENEEDAUTH`。已在 npm 为 `ihopefulChina/Larto` 的 `release.yml` 配置可信发布，回读确认允许直接发布。GitHub 的 `npm` 环境仅允许 `main` 分支和 `v*` 标签。临时 npm 登录已退出，未添加长期发布令牌。

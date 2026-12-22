@@ -28,6 +28,7 @@ cargo fmt --manifest-path rust/Cargo.toml -- --check
 
 | 方法 | 参数 | 返回 |
 | --- | --- | --- |
+| `devices.profiles` | `{}` | 有序数组，每项含 `device`、默认 `viewport` 和按 `zh-CN`、`en-US` 索引的 `userAgents` |
 | `settings.defaults` | 无 | 默认 `Settings` |
 | `settings.normalize` | `{ settings }` | 规范化后的 `Settings` |
 | `settings.push_history` | `{ settings, url }` | 更新地址历史后的 `Settings` |
@@ -69,6 +70,8 @@ Electron 主进程暂时保留 TypeScript fallback，先用相同 fixture 做结
 
 ## 阶段 2：无 UI 主进程能力（已开始）
 
+- 设备预设接入普通 sidecar。启动时并行预取一次 28 个机型、默认 CSS 视口和两种语言的 UA。对照 TypeScript 逐字段检查顺序、机型、尺寸、DPR 和完整 UA。程序不可用、旧版缺少方法、超时或数据不匹配时整表回退。结果随本次应用进程复用，侧车退出不会中断已打开的模拟器。切机与回滚直接选取当前语言的 UA。PC 实测尺寸、缩放、检查模式、CDP 和页面重载保留在 Electron。
+- 设备验证覆盖实际 RPC 与 TypeScript 全量对照、错误回退、切换失败后恢复、首屏 UA 和小数 DPR。打包检查会直接请求包内二进制，打包后的应用 smoke 还会拒绝静默回退。普通启动允许回退。
 - 已接入设置持久化和文件日志。主进程仅向文件操作进程传入 `LARTO_SIDECAR_DATA_DIR`。未指定绝对目录返回 `-32001`，文件操作失败返回 `-32002`，额外的路径参数返回 `-32602`。默认模式的文件方法只操作 `settings.json`、`logs/main.log` 及相应的临时文件和轮转文件。
 - 保留原有设置格式、Zod 逐字段恢复、可写字段白名单和同步变更事件。设置读写单次启动进程，日志使用独立常驻进程，单次请求默认超时 1.5 秒。失败时先结束对应进程，再核对已完成的写入和执行 TypeScript 回退，避免迟到写入覆盖新状态或重复追加日志。
 - HTTP/OpenAPI 已接入请求组装。Rust 根据品牌、语言和操作选择固定路由，生成请求头和公开字段。覆盖 Passport 资料、两类租户列表、切换租户，以及签名校验、授权码、授权查询与确认、PC 预览。两个 RPC 都不接收任意目标地址、Cookie、Session ID、凭证 ID、网页地址、签名、nonce、OAuth state 或真实响应。
@@ -86,6 +89,10 @@ Electron 主进程暂时保留 TypeScript fallback，先用相同 fixture 做结
 
 若确实需要纯 Rust 桌面壳，单独建立 Tauri 2/wry spike，验收单窗口、远程 H5、桥注入、权限提示和三平台打包。只有在能够接受 DevTools/CDP 行为差异，或完成 Chromium 嵌入方案后，才评估替换 Electron。当前阶段不把 Tauri 原型宣称为产品实现。
 
-## 当前未迁移能力
+## 剩余能力的优先级
 
-真实飞书扫码登录、运行中的 Cookie/session、JSAPI preload 注入、Chromium DevTools 停靠、CDP 设备模拟、Electron 权限策略、自动更新和发布打包仍由现有 Electron 实现负责。Rust 核心测试通过不代表这些运行时能力已经迁移或完成跨平台 UAT。
+1. **本轮已接入设备预设**。已有 Rust 目录可复用，能用全量数据和首屏行为验证，且无需传递账号或网页数据。
+2. **下一候选为手机预览**。`src/main/preview.ts` 已把本机地址判断交给 sidecar。可继续迁移 LAN 主机替换、预览链接编码及警告选择，先对照 IPv6、端口、查询参数和片段的编码行为。主机保留网卡枚举、二维码绘制和实际推送。
+3. **暂缓单独迁移更新策略**。`src/main/updater.ts` 的平台与安装格式判断可独立测试，但需依赖宿主的签名与安装状态，单独调用 RPC 收益有限。
+
+真实扫码登录、运行中的 Cookie/session、JSAPI preload 注入、Chromium DevTools 停靠、CDP 命令执行、Electron 权限策略、更新安装和发布打包继续由宿主负责。真实飞书与原生平台验收另行记录。

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { MenuItemConstructorOptions } from 'electron'
 import { DEFAULT_SETTINGS } from '../src/shared/settings'
+import { LOCAL_DEVICE_PROFILES } from '../src/shared/devices'
 
 vi.mock('electron', () => ({
   app: { name: 'Larto' },
@@ -16,6 +17,7 @@ const { createMenuTemplate } = await import('../src/main/menu')
 
 function makeDeps() {
   return {
+    deviceProfiles: LOCAL_DEVICE_PROFILES,
     settings: {
       get: () => DEFAULT_SETTINGS,
       patch: vi.fn()

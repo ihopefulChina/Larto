@@ -134,6 +134,7 @@ writeFileSync(
   resolve(USER_DATA, 'settings.json'),
   JSON.stringify({
     version: 1,
+    language: 'en-US',
     lastUrl: PAGE_URL.replace('e2e.html', 'saved.html'),
     mcp: { enabled: true, port: PORT }
   })
@@ -312,8 +313,15 @@ try {
     JSON.stringify({ deviceId: fresh.guest?.deviceId, showDevTools: fresh.showDevTools })
   )
   await sleep(1000)
-  const firstLoad = json(await tool('get_console', { limit: 50 })).find((e) =>
-    /\[e2e\] inner=/.test(e.message)
+  const startupLogs = json(await tool('get_console', { limit: 50 }))
+  const firstLoad = startupLogs.find((e) => /\[e2e\] inner=/.test(e.message))
+  const firstAgent = startupLogs.find((e) => /\[e2e\] ua=/.test(e.message))
+  check(
+    'first navigation uses the iPhone 17 Pro UA with Safari minor and Lark locale',
+    /iPhone OS 26_0 like .*Version\/26\.0 Mobile.*LarkLocale\/en_US/.test(
+      firstAgent?.message ?? ''
+    ),
+    firstAgent?.message ?? 'no first-load UA'
   )
   check(
     'first page load already emulated and its console captured',
@@ -487,6 +495,22 @@ try {
     'android device switch applies UA + width',
     /Android/.test(android.ua) && android.w === 360,
     JSON.stringify(android)
+  )
+
+  await tool('set_device', { deviceId: 'nexus-5x' })
+  const fractional = json(
+    await tool('evaluate', {
+      expression:
+        'JSON.stringify({w:innerWidth,h:innerHeight,dpr:devicePixelRatio,ua:navigator.userAgent})'
+    })
+  )
+  check(
+    'Nexus 5x uses its fractional DPR and mobile viewport',
+    fractional.w === 411 &&
+      fractional.h === 667 &&
+      Math.abs(fractional.dpr - 2.6) < 0.00001 &&
+      /Android 10; Nexus 5x.*LarkLocale\/en_US/.test(fractional.ua),
+    JSON.stringify(fractional)
   )
 
   await tool('toggle_devtools', { show: true })
@@ -687,10 +711,18 @@ try {
       const logs = readFileSync(resolve(USER_DATA, 'logs/main.log'), 'utf8')
       if (process.env.LARTO_DISABLE_RUST_SIDECAR === '1') {
         check(
+          'TypeScript device profiles used when disabled',
+          logs.includes('device profiles: TypeScript (28)')
+        )
+        check(
           'MCP served through TypeScript fallback',
           logs.includes('MCP TypeScript listening on')
         )
       } else if (process.env.LARTO_RUST_SIDECAR) {
+        check(
+          'Rust device profiles accepted at startup',
+          logs.includes('device profiles: Rust (28)')
+        )
         check(
           'MCP served through the Rust listener throughout',
           logs.includes('MCP Rust sidecar listening on') &&

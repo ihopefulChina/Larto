@@ -16,6 +16,7 @@ import { parseOpdevDeepLink } from '@shared/url'
 import { consentBroker } from './consent'
 import { AccountService } from './account'
 import { AccountStorage, hasSecureAccountStorage } from './account-storage'
+import { loadDeviceProfiles } from './device-profiles'
 import { devToolsDock } from './devtools-dock'
 import { guestManager } from './guest'
 import { setHttpSidecar } from './http'
@@ -78,6 +79,7 @@ async function bootstrap(): Promise<void> {
   log.debug(`rust sidecar candidate=${executablePath ?? 'none'}`)
   const rustSidecar = new RustSidecarClient({ logger: log })
   if (executablePath) setHttpSidecar(rustSidecar)
+  const profilesReady = loadDeviceProfiles(executablePath ? rustSidecar : undefined)
 
   const smoke = process.argv.some((a) => a.startsWith('--smoke-test='))
   process.on('uncaughtException', (err) => {
@@ -222,7 +224,15 @@ async function bootstrap(): Promise<void> {
     ].join('\n')
   }
 
-  const rebuildMenu = () => buildMenu({ settings, updater, getLang, sendCommand, diagnostics })
+  const rebuildMenu = () =>
+    buildMenu({
+      settings,
+      updater,
+      getLang,
+      sendCommand,
+      diagnostics,
+      deviceProfiles: guestManager.deviceProfiles
+    })
 
   settings.on('change', (next, keys) => {
     if (keys.includes('mcp')) {
@@ -303,6 +313,8 @@ async function bootstrap(): Promise<void> {
     })
 
   await app.whenReady()
+  const { profiles, source: profileSource } = await profilesReady
+  log.info(`device profiles: ${profileSource} (${profiles.length})`)
   // macOS may also deliver open-url while the first CLI link is still being resolved.
   while (initialDeepLinkReady) {
     const pending = initialDeepLinkReady
@@ -418,7 +430,7 @@ async function bootstrap(): Promise<void> {
       settings.pushHistory(pendingDeepLink)
       pendingDeepLink = null
     }
-    guestManager.presetDevice(settings.get().deviceId)
+    guestManager.presetDevice(settings.get().deviceId, profiles)
     const win = createMainWindow(settings, onShown)
     // Restored bounds may predate a taller preset or zoom (or this rule); grow to fit once.
     fitWindowToDevice(guestManager.currentDevice, settings.get().zoom)
@@ -495,6 +507,7 @@ async function bootstrap(): Promise<void> {
       }
       if (app.isPackaged) {
         // A working TS fallback can hide a missing or non-executable release resource.
+        if (profileSource !== 'Rust') return finish(false, 'packaged device profiles fell back')
         const result = await rustSidecar.tryRequest<{ url: string }>('url.normalize', {
           input: 'localhost:17331'
         })

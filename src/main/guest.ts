@@ -2,7 +2,12 @@ import { join } from 'node:path'
 import { EventEmitter } from 'node:events'
 import { isIP } from 'node:net'
 import { app, dialog, session, webContents, type WebContents, type WebPreferences } from 'electron'
-import { findDevice, guestViewport, type DeviceSpec } from '@shared/devices'
+import {
+  findDeviceProfile,
+  LOCAL_DEVICE_PROFILES,
+  type DeviceProfile,
+  type DeviceSpec
+} from '@shared/devices'
 import type { FeishuEnv } from '@shared/settings'
 import { GUEST_PARTITION, ENV_ENDPOINTS } from '@shared/constants'
 import { createLatestWinsQueue } from './cdp-queue'
@@ -64,8 +69,9 @@ class GuestManager extends EventEmitter<GuestEvents> {
   /** MCP health is ready only after renderer has configured and started the real first URL. */
   private rendererReady = false
   private attachError: string | null = null
-  private device: DeviceSpec = findDevice(undefined)
-  private viewport: { width: number; height: number } = guestViewport(this.device)
+  private profiles = LOCAL_DEVICE_PROFILES
+  private device = findDeviceProfile(this.profiles, undefined).device
+  private viewport = findDeviceProfile(this.profiles, undefined).viewport
   /** Desired preset for in-flight switches; `device` stays on the last successful apply. */
   private intendedDevice: DeviceSpec = this.device
   private emulationGeneration = 0
@@ -115,10 +121,16 @@ class GuestManager extends EventEmitter<GuestEvents> {
    * the persisted setting at startup so the very first navigation already runs under the right
    * viewport/DPR/touch (see `did-attach-webview` in index.ts).
    */
-  presetDevice(deviceId: string): void {
-    this.device = findDevice(deviceId)
-    this.viewport = guestViewport(this.device)
+  presetDevice(deviceId: string, profiles: readonly DeviceProfile[]): void {
+    this.profiles = profiles
+    const profile = findDeviceProfile(profiles, deviceId)
+    this.device = profile.device
+    this.viewport = profile.viewport
     this.intendedDevice = this.device
+  }
+
+  get deviceProfiles(): readonly DeviceProfile[] {
+    return this.profiles
   }
 
   /** Wires the account session used by the guest passport header injection. */
@@ -499,11 +511,12 @@ class GuestManager extends EventEmitter<GuestEvents> {
     viewport?: { width: number; height: number },
     options: { reload?: boolean; background?: boolean; requestId?: string } = {}
   ): Promise<void> {
-    const device = findDevice(deviceId)
+    const profile = findDeviceProfile(this.profiles, deviceId)
+    const device = profile.device
     // A ResizeObserver callback can pass its renderer-side guard just before the user switches
     // away from PC. Recheck the in-flight target so a late IPC cannot restore stale PC metrics.
     if (options.background && device.id !== this.intendedDevice.id) return
-    const nextViewport = viewport ?? guestViewport(device)
+    const nextViewport = viewport ?? profile.viewport
     if (
       options.background &&
       device.id === this.device.id &&

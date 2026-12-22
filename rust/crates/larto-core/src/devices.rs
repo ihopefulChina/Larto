@@ -9,13 +9,14 @@ pub enum DevicePlatform {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DeviceSpec {
     pub id: String,
     pub name: String,
     pub width: u32,
     pub height: u32,
     pub status_bar_height: u32,
-    pub dpr: f32,
+    pub dpr: f64,
     pub platform: DevicePlatform,
     pub system: String,
     pub notch: bool,
@@ -28,7 +29,7 @@ fn ios(
     width: u32,
     height: u32,
     status_bar_height: u32,
-    dpr: f32,
+    dpr: f64,
     notch: bool,
     home_indicator: bool,
     system: &str,
@@ -53,7 +54,7 @@ fn iphone(
     width: u32,
     height: u32,
     status_bar_height: u32,
-    dpr: f32,
+    dpr: f64,
     notch: bool,
     home_indicator: bool,
 ) -> DeviceSpec {
@@ -447,7 +448,12 @@ pub fn build_user_agent(device: &DeviceSpec, locale: &str) -> String {
     let lark = format!("Lark/{LARK_UA_VERSION} LarkLocale/{locale}");
     match device.platform {
         DevicePlatform::Ios => {
-            let version = device.system.strip_prefix("iOS ").unwrap_or("14.2").trim_end_matches(".0");
+            let version = device.system.strip_prefix("iOS ").unwrap_or("14.2");
+            // Only drop a zero patch. Safari keeps the minor in "26.0".
+            let version = version
+                .strip_suffix(".0")
+                .filter(|prefix| prefix.contains('.'))
+                .unwrap_or(version);
             let os = version.replace('.', "_");
             format!("Mozilla/5.0 (iPhone; CPU iPhone OS {os} like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/{version} Mobile/15E148 Safari/604.1 {lark}")
         }
@@ -455,6 +461,47 @@ pub fn build_user_agent(device: &DeviceSpec, locale: &str) -> String {
         DevicePlatform::Pc if device.id == "pc-windows" => format!("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/116.0.0.0 Safari/537.36 {lark} Electron/Native"),
         DevicePlatform::Pc => format!("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/116.0.0.0 Safari/537.36 {lark} Electron/Native"),
     }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceProfile {
+    device: DeviceSpec,
+    viewport: Viewport,
+    user_agents: UserAgents,
+}
+
+#[derive(Debug, Serialize)]
+struct Viewport {
+    width: u32,
+    height: u32,
+}
+
+#[derive(Debug, Serialize)]
+struct UserAgents {
+    #[serde(rename = "zh-CN")]
+    zh: String,
+    #[serde(rename = "en-US")]
+    en: String,
+}
+
+/// Static inputs for the first navigation, device switches and language changes.
+/// PC layout measurements and the live DevTools inspection state stay in Electron.
+pub fn profiles() -> Vec<DeviceProfile> {
+    devices()
+        .into_iter()
+        .map(|device| {
+            let (width, height) = guest_viewport(&device);
+            DeviceProfile {
+                viewport: Viewport { width, height },
+                user_agents: UserAgents {
+                    zh: build_user_agent(&device, "zh_CN"),
+                    en: build_user_agent(&device, "en_US"),
+                },
+                device,
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -479,5 +526,18 @@ mod tests {
         let ua = build_user_agent(&find_device(Some("iphone-13")), "zh_CN");
         assert!(ua.contains("iPhone OS 14_2"));
         assert!(ua.contains("Lark/3.44.0 LarkLocale/zh_CN"));
+    }
+
+    #[test]
+    fn safari_keeps_minor_versions_and_nonzero_patches() {
+        for (id, os, version) in [
+            ("iphone-17-pro", "26_0", "26.0"),
+            ("iphone-15", "17_0", "17.0"),
+            ("iphone-8", "10_0_1", "10.0.1"),
+        ] {
+            let ua = build_user_agent(&find_device(Some(id)), "en_US");
+            assert!(ua.contains(&format!("iPhone OS {os} like")));
+            assert!(ua.contains(&format!("Version/{version} Mobile")));
+        }
     }
 }

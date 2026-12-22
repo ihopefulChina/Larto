@@ -263,3 +263,29 @@ export function buildUserAgent(device: DeviceSpec, locale: 'zh_CN' | 'en_US'): s
         : `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/116.0.0.0 Safari/537.36 ${lark} Electron/Native`
   }
 }
+
+/** Static data only. Live PC dimensions and inspect-mode touch overrides belong to the host. */
+export interface DeviceProfile {
+  device: DeviceSpec
+  viewport: { width: number; height: number }
+  userAgents: { 'zh-CN': string; 'en-US': string }
+}
+
+export const LOCAL_DEVICE_PROFILES: readonly DeviceProfile[] = DEVICES.map((device) => ({
+  device,
+  viewport: guestViewport(device),
+  userAgents: {
+    'zh-CN': buildUserAgent(device, 'zh_CN'),
+    'en-US': buildUserAgent(device, 'en_US')
+  }
+}))
+
+export function findDeviceProfile(
+  profiles: readonly DeviceProfile[],
+  id: string | undefined
+): DeviceProfile {
+  return (
+    profiles.find((p) => p.device.id === id) ??
+    profiles.find((p) => p.device.id === DEFAULT_DEVICE_ID)!
+  )
+}

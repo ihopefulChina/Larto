@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { findDevice } from '@shared/devices'
+import { findDeviceProfile } from '@shared/devices'
 import {
   autoSimulatorColumnWidth,
   clampSimulatorColumnWidth,
@@ -28,7 +28,7 @@ export function IdePanel() {
   const [draftWidth, setDraftWidth] = useState<number | null>(null)
   const [active, setActive] = useState(false)
 
-  const device = findDevice(deviceId)
+  const device = useApp((s) => findDeviceProfile(s.deviceProfiles, s.settings.deviceId).device)
   const autoWidth = autoSimulatorColumnWidth(device, zoom)
   const desired = draftWidth ?? savedWidth ?? autoWidth
   const columnWidth = panelWidth > 0 ? clampSimulatorColumnWidth(desired, panelWidth) : desired

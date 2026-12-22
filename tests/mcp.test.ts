@@ -4,6 +4,7 @@ import { createServer, request, type Server } from 'node:http'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { DEVICES } from '../src/shared/devices'
 
 vi.mock('node:child_process', async (original) => {
   const mod = await original<typeof import('node:child_process')>()
@@ -22,8 +23,12 @@ const { execute, guest, patch } = vi.hoisted(() => ({
   guest: { attached: false, url: 'http://127.0.0.1/test' },
   patch: vi.fn()
 }))
-vi.mock('../src/main/guest', () => ({
-  guestManager: { contents: { executeJavaScript: execute }, state: guest }
+vi.mock('../src/main/guest', async () => ({
+  guestManager: {
+    contents: { executeJavaScript: execute },
+    state: guest,
+    deviceProfiles: (await import('../src/shared/devices')).LOCAL_DEVICE_PROFILES
+  }
 }))
 vi.mock('../src/main/mcp-sidecar', async (original) => {
   const mod = await original<typeof import('../src/main/mcp-sidecar')>()
@@ -129,6 +134,21 @@ describe.each(modes)('McpService %s', (mode) => {
     return { port, service }
   }
   describe('McpService offline tool catalog', () => {
+    it('keeps list_devices ordered and excludes internal viewport and UA profiles', async () => {
+      const { port } = await start()
+      const [reply] = await frames(await post(port, call('list_devices')))
+      expect(JSON.parse(reply.result.content[0].text)).toStrictEqual(
+        DEVICES.map(({ id, name, width, height, dpr, platform }) => ({
+          id,
+          name,
+          width,
+          height,
+          dpr,
+          platform
+        }))
+      )
+    })
+
     it('matches the complete HTTP tools/list result', async () => {
       const { port } = await start()
 

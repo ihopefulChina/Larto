@@ -55,7 +55,7 @@ async function verifyMcp() {
   }
 }
 
-function verifyRpc(args, cases) {
+function callRpc(args, cases) {
   // Closing stdin lets the server flush and exit normally, including on Windows.
   const stdout = execFileSync(resolve(executable), args, {
     env: { ...process.env, LARTO_SIDECAR_DATA_DIR: dir },
@@ -66,17 +66,37 @@ function verifyRpc(args, cases) {
     timeout: 10000,
     windowsHide: true
   })
+  return stdout
+    .trim()
+    .split(/\r?\n/)
+    .map((line) => JSON.parse(line))
+}
+
+function verifyRpc(args, cases) {
   assert.deepEqual(
-    stdout
-      .trim()
-      .split(/\r?\n/)
-      .map((line) => JSON.parse(line)),
+    callRpc(args, cases),
     cases.map(([, , result], id) => ({ jsonrpc: '2.0', id, result }))
   )
 }
 
+function verifyDeviceProfiles() {
+  const replies = callRpc([], [['devices.profiles', {}]])
+  const profiles = replies[0]?.result
+  assert.deepEqual(replies, [{ jsonrpc: '2.0', id: 0, result: profiles }])
+  assert.equal(profiles.length, 28)
+  const byId = new Map(profiles.map((p) => [p.device.id, p]))
+  assert.equal(byId.size, profiles.length)
+  const phone = byId.get('iphone-17-pro')
+  assert.deepEqual(phone.viewport, { width: 402, height: 771 })
+  assert.match(phone.userAgents['zh-CN'], /iPhone OS 26_0 .*Version\/26\.0 .*LarkLocale\/zh_CN/)
+  assert.match(byId.get('pc-windows').userAgents['en-US'], /Windows NT .*LarkLocale\/en_US/)
+  assert.equal(byId.get('nexus-5x').device.dpr, 2.6)
+  console.log('Verified 28 device profiles, localized user agents and fractional DPR')
+}
+
 const dir = mkdtempSync(join(tmpdir(), 'larto-sidecar-'))
 try {
+  verifyDeviceProfiles()
   const contents = JSON.stringify({ theme: 'light', simulatorColumnWidth: 5000 }, null, 2)
   const line = 'Larto 存储 smoke\n'
   const headers = {

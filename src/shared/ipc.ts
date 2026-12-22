@@ -8,7 +8,7 @@
  * type-checked against this file so a missing handler is a compile error.
  */
 import type { AccountState } from './account'
-import type { DeviceSpec } from './devices'
+import type { DeviceProfile, DeviceSpec } from './devices'
 import type { IdeSplitLayout } from './ide-split'
 import type { Settings, ThemeMode, WritableSettingKey } from './settings'
 
@@ -156,6 +156,7 @@ export interface IpcRequests {
   'theme:resolve': [[], { mode: ThemeMode; dark: boolean }]
 
   'devices:list': [[], DeviceSpec[]]
+  'devices:profiles': [[], readonly DeviceProfile[]]
 
   'guest:attach': [[webContentsId: number], void]
   'guest:ready': [[webContentsId: number], void]

@@ -17,6 +17,7 @@ const REQUEST_CHANNELS = {
   'settings:clearHistory': true,
   'theme:resolve': true,
   'devices:list': true,
+  'devices:profiles': true,
   'guest:attach': true,
   'guest:ready': true,
   'guest:setDevice': true,

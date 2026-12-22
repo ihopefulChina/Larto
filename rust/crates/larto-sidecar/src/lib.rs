@@ -4,7 +4,7 @@
 //! written to stdout per line. Logs must stay off stdout so an Electron host can
 //! parse the stream safely.
 
-use larto_core::{http, jsapi, mock_rules, settings, url};
+use larto_core::{devices, http, jsapi, mock_rules, settings, url};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use std::path::Path;
@@ -182,6 +182,15 @@ fn dispatch_method(
     profile: Option<&Path>,
 ) -> Result<Value, DispatchError> {
     match method {
+        "devices.profiles" => {
+            if !params_object(params)?.is_empty() {
+                return Err(DispatchError::invalid_params("expected empty params"));
+            }
+            Ok(
+                serde_json::to_value(devices::profiles())
+                    .expect("device profiles are serializable"),
+            )
+        }
         "http.prepare" | "openapi.prepare" => {
             // Do not echo a malformed parameter (it may contain private data).
             let invalid = |_| DispatchError::invalid_params("invalid request parameters");
@@ -303,6 +312,41 @@ mod tests {
 
     fn response(line: &str) -> Value {
         serde_json::from_str(line).unwrap()
+    }
+
+    #[test]
+    fn device_profiles_preserve_wire_names_and_fractional_dpr() {
+        let result = handle_line(&request(1, "devices.profiles", json!({})))
+            .unwrap()
+            .unwrap();
+        let profiles = response(&result);
+        let profiles = profiles["result"].as_array().unwrap();
+        assert_eq!(profiles.len(), 28);
+        let find = |id: &str| profiles.iter().find(|p| p["device"]["id"] == id).unwrap();
+        let phone = find("iphone-17-pro");
+        assert_eq!(phone["device"]["statusBarHeight"], 59);
+        assert_eq!(phone["device"]["homeIndicator"], true);
+        assert_eq!(phone["viewport"], json!({"width": 402, "height": 771}));
+        assert_eq!(find("nexus-5x")["device"]["dpr"], 2.6);
+        assert_eq!(
+            find("pc-mac")["viewport"],
+            json!({"width": 900, "height": 866})
+        );
+        for (lang, locale) in [("zh-CN", "zh_CN"), ("en-US", "en_US")] {
+            let ua = phone["userAgents"][lang].as_str().unwrap();
+            assert!(ua.contains(&format!("LarkLocale/{locale}")));
+        }
+    }
+
+    #[test]
+    fn device_profiles_reject_custom_input() {
+        for params in [json!({"userAgent": "unexpected"}), json!([]), Value::Null] {
+            let result = handle_line(&request(1, "devices.profiles", params))
+                .unwrap()
+                .unwrap();
+            assert_eq!(response(&result)["error"]["code"], -32602);
+            assert!(!result.contains("unexpected"));
+        }
     }
 
     #[test]

@@ -1,6 +1,5 @@
 import { app, clipboard, ipcMain, session, shell, type IpcMainInvokeEvent } from 'electron'
 import { GUEST_PARTITION, REMOTE_DEBUGGING_PORT } from '@shared/constants'
-import { DEVICES } from '@shared/devices'
 import { guestHashMode } from '@shared/url'
 import type { AppInfo, IpcArgs, IpcRequestChannel, IpcResult } from '@shared/ipc'
 import type { ResolvedLanguage, Settings } from '@shared/settings'
@@ -134,7 +133,8 @@ export function registerIpc(deps: IpcDeps): void {
   })
 
   handle('theme:resolve', () => resolveTheme())
-  handle('devices:list', () => [...DEVICES])
+  handle('devices:list', () => guestManager.deviceProfiles.map((p) => p.device))
+  handle('devices:profiles', () => guestManager.deviceProfiles)
 
   handle('guest:attach', async (_e, id) => {
     await deps.waitForGuestNetwork()

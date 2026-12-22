@@ -1,4 +1,4 @@
-import { DEVICES, ZOOM_LEVELS, deviceMenuGroup, findDevice } from '@shared/devices'
+import { ZOOM_LEVELS, deviceMenuGroup, findDeviceProfile } from '@shared/devices'
 import { useApp, useT } from '@/store/app'
 import { simulatorActions } from '@/store/simulator'
 import { Dropdown } from './Dropdown'
@@ -9,7 +9,8 @@ export function DeviceControls() {
   const t = useT()
   const settings = useApp((s) => s.settings)
   const setSetting = useApp((s) => s.setSetting)
-  const device = findDevice(settings.deviceId)
+  const profiles = useApp((s) => s.deviceProfiles)
+  const { device } = findDeviceProfile(profiles, settings.deviceId)
   const zoom = ZOOM_LEVELS.includes(settings.zoom) ? settings.zoom : 100
 
   return (
@@ -30,8 +31,8 @@ export function DeviceControls() {
         )}
       >
         {(close) =>
-          DEVICES.flatMap((d, i) => {
-            const prev = i > 0 ? DEVICES[i - 1] : undefined
+          profiles.flatMap(({ device: d }, i) => {
+            const prev = profiles[i - 1]?.device
             const sep =
               prev && deviceMenuGroup(prev) !== deviceMenuGroup(d) ? (
                 <div key={`sep-${d.id}`} className="menu-sep" role="separator" />

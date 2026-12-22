@@ -210,6 +210,20 @@ pnpm dist:linux     # Linux x64，AppImage + DEB + RPM + tar.gz
 4. `release.yml` 在 macOS、Windows、Linux runner 上构建资产并汇总 `SHA256SUMS.txt`。正式版本发布为 GitHub Latest 和 npm `latest`；例如 `vX.Y.Z-rc.1` 会发布为 GitHub prerelease，使用 `rc*.yml` 更新元数据和 npm `next`。
 5. 等待所有工作流完成，再核对 Release 资产、npm registry、GitHub Pages 与下载链接；工作流成功前不应宣称发布完成。
 
+### MCP 自动发布
+
+`larto-mcp` 使用 [npm 可信发布](https://docs.npmjs.com/trusted-publishers/)。npm 端授权 `ihopefulChina/Larto` 的 `release.yml` 在 GitHub 环境 `npm` 中直接执行 `npm publish`。该环境只允许 `main` 分支和 `v*` 标签。工作流通过 OIDC 获取短期凭证，无需配置长期 `NPM_TOKEN`。
+
+版本标签触发的 `verify-npm` 会在 GitHub Release 公开前检查认证。需要单独复核时，在 Actions → Release 中选择 `main`，勾选 `verify_npm`，或在仓库根目录运行：
+
+```bash
+gh workflow run release.yml --ref main -f verify_npm=true
+```
+
+单独检查只向 npm 换取并丢弃该包的短期令牌，跳过构建和发布。如遇 `ENEEDAUTH`，用 `npm trust list larto-mcp --registry=https://registry.npmjs.org/` 核对仓库大小写、文件名、环境和直接发布权限。修正后重跑失败任务。同版本已存在时跳过上传，不能据此判断认证成功。
+
+### 手动补发
+
 首次发布或需要手动补发 MCP npm 包时，在仓库根目录先切换到子包：
 
 ```bash

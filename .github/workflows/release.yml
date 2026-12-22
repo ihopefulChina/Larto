@@ -6,6 +6,11 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      verify_npm:
+        description: Check npm trusted publishing only (main or v* tag, no uploads)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -19,7 +24,42 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Test the package-specific exchange even when the current version is already on npm.
+  # Never pass either token to another step. npm publish obtains its own fresh token.
+  verify-npm:
+    if: startsWith(github.ref, 'refs/tags/v') || (github.ref == 'refs/heads/main' && inputs.verify_npm)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: npm
+    permissions:
+      id-token: write
+    steps:
+      - name: Verify GitHub OIDC exchange for larto-mcp
+        run: |
+          node --input-type=module <<'NODE'
+          const url = new URL(process.env.ACTIONS_ID_TOKEN_REQUEST_URL)
+          url.searchParams.set('audience', 'npm:registry.npmjs.org')
+          async function requestToken(service, url, method, bearer, field) {
+            const response = await fetch(url, {
+              method,
+              headers: { authorization: `Bearer ${bearer}` },
+              redirect: 'error',
+              signal: AbortSignal.timeout(30000)
+            })
+            if (!response.ok) throw new Error(`${service} token request failed (HTTP ${response.status})`)
+            const body = await response.json().catch(() => null)
+            const token = body?.[field]
+            if (typeof token !== 'string' || !token) throw new Error(`${service} returned no token`)
+            return token
+          }
+          const id = await requestToken('GitHub', url, 'GET', process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN, 'value')
+          const exchange = 'https://registry.npmjs.org/-/npm/v1/oidc/token/exchange/package/larto-mcp'
+          await requestToken('npm', exchange, 'POST', id, 'token')
+          console.log('npm accepted the GitHub Actions identity for larto-mcp.')
+          NODE
+
   validate:
+    if: ${{ !inputs.verify_npm }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -285,8 +325,8 @@ jobs:
           compression-level: 0
 
   publish-release:
-    needs: [package-macos, smoke-macos-intel, package-windows, package-linux]
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [verify-npm, package-macos, smoke-macos-intel, package-windows, package-linux]
+    if: startsWith(github.ref, 'refs/tags/v') && !inputs.verify_npm
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -346,9 +386,10 @@ jobs:
 
   publish-mcp:
     needs: publish-release
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') && !inputs.verify_npm
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    environment: npm
     permissions:
       contents: read
       id-token: write

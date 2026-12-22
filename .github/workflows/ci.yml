@@ -91,7 +91,8 @@ jobs:
           mkdir -p "$LARTO_USER_DATA"
           node -e "require('node:fs').writeFileSync(process.argv[1], JSON.stringify({mcp:{enabled:true},autoCheckUpdates:false,lastUrl:process.env.LARTO_SMOKE_URL}))" "$LARTO_USER_DATA/settings.json"
           # An ad-hoc test build must not prompt for the runner user's real Keychain.
-          pnpm exec electron . --use-mock-keychain --smoke-test="$RUNNER_TEMP/smoke.png"
+          # Match packaged smoke. Hosted Macs can lose the EGL display before capturePage.
+          pnpm exec electron . --use-mock-keychain --disable-gpu --smoke-test="$RUNNER_TEMP/smoke.png"
           test -s "$RUNNER_TEMP/smoke.png"
       - name: Reject a failed guest navigation in smoke mode
         if: matrix.artifact == 'macos-arm64'
@@ -101,7 +102,7 @@ jobs:
         run: |
           mkdir -p "$LARTO_USER_DATA"
           node -e "require('node:fs').writeFileSync(process.argv[1], JSON.stringify({mcp:{enabled:false},autoCheckUpdates:false,lastUrl:'http://127.0.0.1:1/'}))" "$LARTO_USER_DATA/settings.json"
-          if pnpm exec electron . --use-mock-keychain --smoke-test="$RUNNER_TEMP/failed-smoke.png"; then exit 1; fi
+          if pnpm exec electron . --use-mock-keychain --disable-gpu --smoke-test="$RUNNER_TEMP/failed-smoke.png"; then exit 1; fi
           test -s "$RUNNER_TEMP/failed-smoke.png"
       - name: Smoke test (Linux)
         if: runner.os == 'Linux' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')

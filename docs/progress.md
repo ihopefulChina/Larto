@@ -2,6 +2,11 @@
 
 按时间倒序追加。每条写清：做了什么、怎么验证的、结论、遗留。不要写账号/租户/密钥。
 
+## 2026-12-22 — 修复 macOS CI 截图失败
+
+- [3c9a053 的 Intel 任务](https://github.com/ihopefulChina/Larto/actions/runs/50961597365/job/157325095493) 在二维码和 Rust MCP 检查通过后，`capturePage` 报 `UnknownVizError`。运行器日志记录了五次 EGL 初始化失败和 GPU 进程退出。macOS CI 的两条 smoke 命令现与发布包一致，使用 `--disable-gpu`。正常应用启动、桌面 E2E 和发布包配置均未改动。
+- 从工作流提取两条命令，在本机隔离目录执行。正常页面通过二维码、Rust MCP 和截图检查，无法访问的页面按预期返回非零退出码并生成失败截图。保留原生四架构 CI、截图和失败退出断言。
+
 ## 2026-12-22 — 手机预览链接与 LAN 替换跨平台验证通过
 
 - **提交与本机复验**。[2ebfaa1](https://github.com/ihopefulChina/Larto/commit/2ebfaa15c8c5a04a109c8a20f92c29c1e6fa9575) 已推送到 `main`。首次复验时预览和 OpenAPI 各有一次 RPC 超时，未调整超时阈值。独立测量首次响应均在 7 毫秒内，调试版、发布版分别通过 53 项相关测试。Rust 格式与 42 项测试、双架构 sidecar 构建与 RPC、Prettier、类型检查、258 项 Vitest、36 项 Node、应用构建和 48 项 E2E 通过。

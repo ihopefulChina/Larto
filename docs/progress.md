@@ -2,6 +2,13 @@
 
 按时间倒序追加。每条写清：做了什么、怎么验证的、结论、遗留。不要写账号/租户/密钥。
 
+## 2026-12-22 — 手机预览链接与 LAN 替换跨平台验证通过
+
+- **提交与本机复验**。[2ebfaa1](https://github.com/ihopefulChina/Larto/commit/2ebfaa15c8c5a04a109c8a20f92c29c1e6fa9575) 已推送到 `main`。首次复验时预览和 OpenAPI 各有一次 RPC 超时，未调整超时阈值。独立测量首次响应均在 7 毫秒内，调试版、发布版分别通过 53 项相关测试。Rust 格式与 42 项测试、双架构 sidecar 构建与 RPC、Prettier、类型检查、258 项 Vitest、36 项 Node、应用构建和 48 项 E2E 通过。
+- **[三平台 CI](https://github.com/ihopefulChina/Larto/actions/runs/50957157707)**。macOS arm64、Intel x64、Windows x64、Linux x64 均通过 21 项预览测试，原生启动日志均记录 `preview.mobile` 调用、二维码检查和 Rust MCP `get_state` 成功。Apple Silicon 还通过了桌面 E2E。
+- **[发布包 smoke](https://github.com/ihopefulChina/Larto/actions/runs/50957166397)**。首次 macOS 任务因 GitHub 托管运行器容量不足未启动，单独重跑该任务和下游 Intel 验证后通过。四个原生运行器分别解压对应的 ZIP 或 tar.gz，包内 sidecar 的 IPv6 到 LAN IPv4 替换、链接编码、18 项 MCP 工具目录及应用启动、二维码与截图检查均通过。macOS 9 项、Windows 5 项、Linux 5 项产物通过清单检查。
+- **发布边界**。`verify-npm`、`publish-release`、`publish-mcp` 均跳过。远端标签未变，未发布。真实飞书手机扫码、局域网可达性、PC 推送唤起、登录与 JSAPI、安装升级及正式签名仍待 UAT。
+
 ## 2026-12-22 — 手机预览链接和 LAN 替换迁入 Rust
 
 - **实现**。新增普通 sidecar RPC `preview.mobile`，在一次请求中判断本机地址、替换主机名、编码链接并选择提示。修正 Rust 对 `localhost..` 的误判。Electron 按需读取一次网卡，逐项核对链接和提示，异常或不一致时整体回退 TypeScript。二维码绘制、复制、PC 推送和公开 IPC 保持原样。

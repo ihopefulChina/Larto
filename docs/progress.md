@@ -2,6 +2,13 @@
 
 按时间倒序追加。每条写清：做了什么、怎么验证的、结论、遗留。不要写账号/租户/密钥。
 
+## 2026-12-22 — 设备预设、视口与 UA 跨平台验证通过
+
+- **提交与本机复验**。[6a33809](https://github.com/ihopefulChina/Larto/commit/6a3380930a25648c866c6b26115cb2ebeb787eca) 已推送到 `main`。提交前 69 项相关用例、Rust 格式与 37 项测试、双架构 sidecar 检查、格式、类型、237 项 Vitest、36 项 Node 测试、构建和 48 项 E2E 均通过。
+- **[三平台 CI](https://github.com/ihopefulChina/Larto/actions/runs/50948627381)**。macOS arm64、Intel x64、Windows x64 和 Linux x64 均通过原生 RPC、构建、启动与 Rust MCP `get_state`。四端应用日志均确认加载 Rust 的 28 个设备预设。Apple Silicon 首次排队 15 分钟后因 GitHub 运行器容量不足被取消，[单独重跑](https://github.com/ihopefulChina/Larto/actions/runs/50948627381/job/157290053619) 通过 48 项 E2E，含首屏英文 UA、Nexus 5x 小数 DPR、快速切机和 PC 自适应。Windows 按既有配置排除 1 项 Unix 专用 Rust 测试并跳过 3 项符号链接用例，其余通过。
+- **[发布包 smoke](https://github.com/ihopefulChina/Larto/actions/runs/50948634778)**。四架构分别在原生运行器解压 macOS 和 Windows ZIP、Linux tar.gz。包内预设、双语 UA、小数 DPR、18 项 MCP 工具目录、应用启动与截图检查通过，三平台共 19 个文件通过清单校验。CI 和发布包共 8 份截图归档均核对提交、SHA-256 与 PNG 解码。
+- **发布边界**。分支验证中 `verify-npm`、`publish-release`、`publish-mcp` 全部跳过。未打标签、未发布。真实飞书登录和 JSAPI、手机预览、安装升级及正式签名仍待 UAT。
+
 ## 2026-12-22 — Rust 接管设备预设、默认视口和双语 UA
 
 - **范围**。按[迁移计划](RUST_MIGRATION_PLAN.md)优先接入可一次生成、无需登录数据的设备预设。主进程启动时调用一次 `devices.profiles`，逐字段核对 28 个机型和 56 条 UA。shell 通过只读 `devices:profiles` 获取快照，原生菜单、模拟器、`devices:list` 和 MCP 共用同一目录。保持原有公开字段、首屏屏障、PC 实测尺寸、触控、CDP 队列与重载确认。修正 iOS 26.0.0 被截成 26 的问题，并保留 Nexus 5x 的 2.6 DPR 精度。

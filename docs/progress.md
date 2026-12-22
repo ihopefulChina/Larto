@@ -2,6 +2,18 @@
 
 按时间倒序追加。每条写清：做了什么、怎么验证的、结论、遗留。不要写账号/租户/密钥。
 
+## 2026-12-22 — 修复 larto-mcp 的 GitHub Actions 自动发布认证
+
+- **原因与修复**。npm 返回的可信发布者列表为空，原来的 `publish-mcp` 虽有 `id-token: write`，仍会报 `ENEEDAUTH`。已在 npm 为 `ihopefulChina/Larto` 的 `release.yml` 配置可信发布，回读确认允许直接发布。GitHub 的 `npm` 环境仅允许 `main` 分支和 `v*` 标签。临时 npm 登录已退出，未添加长期发布令牌。
+- **线上验证**。[工作流修复](https://github.com/ihopefulChina/Larto/commit/fd7ce995571115f922c7fb0d8e934e2406b8b8bf) 增加 `verify-npm`，版本标签发布前必须通过认证。[从 main 单独运行](https://github.com/ihopefulChina/Larto/actions/runs/50945804510/job/157272828166) 已成功用 GitHub OIDC 身份换取 `larto-mcp` 短期令牌。构建和两个发布任务均按预期跳过。npm `latest` 仍为 0.3.0，完整性摘要与本地打包一致。新版本上传和对应标签更新留到下次正式发版核验。
+- **本地验证**。`actionlint`、6 个令牌交换成功和异常场景、MCP 包内容检查、Rust 格式与 34 项测试、macOS 双架构 sidecar 自检、格式、类型、223 项 Vitest、36 项 Node 测试、构建及 45 项 E2E 通过。本次未改动应用代码，真实飞书登录、租户切换与 JSAPI 仍待 UAT。
+
+## 2026-12-22 — larto-mcp 0.3.0 已发布并验证
+
+- **npm**。在官方 registry 完成暂存、自动审核和发布授权。[larto-mcp@0.3.0](https://www.npmjs.com/package/larto-mcp/v/0.3.0) 已成为 `latest`。子包与 `v0.3.0` 标签一致，25 项桥测试通过。暂存包、公开 tarball 和本地打包结果逐字节一致，公开包 SHA-512 与 `dist.integrity` 匹配。
+- **[Release 工作流](https://github.com/ihopefulChina/Larto/actions/runs/50911207993/attempts/3)**。首次重跑仍报 `ENEEDAUTH`。本机补发后只重跑失败的 `publish-mcp` 任务，第 3 次运行成功。任务通过 25 项测试，识别到同版本已存在并跳过上传。GitHub Trusted Publishing 直接上传仍待验证。
+- **官网与桌面端**。[官网](https://ihopefulchina.github.io/Larto/) 的 `npx --yes larto-mcp@latest install cursor` 在官方 registry 和本机镜像分别用空缓存、临时用户目录运行，均安装 0.3.0 并写入正确的 Cursor 配置。公开 npm 包与桌面版 0.3.0 联测通过 45 项 E2E，含 stdio 初始化、18 项工具目录比对与 `get_state` 调用。未修改日常使用的客户端配置。
+
 ## 2026-12-22 — 发布 Larto 0.3.0 并更新官网
 
 - **版本和主分支**。将 Rust 迁移分支快进合入仓库默认分支 `main`，推送带说明的标签 [`v0.3.0`](https://github.com/ihopefulChina/Larto/releases/tag/v0.3.0)。标签对应 [`390dc18`](https://github.com/ihopefulChina/Larto/commit/390dc18c33b934761411010ff6bd864cbd3f6efb)。同步更新桌面与 MCP 包版本、发布说明、安装指南、安全政策和官网升级指引。

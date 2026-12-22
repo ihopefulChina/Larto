@@ -2,6 +2,14 @@
 
 按时间倒序追加。每条写清：做了什么、怎么验证的、结论、遗留。不要写账号/租户/密钥。
 
+## 2026-12-22 — 主窗口目标尺寸和最小尺寸迁入 Rust
+
+- **范围**。评估窗口尺寸、JSAPI 路由、登录入口、更新和代理策略后，优先复用已有机型目录。空参 `window.sizes` 一次生成 28 个机型 × 6 档缩放的尺寸表。启动时并行读取，全表比对后同步用于首次打开、切机和缩放。Electron 保留工作区裁剪、原生边框、已有窗口恢复、全屏和最大化处理。未新增公开 IPC，未向 Rust 发送屏幕或窗口位置。
+- **回退验证**。禁用、超时、进程退出、旧版缺少方法或任意一项错误时独立使用 TypeScript。非预设缩放和自定义机型按原公式计算。在隔离目录分别启动新版、旧版和禁用 sidecar 的 Electron，iPhone 17 Pro 以 85% 缩放启动时，三份截图均为 2360×1646 像素。旧版仍使用 Rust 设备目录，窗口尺寸单独回退。
+- **本机检查**。34 项相关测试、Rust 格式与 45 项测试、双架构 sidecar 构建、Prettier、类型检查、268 项 Vitest、36 项 Node 测试及应用构建通过。启用和禁用 sidecar 各通过 49 项 E2E，切机和缩放期间未重复请求尺寸表。Clippy 仅报告 `devices.rs` 原有的两处参数过多提示。
+- **本机包验证**。macOS arm64 原生和 x64（Rosetta）临时签名 ZIP 均通过签名完整性、解压启动、包内 RPC、手机二维码、Rust MCP、截图及退出检查。两份日志均确认 `window sizes: Rust`。打包应用的 smoke 会在窗口尺寸回退时失败，正常启动仍允许回退。
+- **遗留**。原生 Intel、Windows、Linux 的窗口边框和工作区、实体多显示器切换、真实飞书登录与 JSAPI 仍待 UAT。本轮未触发远端 CI 或发布。
+
 ## 2026-12-22 — 修复 macOS CI 截图失败
 
 - [3c9a053 的 Intel 任务](https://github.com/ihopefulChina/Larto/actions/runs/50961597365/job/157325095493) 在二维码和 Rust MCP 检查通过后，`capturePage` 报 `UnknownVizError`。运行器日志记录了五次 EGL 初始化失败和 GPU 进程退出。macOS CI 的两条 smoke 命令现与发布包一致，使用 `--disable-gpu`。正常应用启动、桌面 E2E 和发布包配置均未改动。

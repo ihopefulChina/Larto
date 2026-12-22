@@ -4,7 +4,7 @@
 //! written to stdout per line. Logs must stay off stdout so an Electron host can
 //! parse the stream safely.
 
-use larto_core::{devices, http, jsapi, mock_rules, preview, settings, url};
+use larto_core::{devices, http, jsapi, mock_rules, preview, settings, url, window};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use std::path::Path;
@@ -182,14 +182,16 @@ fn dispatch_method(
     profile: Option<&Path>,
 ) -> Result<Value, DispatchError> {
     match method {
-        "devices.profiles" => {
+        "devices.profiles" | "window.sizes" => {
             if !params_object(params)?.is_empty() {
                 return Err(DispatchError::invalid_params("expected empty params"));
             }
-            Ok(
-                serde_json::to_value(devices::profiles())
-                    .expect("device profiles are serializable"),
-            )
+            if method == "window.sizes" {
+                Ok(serde_json::to_value(window::sizes()).expect("window sizes are serializable"))
+            } else {
+                Ok(serde_json::to_value(devices::profiles())
+                    .expect("device profiles are serializable"))
+            }
         }
         "preview.mobile" => {
             params_object(params)?;
@@ -353,6 +355,28 @@ mod tests {
                 .unwrap();
             assert_eq!(response(&result)["error"]["code"], -32602);
             assert!(!result.contains("unexpected"));
+        }
+    }
+
+    #[test]
+    fn window_sizes_use_preset_ids_and_percentage_keys_without_screen_input() {
+        let output = handle_line(&request(1, "window.sizes", json!({})))
+            .unwrap()
+            .unwrap();
+        let table = &response(&output)["result"];
+        assert_eq!(table.as_object().unwrap().len(), 28);
+        assert_eq!(
+            table["iphone-17-pro"]["75"],
+            json!({
+                "width": 1180, "height": 736, "minWidth": 959, "minHeight": 640
+            })
+        );
+        for params in [json!({"bounds": "private"}), json!([]), Value::Null] {
+            let output = handle_line(&request(1, "window.sizes", params))
+                .unwrap()
+                .unwrap();
+            assert_eq!(response(&output)["error"]["code"], -32602);
+            assert!(!output.contains("private"));
         }
     }
 

@@ -1,22 +1,34 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { EventEmitter } from 'node:events'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { findDevice } from '../src/shared/devices'
+import { localWindowSize } from '../src/main/window-sizes'
+import type { SettingsStore } from '../src/main/store'
+
+const { newWindow, workArea } = vi.hoisted(() => ({
+  newWindow: vi.fn(),
+  workArea: { x: -1600, y: 10, width: 1600, height: 1000 }
+}))
 
 vi.mock('electron', () => ({
   app: {},
-  BrowserWindow: class {},
+  BrowserWindow: newWindow,
   nativeTheme: {
     themeSource: 'dark',
     shouldUseDarkColors: true,
     on: vi.fn(),
     off: vi.fn()
   },
-  screen: {},
+  screen: {
+    getDisplayMatching: () => ({ workArea }),
+    getPrimaryDisplay: () => ({ workArea })
+  },
   shell: {}
 }))
 
-const { isTrustedShellUrl, sizeForDevice } = await import('../src/main/window')
+const { isTrustedShellUrl, sizeForDevice, createMainWindow, fitWindowToDevice, getMainWindow } =
+  await import('../src/main/window')
 
 describe('sizeForDevice', () => {
   const area = { x: 0, y: 0, width: 2000, height: 1400 }
@@ -35,6 +47,77 @@ describe('sizeForDevice', () => {
       height: 54
     })
     expect(framed).toEqual({ width: 1000, height: 700 })
+  })
+})
+
+describe('host window sizing', () => {
+  const phone = findDevice('iphone-17-pro')
+  const saved = { x: -1100, y: 50, width: 1000, height: 760 }
+
+  function open(windowBounds?: Electron.Rectangle) {
+    const sizeFor = vi.fn(localWindowSize)
+    const getBounds = vi.fn(() => saved)
+    const win = Object.assign(new EventEmitter(), {
+      webContents: { setWindowOpenHandler: vi.fn(), on: vi.fn() },
+      isDestroyed: () => false,
+      loadFile: vi.fn(),
+      loadURL: vi.fn(),
+      show: vi.fn(),
+      isFullScreen: vi.fn(() => false),
+      isMaximized: vi.fn(() => false),
+      getBounds,
+      getContentBounds: () => ({ width: getBounds().width - 16, height: getBounds().height - 54 }),
+      setMinimumSize: vi.fn(),
+      setBounds: vi.fn()
+    })
+    newWindow.mockImplementationOnce(function () {
+      return win
+    })
+    const settings = {
+      get: () => ({ deviceId: phone.id, zoom: 75, windowBounds })
+    } as SettingsStore
+    createMainWindow(settings, undefined, sizeFor)
+    win.emit('ready-to-show')
+    return { win, sizeFor }
+  }
+
+  afterEach(() => {
+    getMainWindow()?.emit('closed')
+    newWindow.mockClear()
+  })
+
+  it('uses the startup preset before any native frame exists', () => {
+    const { sizeFor } = open()
+    expect(sizeFor).toHaveBeenCalledExactlyOnceWith(phone, 75)
+    expect(newWindow).toHaveBeenCalledWith(expect.objectContaining({ width: 1180, height: 736 }))
+  })
+
+  it('restores saved outer bounds then measures the frame and clamps to a left-hand display', () => {
+    const { win, sizeFor } = open(saved)
+    expect(newWindow).toHaveBeenCalledWith(expect.objectContaining(saved))
+    expect(sizeFor).not.toHaveBeenCalled()
+    fitWindowToDevice(phone, 100, sizeFor)
+    expect(sizeFor).toHaveBeenCalledExactlyOnceWith(phone, 100)
+    expect(win.setMinimumSize).toHaveBeenCalledWith(975, 694)
+    expect(win.setBounds).toHaveBeenCalledWith({ x: -1196, y: 10, width: 1196, height: 1000 }, true)
+  })
+
+  it('does not force a PC to its initial size or shrink an already larger window', () => {
+    const { win, sizeFor } = open(saved)
+    fitWindowToDevice(findDevice('pc-windows'), 150, sizeFor)
+    expect(win.setMinimumSize).toHaveBeenCalledWith(925, 694)
+    expect(win.setBounds).not.toHaveBeenCalled()
+    win.getBounds.mockReturnValue({ ...saved, width: 1500, height: 940 })
+    fitWindowToDevice(phone, 50, sizeFor)
+    expect(win.setBounds).not.toHaveBeenCalled()
+  })
+
+  it.each(['isFullScreen', 'isMaximized'] as const)('only adjusts minimums when %s', (mode) => {
+    const { win, sizeFor } = open(saved)
+    win[mode].mockReturnValue(true)
+    fitWindowToDevice(findDevice('ipad-pro'), 150, sizeFor)
+    expect(win.setMinimumSize).toHaveBeenCalledWith(1597, 694)
+    expect(win.setBounds).not.toHaveBeenCalled()
   })
 })
 

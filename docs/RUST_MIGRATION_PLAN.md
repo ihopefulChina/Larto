@@ -29,6 +29,7 @@ cargo fmt --manifest-path rust/Cargo.toml -- --check
 | 方法 | 参数 | 返回 |
 | --- | --- | --- |
 | `devices.profiles` | `{}` | 有序数组，每项含 `device`、默认 `viewport` 和按 `zh-CN`、`en-US` 索引的 `userAgents` |
+| `window.sizes` | `{}` | 按机型 ID 和缩放百分比索引的窗口内容尺寸，每项含 `width`、`height`、`minWidth`、`minHeight` |
 | `settings.defaults` | 无 | 默认 `Settings` |
 | `settings.normalize` | `{ settings }` | 规范化后的 `Settings` |
 | `settings.push_history` | `{ settings, url }` | 更新地址历史后的 `Settings` |
@@ -94,6 +95,8 @@ Electron 主进程暂时保留 TypeScript fallback，先用相同 fixture 做结
 
 1. **已接入设备预设**。已有 Rust 目录可复用，能用全量数据和首屏行为验证，且无需传递账号或网页数据。
 2. **已接入手机预览**。`preview.mobile` 在一次请求内处理本机判断、LAN 主机替换、表单编码和提示选择。Electron 保留网卡枚举、完整结果校验、TypeScript 回退、二维码绘制和独立的 PC 推送。包内 RPC 检查覆盖 IPv6 替换与参数编码，应用 smoke 通过 shell IPC 检查链接、提示和 PNG 尺寸。
-3. **暂缓单独迁移更新策略**。`src/main/updater.ts` 的平台与安装格式判断可独立测试，但需依赖宿主的签名与安装状态，单独调用 RPC 收益有限。
+3. **已接入窗口尺寸计算**。复用 Rust 机型目录和缩放档位，启动时并行预取全部 168 组目标尺寸和最小尺寸。独立校验和回退，旧版 sidecar 仍能提供设备目录。切机、缩放及首次打开窗口均无需额外 RPC。显示器、原生边框、窗口位置和状态仍由 Electron 处理。
+4. **下一候选为 JSAPI 路由表**。Rust 已有分类规则，渲染层仍在每次调用时使用本地分类。可以在启动时获取静态表，先全量验证方法、别名和真实鉴权路径。需要额外的只读 shell IPC，避免逐次跨进程传递参数或改变 preload 同步回调时序。
+5. **暂缓登录入口、更新和代理策略**。双品牌登录入口只有四种语言组合，回调校验和会话读取依赖宿主。更新能力取决于本机签名和安装方式。代理转换规则较短，且配置可能包含凭证。单独为这些判断增加 RPC 的收益有限。
 
 真实扫码登录、运行中的 Cookie/session、JSAPI preload 注入、Chromium DevTools 停靠、CDP 命令执行、Electron 权限策略、更新安装和发布打包继续由宿主负责。真实飞书与原生平台验收另行记录。

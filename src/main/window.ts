@@ -3,27 +3,15 @@ import { fileURLToPath } from 'node:url'
 import { app, BrowserWindow, screen, shell } from 'electron'
 import { APP_NAME } from '@shared/constants'
 import { findDevice, type DeviceSpec } from '@shared/devices'
-import {
-  DEVTOOLS_COLUMN_MIN_W,
-  SIMULATOR_COLUMN_MIN_W,
-  SIMULATOR_COLUMN_PAD_W
-} from '@shared/ide-split'
 import type { IpcEventChannel, IpcEvents } from '@shared/ipc'
 import type { SettingsStore } from './store'
 import { resolveTheme, windowBackgroundColor } from './theme'
 import { createLogger } from './logger'
+import { DEFAULT_WINDOW, localWindowSize, type WindowSizer } from './window-sizes'
 
 const log = createLogger('window')
 
-/** Official content proportions; macOS additionally uses the hidden-inset title bar from §2. */
-export const DEFAULT_WINDOW = { width: 1180, height: 845, minWidth: 909, minHeight: 640 }
-
-/**
- * Shell chrome around the simulated device, in CSS px (app.css, border-box): title bar 40
- * (address / device / zoom live there) and simulator padding 20px above/below.
- * The column is the scaled device width + 32 (min 410) and DevTools needs 300.
- */
-const FRAME_CHROME_H = 40 + 20 + 20
+export { DEFAULT_WINDOW }
 
 export interface NativeFrameSize {
   width: number
@@ -45,24 +33,17 @@ export function sizeForDevice(
   device: DeviceSpec,
   zoom: number,
   area: Electron.Rectangle,
-  frame: NativeFrameSize = { width: 0, height: 0 }
+  frame: NativeFrameSize = { width: 0, height: 0 },
+  sizeFor: WindowSizer = localWindowSize
 ): { width: number; height: number } {
-  const framed = (width: number, height: number) => ({
-    width: Math.min(width + frame.width, area.width),
-    height: Math.min(height + frame.height, area.height)
-  })
-  if (device.platform === 'pc') {
-    return framed(DEFAULT_WINDOW.width, DEFAULT_WINDOW.height)
+  return framedSize(sizeFor(device, zoom), area, frame)
+}
+
+function framedSize(size: NativeFrameSize, area: Electron.Rectangle, frame: NativeFrameSize) {
+  return {
+    width: Math.min(size.width + frame.width, area.width),
+    height: Math.min(size.height + frame.height, area.height)
   }
-  const scale = zoom / 100
-  const column = Math.max(
-    SIMULATOR_COLUMN_MIN_W,
-    Math.ceil(device.width * scale) + SIMULATOR_COLUMN_PAD_W
-  )
-  return framed(
-    Math.max(DEFAULT_WINDOW.width, column + DEVTOOLS_COLUMN_MIN_W),
-    Math.max(DEFAULT_WINDOW.minHeight, FRAME_CHROME_H + Math.ceil(device.height * scale))
-  )
 }
 
 function nativeFrameSize(win: BrowserWindow): NativeFrameSize {
@@ -81,7 +62,11 @@ function nativeFrameSize(win: BrowserWindow): NativeFrameSize {
  * is visible, so switching to a taller preset or zooming in does not leave the frame cut off.
  * Everything is clamped to the current display so large presets (iPad Pro) stay on screen.
  */
-export function fitWindowToDevice(device: DeviceSpec, zoom: number): void {
+export function fitWindowToDevice(
+  device: DeviceSpec,
+  zoom: number,
+  sizeFor: WindowSizer = localWindowSize
+): void {
   const win = getMainWindow()
   if (!win) return
   const area = screen.getDisplayMatching(win.getBounds()).workArea
@@ -90,16 +75,13 @@ export function fitWindowToDevice(device: DeviceSpec, zoom: number): void {
   // bounds; unlike `useContentSize`, this therefore cannot add the frame again on every launch.
   const frame = nativeFrameSize(win)
   const isPc = device.platform === 'pc'
-  const wantedMin = isPc ? DEFAULT_WINDOW.minWidth : device.width + 70 + 387 + 100
-  const minWidth = Math.min(
-    Math.max(DEFAULT_WINDOW.minWidth + frame.width, wantedMin + frame.width),
-    area.width
-  )
-  const minHeight = Math.min(DEFAULT_WINDOW.minHeight + frame.height, area.height)
+  const size = sizeFor(device, zoom)
+  const minWidth = Math.min(size.minWidth + frame.width, area.width)
+  const minHeight = Math.min(size.minHeight + frame.height, area.height)
   win.setMinimumSize(minWidth, minHeight)
   if (win.isFullScreen() || win.isMaximized()) return
   const bounds = win.getBounds()
-  const wanted = sizeForDevice(device, zoom, area, frame)
+  const wanted = framedSize(size, area, frame)
   const width = Math.max(bounds.width, minWidth, isPc ? 0 : wanted.width)
   const height = isPc ? bounds.height : Math.max(bounds.height, wanted.height)
   if (width === bounds.width && height === bounds.height) return
@@ -113,7 +95,11 @@ export function sendToRenderer<C extends IpcEventChannel>(channel: C, payload: I
   if (win) win.webContents.send(channel, payload)
 }
 
-export function createMainWindow(settings: SettingsStore, onShown?: () => void): BrowserWindow {
+export function createMainWindow(
+  settings: SettingsStore,
+  onShown?: () => void,
+  sizeFor: WindowSizer = localWindowSize
+): BrowserWindow {
   const existing = getMainWindow()
   if (existing) {
     existing.show()
@@ -122,7 +108,7 @@ export function createMainWindow(settings: SettingsStore, onShown?: () => void):
     return existing
   }
 
-  const bounds = restoreBounds(settings)
+  const bounds = restoreBounds(settings, sizeFor)
   const { dark } = resolveTheme()
 
   const nativeChrome =
@@ -216,10 +202,17 @@ export function isCurrentShellUrl(url: string): boolean {
   return isTrustedShellUrl(url, devUrl)
 }
 
-function restoreBounds(settings: SettingsStore) {
+function restoreBounds(settings: SettingsStore, sizeFor: WindowSizer) {
   const { windowBounds: saved, deviceId, zoom } = settings.get()
   // First launch: size the window so the default device is fully visible (centred by Electron).
-  if (!saved) return sizeForDevice(findDevice(deviceId), zoom, screen.getPrimaryDisplay().workArea)
+  if (!saved)
+    return sizeForDevice(
+      findDevice(deviceId),
+      zoom,
+      screen.getPrimaryDisplay().workArea,
+      undefined,
+      sizeFor
+    )
   const display = screen.getDisplayMatching(saved)
   const { x, y, width, height } = display.workArea
   const fits =

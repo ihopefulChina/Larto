@@ -12,3 +12,4 @@ pub mod mock_rules;
 pub mod preview;
 pub mod settings;
 pub mod url;
+pub mod window;

@@ -711,6 +711,10 @@ try {
       const logs = readFileSync(resolve(USER_DATA, 'logs/main.log'), 'utf8')
       if (process.env.LARTO_DISABLE_RUST_SIDECAR === '1') {
         check(
+          'TypeScript window sizes used when disabled',
+          logs.includes('window sizes: TypeScript')
+        )
+        check(
           'TypeScript device profiles used when disabled',
           logs.includes('device profiles: TypeScript (28)')
         )
@@ -719,6 +723,11 @@ try {
           logs.includes('MCP TypeScript listening on')
         )
       } else if (process.env.LARTO_RUST_SIDECAR) {
+        check(
+          'Rust window sizes loaded once for device and zoom changes',
+          logs.includes('window sizes: Rust') &&
+            logs.split('rust sidecar request: window.sizes#').length === 2
+        )
         check(
           'Rust device profiles accepted at startup',
           logs.includes('device profiles: Rust (28)')

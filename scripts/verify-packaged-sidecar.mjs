@@ -80,12 +80,45 @@ function verifyRpc(args, cases) {
 }
 
 function verifyDeviceProfiles() {
-  const replies = callRpc([], [['devices.profiles', {}]])
+  const replies = callRpc(
+    [],
+    [
+      ['devices.profiles', {}],
+      ['window.sizes', {}]
+    ]
+  )
   const profiles = replies[0]?.result
-  assert.deepEqual(replies, [{ jsonrpc: '2.0', id: 0, result: profiles }])
+  const sizes = replies[1]?.result
+  assert.deepEqual(replies, [
+    { jsonrpc: '2.0', id: 0, result: profiles },
+    { jsonrpc: '2.0', id: 1, result: sizes }
+  ])
   assert.equal(profiles.length, 28)
   const byId = new Map(profiles.map((p) => [p.device.id, p]))
   assert.equal(byId.size, profiles.length)
+  assert.deepEqual(Object.keys(sizes).sort(), [...byId.keys()].sort())
+  for (const row of Object.values(sizes)) {
+    assert.deepEqual(Object.keys(row), ['50', '75', '85', '100', '125', '150'])
+  }
+  assert.deepEqual(sizes['iphone-17-pro'][85], {
+    width: 1180,
+    height: 823,
+    minWidth: 959,
+    minHeight: 640
+  })
+  assert.deepEqual(sizes['ipad-pro'][150], {
+    width: 1868,
+    height: 2129,
+    minWidth: 1581,
+    minHeight: 640
+  })
+  assert.deepEqual(sizes['pc-windows'][50], {
+    width: 1180,
+    height: 845,
+    minWidth: 909,
+    minHeight: 640
+  })
+  console.log('Verified window sizes for 28 devices and 6 zoom levels')
   const phone = byId.get('iphone-17-pro')
   assert.deepEqual(phone.viewport, { width: 402, height: 771 })
   assert.match(phone.userAgents['zh-CN'], /iPhone OS 26_0 .*Version\/26\.0 .*LarkLocale\/zh_CN/)

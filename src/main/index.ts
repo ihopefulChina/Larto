@@ -38,6 +38,7 @@ import { resolveRustSidecarPath, RustSettingsFile, RustSidecarClient } from './r
 import { applyThemeMode, onThemeUpdated, resolveTheme, windowBackgroundColor } from './theme'
 import { UpdaterService } from './updater'
 import { createMainWindow, fitWindowToDevice, getMainWindow, sendToRenderer } from './window'
+import { loadWindowSizes } from './window-sizes'
 
 app.setName(APP_NAME)
 if (process.platform === 'win32') app.setAppUserModelId(APP_ID)
@@ -85,7 +86,8 @@ async function bootstrap(): Promise<void> {
   log.debug(`rust sidecar candidate=${executablePath ?? 'none'}`)
   const rustSidecar = new RustSidecarClient({ logger: log })
   if (executablePath) setHttpSidecar(rustSidecar)
-  const profilesReady = loadDeviceProfiles(executablePath ? rustSidecar : undefined)
+  const client = executablePath ? rustSidecar : undefined
+  const presetsReady = Promise.all([loadDeviceProfiles(client), loadWindowSizes(client)])
 
   const smoke = process.argv.some((a) => a.startsWith('--smoke-test='))
   process.on('uncaughtException', (err) => {
@@ -262,7 +264,7 @@ async function bootstrap(): Promise<void> {
       account.logout()
     }
     // Zooming in must not leave the frame cut off (device switches go through guest:setDevice).
-    if (keys.includes('zoom')) fitWindowToDevice(guestManager.currentDevice, next.zoom)
+    if (keys.includes('zoom') && getMainWindow()) fitWindow()
     if (
       keys.some((k) =>
         (['theme', 'language', 'deviceId', 'zoom'] as (keyof Settings)[]).includes(k)
@@ -319,8 +321,9 @@ async function bootstrap(): Promise<void> {
     })
 
   await app.whenReady()
-  const { profiles, source: profileSource } = await profilesReady
+  const [{ profiles, source: profileSource }, windowSizes] = await presetsReady
   log.info(`device profiles: ${profileSource} (${profiles.length})`)
+  log.info(`window sizes: ${windowSizes.source}`)
   // macOS may also deliver open-url while the first CLI link is still being resolved.
   while (initialDeepLinkReady) {
     const pending = initialDeepLinkReady
@@ -386,6 +389,7 @@ async function bootstrap(): Promise<void> {
   }
   registerIpc({
     settings,
+    fitWindow,
     account,
     updater,
     mcp,
@@ -430,6 +434,10 @@ async function bootstrap(): Promise<void> {
     proxyReady = true
   }
 
+  function fitWindow(): void {
+    fitWindowToDevice(guestManager.currentDevice, settings.get().zoom, windowSizes.sizeFor)
+  }
+
   function openWindow(onShown?: () => void): BrowserWindow {
     // Prefer a cold-launch link over a possibly unreachable saved page on the first load.
     if (pendingDeepLink && !getMainWindow()) {
@@ -437,9 +445,9 @@ async function bootstrap(): Promise<void> {
       pendingDeepLink = null
     }
     guestManager.presetDevice(settings.get().deviceId, profiles)
-    const win = createMainWindow(settings, onShown)
+    const win = createMainWindow(settings, onShown, windowSizes.sizeFor)
     // Restored bounds may predate a taller preset or zoom (or this rule); grow to fit once.
-    fitWindowToDevice(guestManager.currentDevice, settings.get().zoom)
+    fitWindow()
     win.webContents.on('will-attach-webview', (_event, webPreferences, params) => {
       guestManager.hardenWebPreferences(webPreferences, params)
     })
@@ -532,6 +540,7 @@ async function bootstrap(): Promise<void> {
       if (app.isPackaged) {
         // A working TS fallback can hide a missing or non-executable release resource.
         if (profileSource !== 'Rust') return finish(false, 'packaged device profiles fell back')
+        if (windowSizes.source !== 'Rust') return finish(false, 'packaged window sizes fell back')
         const result = await rustSidecar.tryRequest<{ url: string }>('url.normalize', {
           input: 'localhost:17331'
         })

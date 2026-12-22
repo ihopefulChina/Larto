@@ -16,11 +16,12 @@ import { resolveTheme } from './theme'
 import type { UpdaterService } from './updater'
 import { consentBroker } from './consent'
 import { IdeSplitController } from './ide-split-drag'
-import { fitWindowToDevice, getMainWindow, isCurrentShellUrl } from './window'
+import { getMainWindow, isCurrentShellUrl } from './window'
 import type { RustSidecarClient } from './rust-sidecar'
 
 export interface IpcDeps {
   settings: SettingsStore
+  fitWindow: () => void
   account: AccountService
   updater: UpdaterService
   mcp: McpService
@@ -149,7 +150,7 @@ export function registerIpc(deps: IpcDeps): void {
     })
     // ResizeObserver / drag previews can fire every frame. They only change an existing PC
     // viewport and must not repeatedly query displays or animate the outer application window.
-    if (!req.background) fitWindowToDevice(guestManager.currentDevice, deps.settings.get().zoom)
+    if (!req.background) deps.fitWindow()
   })
   handle('guest:deviceCommandFailed', (_e, req) => guestManager.failDeviceRequest(req))
   handle('guest:clearCache', (_e, id) => guestManager.clearCache(id))

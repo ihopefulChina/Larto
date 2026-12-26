@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      use_macos_15:
+        description: Use macOS 15 on Apple Silicon for this branch run if the latest image is busy
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -33,7 +38,7 @@ jobs:
             artifact: windows-x64
             sidecar: build/sidecar/win/x64/larto-sidecar.exe
           - name: macOS Apple Silicon
-            runner: macos-latest
+            runner: ${{ github.ref_type == 'branch' && inputs.use_macos_15 && 'macos-15' || 'macos-latest' }}
             artifact: macos-arm64
             sidecar: build/sidecar/mac/arm64/larto-sidecar
           - name: macOS Intel
@@ -56,7 +61,7 @@ jobs:
       - run: cargo fmt --manifest-path rust/Cargo.toml --all --check
       - run: cargo test --locked --manifest-path rust/Cargo.toml
       # The Intel release job verifies the ZIP on a clean runner without node_modules.
-      - run: node scripts/build-rust-sidecar.mjs
+      - run: node scripts/build-rust-sidecar.mjs --native
       - name: Verify native sidecar RPC without installed JS dependencies
         run: node scripts/verify-packaged-sidecar.mjs "${{ matrix.sidecar }}"
       - run: pnpm install --frozen-lockfile

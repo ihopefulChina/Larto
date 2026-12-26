@@ -115,7 +115,7 @@ Electron 主进程保留 TypeScript fallback，使用相同样例比对结果。
 
 ### 打包与验证
 
-- `pnpm rust:build` 使用 `rust/Cargo.lock` 构建 release 程序。macOS 一次构建 arm64、x64 两个目标。Windows x64 使用 MSVC，Linux x64 使用 GNU。各平台的 `pnpm dist:*` 会自动执行这一步。
+- `pnpm rust:build` 使用 `rust/Cargo.lock` 构建 release 程序。macOS 一次构建 arm64、x64 两个目标。Windows x64 使用 MSVC，Linux x64 使用 GNU。各平台的 `pnpm dist:*` 会自动执行这一步。常规 CI 使用 `node scripts/build-rust-sidecar.mjs --native`，只构建已执行 Rust 测试的本机目标，避免 Intel Mac 依赖另一架构的下载。Mac 打包仍准备两个目标，`rustup target add` 退出码为 1 时最多再尝试两次。手动在分支上运行 CI 或打包验证时，若默认 Apple 芯片队列长时间无可用机器，可以选择 `use_macos_15`，改用 macOS 15 的原生 arm64 环境。标签打包和常规推送不受此项影响。
 - electron-builder 从 `build/sidecar/${os}/${arch}` 选取当前目标，放到 `process.resourcesPath/sidecar/<arch>/larto-sidecar`，Windows 带 `.exe` 后缀。
 - CI 在四类 runner 上执行 Rust 格式、单测、构建和原生 RPC 检查。为覆盖 Intel Mac 在空目录验包的条件，CI 在安装 JS 依赖前直接用 Node 启动 Rust 构建与检查脚本。中文二维码使用独立生成的固定矩阵，另测短链接排除歧义掩码和长短链接编码解码。设置 `LARTO_TEST_SIDECAR` 指向当前架构的可执行文件后，`pnpm test` 会额外核对实际读写回包、文件内容、飞书与 Lark 的请求参数，以及 MCP 双路径和中断接管。Release 工作流解压 ZIP 或 tar.gz，使用 `node scripts/verify-packaged-sidecar.mjs <可执行文件>` 在临时目录检查 URL、HTTP/OpenAPI 请求组装、设置、日志和进程退出码，并单独以 `--account` 验证账号记录写入、读取与清空。脚本还会以 `--mcp 0` 启动临时回环监听，核对全部 19 项工具的描述和参数，关闭 stdin 后验证进程退出。随后启动打包后的 Electron，以隔离配置加载本地测试页，核对页面、截图与主进程的真实 RPC。CI 与发布包的正常启动检查都设置 `LARTO_SMOKE_RUST_MCP=1`，由应用向自己启动的 Rust 监听器请求 `get_state`。只有请求前后为同一 Rust 子进程，且返回的 MCP 地址、页面地址与就绪状态均正确才通过。自检通过 `node:http` 直连该回环地址，拒绝重定向。5 秒期限包含读取 SSE 正文。
 - `pnpm e2e` 使用两个独立的 Electron 进程和同一临时目录，验证随机测试值加密、重启解密及清空。macOS 使用 `--use-mock-keychain`，Linux 缺少受保护后端时检查只留下空记录。

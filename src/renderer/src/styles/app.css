@@ -2127,7 +2127,7 @@ body.pc-resizing * {
     width var(--dur-menu) var(--ease-out),
     background var(--dur-menu) var(--ease-out);
 }
-.resizer.active::after,
+body.ide-resizing .resizer::after,
 .resizer:focus-visible::after {
   width: 3px;
   background: var(--accent);

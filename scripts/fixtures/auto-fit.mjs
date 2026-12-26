@@ -142,10 +142,29 @@ async function verifySplit({ win, shell, set, until, saved, waitZoom }) {
     win.setContentSize(960, 640)
     await settled(650, 714)
     await until(() => strip()?.getBounds().x === 650, 'clamped saved divider')
+    // Press Enter at the input boundary, before React can paint a new frame.
+    // A held divider must ignore it, and the first key after release must work.
+    await shell(`(() => {
+      const keys = window.splitEnter = []
+      const off = window.larto.on('split:changed', ({dragging}) => {
+        if (!dragging) off()
+        const event = new KeyboardEvent('keydown', {key:'Enter',bubbles:true,cancelable:true})
+        document.querySelector('.resizer').dispatchEvent(event)
+        keys.push([dragging,event.defaultPrevented])
+      })
+    })()`)
     down()
+    await until(() => shell('window.splitEnter.length === 1'), 'native divider pressed')
+    assert.deepEqual(await shell('window.splitEnter'), [[true, false]])
+    await settled(650, 714, true)
     up()
     assert.equal(saved().simulatorColumnWidth, 714)
-    await key('Enter')
+    await until(() => shell('window.splitEnter.length === 2'), 'native divider released')
+    assert.deepEqual(await shell('window.splitEnter.splice(0)'), [
+      [true, false],
+      [false, true]
+    ])
+    await shell('delete window.splitEnter')
     await settled(650, null)
     await waitZoom(47)
     console.log('split-resize-verified')

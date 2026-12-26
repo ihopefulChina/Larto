@@ -27,7 +27,9 @@ export function IdePanel({ focusUrl }: { focusUrl: () => void }) {
   const [panelWidth, setPanelWidth] = useState(0)
   const [canvasHeight, setCanvasHeight] = useState(0)
   const [draftWidth, setDraftWidth] = useState<number | null>(null)
-  const [active, setActive] = useState(false)
+  // Native pointer IPC and keyboard input can arrive before the next render.
+  // Read the most recent drag state even when the last frame shows the opposite.
+  const draggingRef = useRef(false)
 
   const device = useApp((s) => findDeviceProfile(s.deviceProfiles, s.settings.deviceId).device)
   const screen = useSimulator((s) => (s.display?.deviceId === deviceId ? s.display : device))
@@ -99,7 +101,7 @@ export function IdePanel({ focusUrl }: { focusUrl: () => void }) {
   useEffect(() => {
     return on('split:changed', ({ width, dragging, failed }) => {
       if (failed) useApp.getState().showToast(t('toolbar.splitFailed'))
-      setActive(dragging)
+      draggingRef.current = dragging
       document.body.classList.toggle('ide-resizing', dragging)
       if (dragging && width > 0) setDraftWidth(width)
       else if (!dragging) setDraftWidth(null)
@@ -144,7 +146,7 @@ export function IdePanel({ focusUrl }: { focusUrl: () => void }) {
       {showDevTools && (
         <>
           <div
-            className={`resizer ${active ? 'active' : ''}`}
+            className="resizer"
             ref={resizeKeys}
             role="separator"
             aria-orientation="vertical"
@@ -169,7 +171,7 @@ export function IdePanel({ focusUrl }: { focusUrl: () => void }) {
               if (event.button === 0) saveWidth(null)
             }}
             onKeyDown={(event) => {
-              if (event.ctrlKey || event.metaKey || active || sashCovered) return
+              if (event.ctrlKey || event.metaKey || draggingRef.current || sashCovered) return
               const step = event.altKey ? 1 : event.shiftKey ? 50 : 10
               const panel = panelRef.current?.getBoundingClientRect().width ?? panelWidth
               let target: number

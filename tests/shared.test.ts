@@ -112,6 +112,9 @@ describe('devices', () => {
     expect(fit(511, 683)).toBe(49)
     expect(fit(512, 682)).toBe(49)
     expect(fit(410, 670, 'iphone-13')).toBe(75)
+    expect(fit(960, 564, 'iphone-13')).toBe(50)
+    expect(fit(960, 632, 'iphone-13')).toBe(50)
+    expect(fit(960, 633, 'iphone-13')).toBe(75)
     expect(fit(1600, 1600)).toBe(100)
     for (const size of [0, 1, -1, 0.5, NaN, Infinity, 2 ** 32]) {
       expect(fit(size, 670)).toBeNull()

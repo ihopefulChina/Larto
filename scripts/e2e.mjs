@@ -1360,8 +1360,9 @@ try {
     {
       cwd: ROOT,
       env: { ...env, LARTO_USER_DATA: shellProfile, LARTO_SHELL_TEST_PROFILE: shellProfile },
-      // Leave room for the 90 s Chromium cold open alongside the shell checks.
-      timeout: 180_000,
+      // The shell suite includes several separate DevTools cold starts.
+      // Keep each operation's own deadline, including the 90 s startup bound.
+      timeout: 300_000,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'inherit']
     }

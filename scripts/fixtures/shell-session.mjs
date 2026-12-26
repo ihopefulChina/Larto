@@ -330,11 +330,15 @@ async function verifyWorkbench(win, guest, shell, page, dismiss, readClipboard) 
   await verifyWorkspaceShortcuts({ win, guest, shell, page, click, until, dismiss, profile })
   await verifyToolbar({ win, guest, shell, page, click, until, dismiss, profile })
   await verifyCustomDevices({ win, guest, shell, page, click, until, profile })
+  // macOS may cap a requested 780 px window at the display's work area.
+  // Use an exact compact canvas: 550 px fit 50% of 844, but not 75%.
+  win.setContentSize(960, 660)
+  await until(() => shell('innerWidth === 960 && innerHeight === 660'), 'compact phone canvas')
   await click('.zoomMenu > button')
   await click('.zoomMenu [role=menuitem]')
   await until(
     () =>
-      shell(`document.querySelector('.zoomMenu > button').textContent.trim()==='75%' &&
+      shell(`document.querySelector('.zoomMenu > button').textContent.trim()==='50%' &&
     document.querySelector('.simulatorContent').scrollHeight===document.querySelector('.simulatorContent').clientHeight`),
     'largest fitting device zoom'
   )
@@ -517,7 +521,7 @@ async function verifyWorkbench(win, guest, shell, page, dismiss, readClipboard) 
   console.log('navigation-policy-verified')
   const set = (patch) => shell(`window.larto.invoke('settings:set',${JSON.stringify(patch)})`)
   await set({ showDevTools: true, simulatorColumnWidth: 410 })
-  win.setContentSize(1150, 640)
+  win.setContentSize(1024, 640)
   await until(
     () =>
       shell(`document.querySelector('.simulatorContent').getBoundingClientRect().width===410 &&

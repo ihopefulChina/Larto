@@ -53,8 +53,21 @@ export async function verifyCompass({ guest, shell, page, until, click, invoke, 
   assert.equal(await shell("document.querySelector('.systemPanel .compassValue input').value"), '0')
   await aim(354.5)
   await last(354.5)
+  const turnStart = (await events()).length
   await click('.systemPanel .compassModes button:nth-child(2)')
-  await last(0.5)
+  // A moving heading lasts only 200 ms. Read past north and check the first
+  // transition in order even when several events arrived between polls.
+  const turn = await until(async () => {
+    const samples = (await events()).slice(turnStart)
+    const moved = samples.findIndex(([, data]) => data.direction !== 354.5)
+    if (moved < 0 || samples.length < moved + 2) return
+    return samples.slice(0, moved + 2)
+  }, 'compass rotation across north')
+  assert.deepEqual(turn.slice(-3), [
+    ['onCompassChange', { direction: 354.5 }],
+    ['onCompassChange', { direction: 0.5 }],
+    ['onCompassChange', { direction: 6.5 }]
+  ])
   await click(menu)
   await click('.toggleBackground:enabled')
   await until(() => shell("!!document.querySelector('.guestBackground')"), 'hidden compass')

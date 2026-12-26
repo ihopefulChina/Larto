@@ -21,8 +21,9 @@ function fail(code: number, message: string, previewIssue?: PreviewIssue): Jsapi
 }
 
 // loadURL rejects ERR_ABORTED when a page replaces itself before its first
-// load event. Follow that navigation in place. A Chromium error page can
-// finish loading too, so require a successful main-frame commit first.
+// load event. It can also resolve on a subframe's fragment change while the
+// main response is incomplete. Require a same-origin main-frame commit and
+// its load event in both cases, since even Chromium error pages can finish.
 async function loadPreview(
   win: BrowserWindow,
   target: URL,
@@ -35,7 +36,7 @@ async function loadPreview(
   let starts = 0
   let committed = false
   let finish!: (ok: boolean) => void
-  const replacement = new Promise<boolean>((resolve) => {
+  const mainFrameLoaded = new Promise<boolean>((resolve) => {
     finish = resolve
   })
   const blocked = (issue: PreviewIssue) => {
@@ -93,10 +94,10 @@ async function loadPreview(
     finish(false)
   }
   const ready = () => {
-    if (starts > 1 && committed) finish(true)
+    if (committed) finish(true)
   }
   const stop = () => {
-    if (starts > 1) finish(false)
+    if (starts > 0) finish(false)
   }
   contents.on('did-start-navigation', start)
   contents.on('did-navigate', commit)
@@ -116,7 +117,7 @@ async function loadPreview(
       )
         throw error
     })
-    if (starts > 1 && !(await replacement)) return false
+    if (!(await mainFrameLoaded)) return false
     return !win.isDestroyed() && committed && allowed(contents.getURL())
   } finally {
     requests.onResponseStarted(null)

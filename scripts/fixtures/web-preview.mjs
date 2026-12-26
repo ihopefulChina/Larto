@@ -215,9 +215,42 @@ export async function verifyWebPreview({ win, guest, page, shell, until, dismiss
   }
 }
 
+// Record only event kinds and numeric failure codes. Never log the preview URL or payload.
+async function observePreview(win, run) {
+  const events = []
+  const capture = (_event, child) => {
+    if (child.getParentWindow() !== win) return
+    const wc = child.webContents
+    wc.on('did-start-navigation', (e) => {
+      if (e.isMainFrame && !e.isSameDocument) events.push('start')
+    })
+    wc.on('did-navigate-in-page', (_e, _url, main) => {
+      if (!main) events.push('frame-history')
+    })
+    for (const name of ['did-fail-provisional-load', 'did-fail-load']) {
+      wc.on(name, (_e, code, _description, _url, main) => {
+        if (main) events.push(name + '/' + code)
+      })
+    }
+    for (const name of ['did-navigate', 'did-finish-load', 'did-stop-loading', 'destroyed']) {
+      wc.on(name, () => events.push(name))
+    }
+    child.on('show', () => events.push('show'))
+  }
+  app.on('browser-window-created', capture)
+  try {
+    await run(events)
+  } catch (error) {
+    console.error('Preview event order', events)
+    throw error
+  } finally {
+    app.off('browser-window-created', capture)
+  }
+}
+
 // Exercise the real JSAPI inspector after the preservation test has cleared its log.
 export async function verifyPreviewDiagnostics({
-  disconnect,
+  settlePartial,
   win,
   guest,
   invoke,
@@ -289,7 +322,11 @@ export async function verifyPreviewDiagnostics({
     assert.equal(response.errorCode, 1002)
     assert.equal(children().length, 0)
     await click('.traceWebPreview[aria-pressed=false]')
-    assert.equal((await open('/schema-replace')).errMsg, 'openSchema:ok')
+    await observePreview(win, async (events) => {
+      const result = await open('/schema-replace')
+      events.push(result.errorCode ?? 'callback')
+      assert.equal(result.errMsg, 'openSchema:ok')
+    })
     const [child] = children()
     assert.equal(child.webContents.getURL(), origin + '/schema')
     assert.equal(
@@ -313,11 +350,38 @@ export async function verifyPreviewDiagnostics({
       () => children().some((w) => w.webContents.getURL() === origin + '/schema-partial'),
       'replacement document committed'
     )
-    disconnect()
+    settlePartial(false)
     assert.equal((await partial).errorCode, 1014)
     await match('.traceDetail[data-hint=previewPartial]')
     assert.equal(await shell("document.querySelector('.tracePanel').dataset.source"), engine)
     assert.equal(children().length, 0)
+    for (const complete of [true, false]) {
+      await observePreview(win, async (events) => {
+        const pending = open('/schema-frame').then((result) => {
+          events.push(result.errorCode ?? 'callback')
+          return result
+        })
+        await until(() => events.includes('frame-history'), 'subframe changed its fragment')
+        const [preview] = children()
+        assert.equal(preview.isVisible(), false)
+        assert.ok(!events.includes('did-finish-load'))
+        settlePartial(complete)
+        const result = await pending
+        if (complete) {
+          assert.equal(result.errMsg, 'openSchema:ok')
+          assert.ok(events.indexOf('did-finish-load') >= 0)
+          assert.ok(events.indexOf('did-finish-load') < events.indexOf('callback'))
+          assert.ok(preview.isVisible())
+          preview.destroy()
+        } else {
+          assert.equal(result.errorCode, 1014)
+          assert.ok(!events.includes('show'))
+          assert.ok(preview.isDestroyed())
+          await match('.traceDetail[data-hint=previewPartial]')
+        }
+      })
+    }
+    console.log('preview-frame-verified', engine)
     await click('.traceWebPreview[aria-pressed=true]')
     await click('.traceActions button:last-of-type')
     await match('.traceEmpty')

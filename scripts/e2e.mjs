@@ -1619,6 +1619,10 @@ try {
     shellTest.includes(('preview-diagnostics-verified ' + engine).trim())
   )
   check(
+    'openSchema waits for the main document after subframe history changes and rejects truncated HTML',
+    shellTest.includes('preview-frame-verified ' + engine)
+  )
+  check(
     'JSAPI search counts, event tabs, ordered auth context, expired rule hits and keyboard return',
     shellTest.includes('trace-filter-verified ' + engine)
   )

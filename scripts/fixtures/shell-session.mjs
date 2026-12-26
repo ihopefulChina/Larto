@@ -102,10 +102,13 @@ const server = createServer((_req, res) => {
     return res.end(Buffer.alloc(49152, 65))
   }
   if (path.startsWith('/image/')) return serveImage(_req, res)
-  if (path === '/schema-partial') {
+  if (path === '/schema-partial' || path === '/schema-frame') {
     partialPreview = res
-    res.writeHead(200, { 'Content-Type': 'text/html', 'Content-Length': 65536 })
-    res.write('<title>Partial</title><p>' + '.'.repeat(4096))
+    const frame =
+      path === '/schema-frame' ? '<iframe srcdoc="<script>location.hash=1</script>"></iframe>' : ''
+    const body = '<title>Partial</title>' + frame + '<p>' + '.'.repeat(4096)
+    res.writeHead(200, { 'Content-Type': 'text/html', 'Content-Length': body.length + 1 })
+    res.write(body)
     return
   }
   if (path === '/schema-next') {
@@ -1502,8 +1505,9 @@ async function verifyInspector(win, guest, shell, page, dismiss, readClipboard) 
     engine
   })
   await verifyPreviewDiagnostics({
-    disconnect: () => {
-      partialPreview.destroy()
+    settlePartial: (complete) => {
+      if (complete) partialPreview.end('!')
+      else partialPreview.destroy()
       partialPreview = undefined
     },
     win,

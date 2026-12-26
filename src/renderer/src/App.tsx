@@ -3,6 +3,7 @@ import { ZOOM_LEVELS } from '@shared/devices'
 import type { ShellCommand } from '@shared/ipc'
 import { Startup } from './components/Startup'
 import { on } from '@/lib/bridge'
+import { SettingsRecovery } from './components/SettingsRecovery'
 import { setAutoFit, useApp, useT } from '@/store/app'
 import { canPreview, requestPageFind, simulatorActions, useSimulator } from '@/store/simulator'
 import { IdePanel } from './components/IdePanel'
@@ -136,6 +137,7 @@ export function App() {
         onClearCache={clearCache}
         onToggleDevTools={() => toggleDevTools()}
       />
+      <SettingsRecovery />
       <IdePanel focusUrl={focusUrl} />
       {modal === 'customDevices' && <CustomDevices />}
       {modal === 'toolbar' && <ToolbarEditor />}

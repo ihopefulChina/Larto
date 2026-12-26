@@ -221,6 +221,45 @@ export async function verifyAddresses({ win, shell, guest, until, profile, targe
   )
   await focus()
   assert.equal(await shell("document.querySelectorAll('.history-item').length"), 1)
+  const shiftDelete = () =>
+    shell(
+      "address.dispatchEvent(new KeyboardEvent('keydown',{key:'Delete',shiftKey:true,bubbles:true,cancelable:true}))"
+    )
+  await shell("press('ArrowDown')")
+  await shiftDelete()
+  await until(
+    () =>
+      shell(
+        "!!document.querySelector('.history-hints [role=status]') && !document.querySelector('.history-remove') && !!document.querySelector('.history-star')"
+      ),
+    'bookmark remains after removing the recent URL'
+  )
+  await shell("press('Enter')")
+  assert.equal(await shell("address.getAttribute('aria-expanded')"), 'true')
+  assert.equal(saved().lastUrl, '')
+  assert.deepEqual(saved().urlHistory, [])
+  assert.deepEqual(saved().bookmarks, [{ name: '联调', url: target }])
+  await guest.executeJavaScript("history.replaceState({},'','#return')")
+  await until(
+    () => shell("address.value.endsWith('#return')"),
+    'same-page change before reselection'
+  )
+  await shell("press('ArrowDown')")
+  await until(
+    () => shell("!!document.querySelector('.history-item.active .history-star')"),
+    'reselected after removal'
+  )
+  await shell("press('Enter')")
+  await until(
+    async () => guest.getURL() === target && (await state()).lastUrl === target,
+    'reselect the bookmarked URL explicitly'
+  )
+  await focus()
+  await click('.history-remove')
+  await until(async () => (await state()).lastUrl === '', 'remove shared row by mouse')
+  assert.equal(saved().bookmarks.length, 1)
+  await shell("window.larto.invoke('settings:pushHistory'," + JSON.stringify(target) + ')')
+  await until(() => shell("!!document.querySelector('.history-remove')"), 'recent restored')
   await click('.history-item .history-star')
   await click('.bookmarkRemove')
   await closed()
@@ -238,6 +277,83 @@ export async function verifyAddresses({ win, shell, guest, until, profile, targe
   )
   assert.deepEqual(saved().urlHistory, [target])
   console.log('address-deep-link-verified')
+  for (const method of ['button', 'key']) {
+    const temporary = target.split('#')[0] + '#/detail?code=' + method
+    await focus()
+    await type('.urlbox input', temporary)
+    if (method === 'button') await click('.historyOnce')
+    else
+      await shell(
+        "address.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',shiftKey:true,bubbles:true,cancelable:true}))"
+      )
+    await until(() => guest.getURL() === temporary && !guest.isLoading(), 'open once by ' + method)
+    assert.deepEqual((await state()).urlHistory, [target])
+    assert.equal(saved().lastUrl, target)
+  }
+  await guest.executeJavaScript("history.replaceState({},''," + JSON.stringify(target) + ')')
+  await until(() => shell('address.value===' + JSON.stringify(target)), 'return after open once')
+  // Fragment-only navigation exercises the actual guest without sending even
+  // the inert login markers to the local web server.
+  const cleanLink = target.split('#')[0] + '#/orders?tab=a+b&x=%2f'
+  const loginLink = cleanLink + '&access_token=local-marker'
+  const deep = 'opdev://open?url=' + encodeURIComponent(loginLink)
+  await focus()
+  await type('.urlbox input', deep)
+  await click('.history .addressPrivacy button')
+  assert.equal(await shell('address.value'), cleanLink)
+  assert.equal(guest.getURL(), target)
+  await type('.urlbox input', deep)
+  await shell("press('Enter')")
+  await until(
+    async () => guest.getURL() === loginLink && (await shell('address.value')) === loginLink,
+    'exact one-shot link'
+  )
+  await shell("window.larto.invoke('settings:pushHistory'," + JSON.stringify(loginLink) + ')')
+  assert.deepEqual(saved().urlHistory, [target])
+  assert.equal(saved().lastUrl, target)
+  bookmark.click()
+  await until(
+    () => shell("!!document.querySelector('.bookmarkModal .addressPrivacy button')"),
+    'bookmark login warning'
+  )
+  await shell(
+    "document.querySelector('#bookmark-name').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}))"
+  )
+  assert.equal(saved().bookmarks.length, 0)
+  await click('.bookmarkModal .addressPrivacy button')
+  assert.equal(await shell("document.querySelector('#bookmark-url').value"), cleanLink)
+  await click('.bookmarkModal .primary')
+  await closed()
+  assert.equal(saved().bookmarks[0].url, cleanLink)
+  assert.equal(guest.getURL(), loginLink)
+  win.webContents.send('shell:command', { type: 'openPreview' })
+  await until(
+    () => shell("!!document.querySelector('.previewAddress .addressPrivacy')"),
+    'mobile sharing warning'
+  )
+  await click('.previewDialog .tabs button:last-child')
+  await until(
+    () =>
+      shell(
+        "!!document.querySelector('.previewAccount') || !!document.querySelector('[data-action=login]')"
+      ),
+    'desktop target'
+  )
+  assert.ok(await shell("!!document.querySelector('.previewAddress .addressPrivacy')"))
+  assert.equal(await shell("document.querySelector('.previewTarget').value"), loginLink)
+  await shell("window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))")
+  await closed()
+  assert.ok(!readFileSync(join(profile, 'settings.json'), 'utf8').includes('local-marker'))
+  await focus()
+  await click('.history-item .history-star')
+  await click('.bookmarkRemove')
+  await closed()
+  await guest.executeJavaScript("history.replaceState({},''," + JSON.stringify(target) + ')')
+  await until(
+    () => shell('address.value===' + JSON.stringify(target)),
+    'original address after private edit'
+  )
+  console.log('address-login-verified')
   // Exercise the actual address field without sending form drafts to the guest.
   const first = new URL('/orders?variant=one', target).href
   const second = new URL('/orders?variant=two', target).href

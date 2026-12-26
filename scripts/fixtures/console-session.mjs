@@ -147,6 +147,39 @@ export async function verifyConsole({ win, guest, page, shell, until, readClipbo
       "[...document.querySelectorAll('.consoleDetail,.consoleStep,.consoleNavigation')].every(el=>el.scrollWidth<=el.clientWidth)"
     )
   )
+  await click('.consoleDetail .activityLink')
+  await match(
+    '.activityList[data-source=' + engine + '] .activityRow[data-anchor][data-kind=console]'
+  )
+  assert.equal(
+    await shell("document.querySelector('.activityAnchor strong').textContent"),
+    timestamp
+  )
+  assert.equal(
+    await shell("document.querySelector('.activityRow[data-anchor] time').textContent"),
+    '0 ms'
+  )
+  assert.equal(
+    await shell("document.querySelector('.activityPanel').textContent.includes('hidden-sentinel')"),
+    false
+  )
+  await click('.activityFilters [data-filter=console]')
+  assert.ok(
+    await shell(
+      "[...document.querySelectorAll('.activityPanel,.activityHead,.activityList,.activityRow,.activityDetail')].every(el=>el.scrollWidth<=el.clientWidth+1)"
+    )
+  )
+  await key('.activityList', 'Home')
+  await match('.activityRow:first-child[aria-selected=true]')
+  await key('.activityList', 'Escape')
+  await until(
+    () => shell("document.activeElement.matches('.consoleDetail .activityLink')"),
+    'return to exact log'
+  )
+  assert.equal(await selection(), middle)
+  assert.equal(await shell("document.querySelector('.consoleToolbar input').value"), 'NO STOCK')
+  await step(2)
+  console.log('activity-console-verified', engine)
   await filter('')
   console.log('console-occurrences-verified')
   await click('.consoleOptions input')

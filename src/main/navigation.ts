@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util'
+import { canRecordHistory, withoutLoginParameters } from '@shared/addresses'
 import { MAX_URL_LENGTH } from '@shared/settings'
 import {
   hasUnpairedSurrogate,
@@ -17,7 +18,14 @@ export async function inspectNavigationAddress(
   if (typeof input !== 'string') return { error: 'invalidUrl' }
   const local = inspectAddress(input)
   // An unpaired UTF-16 surrogate has no representation in a Rust String.
-  if (!client || input.length > MAX_URL_LENGTH || hasUnpairedSurrogate(input)) return local
+  if (
+    !client ||
+    input.length > MAX_URL_LENGTH ||
+    hasUnpairedSurrogate(input) ||
+    withoutLoginParameters(input) !== input ||
+    ('url' in local && !canRecordHistory(local.url))
+  )
+    return local
   const reply = await client.tryRequest<AddressInspection>('url.inspect', { input })
   return reply && isDeepStrictEqual(reply, local) ? reply : local
 }
@@ -32,7 +40,8 @@ export function resolveNavigationUrl(
   const local = kind === 'opdev' ? parseOpdevDeepLink(input) : normalizeUrl(input)
   if (!local || (kind === 'opdev' && (local.length > MAX_URL_LENGTH || !isPreviewableUrl(local))))
     return null
-  if (!client) return Promise.resolve(local)
+  if (!client || !canRecordHistory(local) || withoutLoginParameters(input) !== input)
+    return Promise.resolve(local)
   const reply =
     kind === 'opdev'
       ? client.tryRequest<{ url: string | null }>('url.parse_opdev', { url: input })

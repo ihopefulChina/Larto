@@ -46,11 +46,12 @@ cargo fmt --manifest-path rust/Cargo.toml -- --check
 | `window.sizes` | `{}` | 按机型 ID 和缩放百分比索引的窗口内容尺寸，每项含 `width`、`height`、`minWidth`、`minHeight` |
 | `settings.defaults` | 无 | 默认 `Settings` |
 | `settings.normalize` | `{ settings }` | 规范化后的 `Settings`。启用 `serde_json` 的 `float_roundtrip`，确保 JS 数值往返一致。旧版改变定位坐标或 Mock 内容时按原始补丁回退 |
-| `settings.push_history` | `{ settings, url }` | 更新启动页并按规范化 URL 保留最近 10 条不同记录的 `Settings` |
+| `settings.push_history` | `{ settings, url }` | 跳过带登录参数的网址，身份链接不自动重开。按规范化 URL 保留最近 10 条不同记录的 `Settings` |
 | `settings.clear_history` | `{ settings, clearLastUrl? }` | 清空地址历史后的 `Settings`，只有明确传入 `true` 时才同时清除启动网址 |
 | `settings.edit_address` | `save` 或 `unpin` 带收藏列表和目标网址，保存时传名称，编辑时加原网址。单条 `remove` 带历史、启动网址和目标网址 | 仅返回 `{ bookmarks }` 或 `{ urlHistory, lastUrl }` |
 | `settings.load` | `{}` | `{ contents }`，文件原文，缺失时为 `null` |
 | `settings.save` | `{ contents }`，已校验的 JSON 对象原文 | `{ ok: true }` |
+| `settings.save_checked` | `{ contents, expected }`，上次原文或 `null` | `{ ok: true }`，检测到外部改动返回 `{ changed: true }`，保留原文件 |
 | `logs.append` | `{ line }`，包含行尾换行 | `{ size }`，写入后当前文件的字节数 |
 | `passport.login_routes` | `{}` | 飞书与 Lark 的中英文登录地址，按品牌固定回调页，不接收网页或身份数据 |
 | `http.prepare` | `{ version, method, hasBody, passport? }` | 方法、默认请求头、超时，以及 Passport 操作对应的 URL 和公开参数 |
@@ -62,12 +63,13 @@ cargo fmt --manifest-path rust/Cargo.toml -- --check
 | `preview.lan_plan` | `{ rows }`，最多 256 组 IPv4 前两段组成的 16 位整数和疑似虚拟网卡标记 | 按推荐顺序排列的原行下标和类别，不含完整地址或网卡名称 |
 | `preview.lan_ready` | `{}`，独立的 `--preview-check` 进程 | `true` 表示支持检查，旧版、不可用或已禁用时由主进程回退 |
 | `preview.check_lan` | `{ address, port }`，仅上述独立进程，已校验的本机 IPv4 和当前预览服务的非零端口 | 返回 `connected`、`refused`、`timeout` 或 `failed`。连接前先绑定到同一地址，不发送应用数据 |
+| `preview.pc_failure` | `{ issue }`，HTTP 400–599 或约定的传输、代理准备和预览拒绝类别 | `{ reason, hint?, httpStatus? }`，区分明确拒绝与送达未知，不接收网址、账号或响应正文 |
 | `preview.mobile` | `{ url, appId?, useLanIp?, lanIp? }`，`lanIp` 仅接受 IPv4 | `{ schema, warnings }` |
 | `preview.qr` | `{ schema }`，限定飞书网页预览前缀和至多 2331 字节的 ASCII 链接 | `{ size, mask, modules }`，模块按行排列，每格一个 0 或 1 字节，整体用 Base64 编码 |
 | `url.guest_hash_mode` | `{ url }` | `{ mode }` |
 | `url.parse_opdev` | `{ url }` | `{ url }` |
 | `mock.normalize_rules` | `{ rules }` | `{ rules }` |
-| `mock.match` | `{ rules, method, params, origin? }` | `MockHit` 或 `null`。省略来源时跳过指定网站的规则。与 `jsapi.mock_plan` 共用保留方法判断，三项鉴权和两项列表同步方法始终返回 `null` |
+| `mock.match` | `{ rules, method, params, origin? }` | `MockHit` 或 `null`。省略来源时跳过指定网站的规则。与 `jsapi.mock_plan` 共用保留方法判断，三项鉴权和两项列表同步方法始终返回 `null`。独立筛选进程失败返回 `-32010`，超时返回 `-32011`，均不选择后续规则 |
 | `proxy.plan` | `{ mode, url, bypass }`。仅手动模式发送代理地址和绕过列表 | Chromium 的 `system`、`direct` 或 `fixed_servers` 配置。校验规则和端口、规范化列表，不访问代理或目标网站 |
 | `proxy.startup` | 与 `proxy.plan` 一致，打开窗口时预取 | 有序候选配置。手动和直连各自后备系统代理，系统模式只尝试一次。等会话恢复后额外等待上限 200 毫秒，不影响连接池和已有会话的处理 |
 | `proxy.compare` | `{ routes }`，按模拟器、默认、图片、更新顺序传入首个同线路分区的下标，缺失为 `null` | 返回分组、缺失下标和 `same`、`different`、`partial` 或 `unknown`。不传网站、代理地址和 PAC 原文 |
@@ -75,8 +77,10 @@ cargo fmt --manifest-path rust/Cargo.toml -- --check
 | `network.limit_presets` | `{}`，启动时预取一次 | 编辑器的三组上下行 Kbps 和延迟毫秒数。3G、4G 与实际限速预设共用参数。Wi-Fi 示例仅供编辑，默认网络仍不限速 |
 | `network.custom` | `{ profile, downloadKbps, uploadKbps, latencyMs }`，应用自定义限速时请求 | 将 `normal`、`4g` 或 `3g` 转为当前网页的 CDP 参数。速率乘 125 得到字节每秒，零表示该方向不限速。拒绝全零、超限、离线和多余字段。Electron 校验全部字段并独立回退 |
 | `network.profiles` | `{}`，启动时读取一次 | `normal`、`4g`、`3g` 和 `offline`，延迟用毫秒，吞吐量用字节每秒。Electron 校验完整预设，异常或旧版时回退到 TypeScript |
+| `activity.timeline` | `{ events }`，至多 500 条日志、300 条网络和 300 条 JSAPI，仅含来源、相对起点、时长和问题标记 | 前后 0.5、2、10 秒内的记录和问题索引、分类数量及跨越基准时刻的索引 |
+| `network.selection` | `{ rows }`，筛选后至多 300 条相对起点、时长、状态 | 跨度、活跃时间、并发峰值与时段、失败、进行中、成功数量和成功耗时中位数、P95 |
 | `network.origins` | `{ groups }`，按来源分组且按发起顺序排列的相对开始时间、时长和状态，合计最多 300 条 | 每组的活跃毫秒数、失败和进行中数量、首个失败与最长已结束请求的组内下标。无符合项时省略对应下标 |
-| `network.analyze` | `{ observations, nowMs }`，最多 300 条计时（含可选 `sentMs`、`responseMs`）、状态码、错误码、缓存、重定向及可选的 `simulatedOffline`、前一跳位置 `redirectFrom`、同路径首行位置 `seriesFrom` | `{ timeline, summary, rows, chains?, peaks?, series? }`，按输入顺序给出相对开始时间、总耗时、可选分段 `phases`、状态、慢请求标记和问题类别，区分模拟断网与普通断网。时间轴包含 `spanMs`、`busyMs` 和 `peak`，并发至少为 2 时另附各段峰值的 `offsetMs`、`durationMs`。与其他请求重叠的行附 `overlap`（`count`、`sharedMs`） |
+| `network.analyze` | `{ observations, nowMs }`，最多 300 条计时（含可选 `sentMs`、`responseMs`）、状态码、错误码、缓存、重定向及可选的 `simulatedOffline`、前一跳位置 `redirectFrom`、同路径首行位置 `seriesFrom`、同次导航首个保留位置 `navigationFrom` | `{ timeline, summary, rows, chains?, peaks?, series?, navigations? }`，按输入顺序给出相对开始时间、总耗时、可选分段 `phases`、状态、慢请求标记和问题类别，区分模拟断网与普通断网。时间轴包含 `spanMs`、`busyMs` 和 `peak`，并发至少为 2 时另附各段峰值的 `offsetMs`、`durationMs`。与其他请求重叠的行附 `overlap`（`count`、`sharedMs`） |
 | `files.plan` | `pick`、`media`、`video`、`read` 或 `store`，仅选项与数值 | 选择上限、媒体时长和压缩策略、读取范围和编码、保存后用量或错误码 |
 | `system.ping` | `{}` | `"pong"`，仅在共享进程发生超时后检查是否恢复处理请求 |
 | `jsapi.catalog` | `{}` | 按桥方法名排序的 `{ method, group, sdk, callbacks?, topic?, contact?, events? }[]`，不含响应、规则和查询条件 |
@@ -93,8 +97,9 @@ cargo fmt --manifest-path rust/Cargo.toml -- --check
 | `console.analyze` | 最多 500 项 `rows: [{ key, level, current }]`，可选 `starts` 只含各次加载在快照中的首行下标，可选 `includeErrors` | 本页和全部分级统计、按最后出现倒序的组、重复组的有序 `members`。提供 `starts` 时另返回按先后排列的 `loads`，含首末下标、分级计数和首条错误下标（没有则为 `null`）。仅在 `includeErrors: true` 时附带所有错误的有序下标 `errorRows` |
 | `jsapi.exit_plan` | 平台、触发方式、历史可用性、标签及页面和容器的侧滑选项、返回和关闭确认开关 | `back`、`close` 或 `ignore` 和是否提示确认。仅由模拟器的用户操作触发 |
 | `jsapi.image_formats` | `{}` | 图片类型、保存扩展名、文件头特征和适用平台，不传图片、地址或请求参数 |
-| `jsapi.analyze` | `{ calls }`，最多 300 项，来源类别、状态、数字错误码和当前页面标记。本页成功的可见性通知可加 `visibility` 枚举，授权请求可加 `authFlow` 枚举（`code` 或 `access`）。按路由允许签名时钟和地址差异、回传类型、`appKeyIssue` 及 `authStop` 分类 | 失败、鉴权和 Mock 计数，`byFilter` 各类记录下标，当前文档最后一次 config 的下标，诊断类别。存在完整的隐藏和恢复通知时另返回 `resumes` 下标对 |
-| `jsapi.mock_plan` | `{ rules: [{ apiName, enable, filtered, scope? }] }` | 按原始行顺序返回 `candidate`、`reserved`、`disabled` 或 `shadowed`，后者的 `by` 为首条覆盖规则的零基下标 |
+| `jsapi.analyze` | `{ calls }`，最多 300 项，来源类别、状态、数字错误码和当前页面标记。本页成功的可见性通知可加 `visibility` 枚举，授权请求可加 `authFlow` 枚举（`code` 或 `access`）。按路由允许签名时钟和地址差异、回传类型、`appKeyIssue` 及 `authStop` 分类。已返回的调用还可附 `callbackIssue` | 可选的 `callbackNotes` 保存回调提示及原行下标。失败、鉴权和 Mock 计数，`byFilter` 各类记录下标，当前文档最后一次 config 的下标，诊断类别。存在完整的隐藏和恢复通知时另返回 `resumes` 下标对 |
+| `jsapi.mock_plan` | `{ rules: [{ apiName, enable, filtered, scope?, condition? }] }` | 按原始行顺序返回 `candidate`、`reserved`、`disabled` 或 `shadowed`，后者的 `by` 为首条覆盖规则的零基下标 |
+| `jsapi.mock_batch` | `{ saved, draft }`，每行含两个本次请求内的正整数编号 | 新增、修改、移除、顺序变化和仅追加的下标。移除针对原列表，其他下标针对草稿 |
 | `jsapi.mock_edit` | `{ rules, draft, index }`，已有规则和草稿只传与 mock_plan 相同的字段，新建时 index 为 null | 插入或编辑下标 `index`、挡住草稿的原行 `blockedBy` 和新受影响的原行 `hides`，下标从 0 开始 |
 | `jsapi.classify` | `{ method }` | handler 类型和真实鉴权标记 |
 
@@ -128,7 +133,7 @@ Electron 主进程保留 TypeScript fallback，使用相同样例比对结果。
 - 已接入设置持久化和文件日志。主进程仅向文件操作进程传入 `LARTO_SIDECAR_DATA_DIR`。未指定绝对目录返回 `-32001`，文件操作失败返回 `-32002`，额外的路径参数返回 `-32602`。默认模式的文件方法只操作 `settings.json`、`logs/main.log` 及相应的临时文件和轮转文件。
 - 保留原有设置格式、Zod 逐字段恢复、可写字段白名单和同步变更事件。设置读写单次启动进程，日志使用独立常驻进程，单次请求默认超时 1.5 秒。失败时先结束对应进程，再核对已完成的写入和执行 TypeScript 回退，避免迟到写入覆盖新状态或重复追加日志。
 - HTTP/OpenAPI 已接入请求组装。Rust 根据品牌、语言和操作选择固定路由，生成请求头和公开字段。覆盖 Passport 资料、两类租户列表、切换租户，以及签名校验、授权码、授权查询与确认、PC 预览。两个 RPC 都不接收任意目标地址、Cookie、Session ID、凭证 ID、网页地址、签名、nonce、OAuth state 或真实响应。
-- TypeScript 保留相同的请求规则。主进程核对完整结果，超时、进程异常或字段不一致时使用本地结果。主进程在发包前复查身份与页面，仍由 Electron 的 `session.defaultSession.fetch` 统一应用代理、显式 Cookie 和重定向策略。准备、发送和读取响应共享超时时间，发包后不通过回退重发。
+- TypeScript 保留相同的请求规则。主进程核对完整结果，超时、进程异常或字段不一致时使用本地结果。主进程在发包前等待代理变更或回滚结束，复查身份与页面。Passport 和 JSAPI 保留 Electron 默认会话，PC 推送使用独立内存会话。两者都应用生效的代理、显式 Cookie 和手动重定向策略。准备、发送和读取响应共享超时时间，发包后不通过回退重发。
 - MCP 的回环监听、健康检查、Streamable HTTP、工具目录与请求分发已迁到独立的 Rust 进程。Electron 通过私有管道提供实时状态和 19 个工具的执行能力。stdio 桥继续使用同一份公开目录和 HTTP 接口。启动时检查 Rust 内嵌目录。目录缺失、不匹配、启动失败或进程意外退出时，TypeScript 在原端口接管新请求，已分发的工具调用不会自动重放。
 - Rust 监听下，`/health`、协议协商、列出工具以及普通 `get_state`、`list_devices` 不需要加载 SDK。Rust 仅在这两种只读工具只带空参数对象时移除该对象，保持私有管道兼容。主进程与 SDK 共用脱敏和设备字段筛选。每次读取当前机型列表，保留自定义机型的顺序和像素比。其他工具或带元数据、额外字段、非法参数的查询首次使用时建立一次主进程工具连接，由 Rust 用独立编号匹配每个请求。SDK 只处理工具参数、执行和结果校验。端口切换后重新建立连接，旧请求不会在新端口重放。
 - 账号文件由独立的 `larto-sidecar --account` 进程读写，只能操作指定目录的 `account.json`。普通 RPC 与 MCP 不开放下列方法。每次读写启动一个进程，失败时按设置文件相同的规则回退。Electron 保留品牌校验、`safeStorage` 加解密、实时 Cookie、登录和鉴权流程。macOS Keychain、Windows DPAPI 和 Linux keyring 仍需各自在真实环境验收。
@@ -152,7 +157,7 @@ Electron 主进程保留 TypeScript fallback，使用相同样例比对结果。
 1. **已接入设备预设**。已有 Rust 目录可复用，能用全量数据和首屏行为验证，且无需传递账号或网页数据。
 2. **已接入手机预览**。`preview.mobile` 在一次请求内处理本机判断、LAN 主机替换、表单编码和提示选择。Electron 保留网卡枚举、完整结果校验、TypeScript 回退、二维码绘制和独立的 PC 推送。包内 RPC 检查覆盖 IPv6 替换与参数编码，应用 smoke 通过 shell IPC 检查链接、提示和 PNG 尺寸。
 3. **已接入窗口尺寸和画布适配**。复用 Rust 机型目录和缩放档位，启动时并行预取全部 168 组目标尺寸和最小尺寸。切机、手动缩放和首次打开窗口同步查表。只在点击「缩放至窗口」时请求 `devices.fit_zoom`，主进程用 TypeScript 复核，旧版缺少此方法时单独回退。显示器、原生边框、窗口位置和状态仍由 Electron 处理。
-4. **已接入 JSAPI 路由表**。启动时请求 `{"navigation":true}`，预取 Rust 的 69 条固定路由、19 条条件路由、导航分组与真实鉴权名单。主进程和 shell 按完整契约校验，失败整表回退。保留单条 `jsapi.classify` 兼容接口。网页调用时只做同步查表，不传用户参数。Mock 编辑器检查每条规则，保存经设置规范化，JS 正则仍在 guest 中执行。Rust 正则与 JavaScript 对前瞻、Unicode 和参数转字符串的处理不同，不能用于逐次替换网页匹配。
+4. **已接入 JSAPI 路由表**。启动时请求 `{"navigation":true}`，预取 Rust 的 69 条固定路由、19 条条件路由、导航分组与真实鉴权名单。主进程和 shell 按完整契约校验，失败整表回退。保留单条 `jsapi.classify` 兼容接口。网页调用时只做同步查表，不传用户参数。Mock 编辑器检查每条规则，保存经设置规范化，JS 正则仍在 guest 中执行。独立匹配接口的兼容性改进见第 91 项，网页同步回调继续使用原生 JavaScript。
 5. **已接入地址栏与历史队列**。保留 `url.normalize` 兼容旧调用，地址栏现用 `url.inspect`，冷启动协议调用 `url.parse_opdev`，按 Chromium 使用的 JS URL 结果校验。系统入口和地址栏都拒绝带凭据的外层协议。主进程在占用启动顺序前拦截无效链接，Rust 解析器也先检查再解包。历史队列共享 `settings.push_history`、`settings.clear_history` 和 `settings.edit_address`。收藏和历史分别传输，不传代理和 Mock。旧版缺少编辑方法或清空时仍返回旧启动页，主进程按本地结果更新。`settings.normalize` 接受 `reopenLastUrl` 布尔值，旧设置默认开启。写入时若旧版 sidecar 忽略开关，主进程按 TypeScript 校验结果保存。启动时由 shell 处理自动重开与手动输入的顺序。Rust 和 TypeScript 同步区分网页路径、双斜杠主机、破损协议和有效调试链接。历史读取时还原旧工具保存的有效本地地址和包装链接，拒绝直接恢复旧包装值。相对路径的建议由工作区根据已提交文档生成，不额外传输当前网址。
 6. **已接入 Mock 优先级计算**。在启动和编辑规则时由 Rust 扫描一次规则头。只要前面的同名规则仍有条件，就保留后续候选。主进程独立复核并在内存中缓存候选列表，旧二进制或结果不一致时仅该能力回退。网页首屏、规则热更新及在设置里试匹配都不逐次请求 sidecar。JS 正则、参数转换和回调顺序由原有 JavaScript 逻辑负责。
 7. **已接入网络诊断和弱网预设**。启动时单独加载一次网络预设，CDP 操作、网页联网事件和 `getNetworkType` 的同步分派留在 Electron。仅在面板或 MCP 读取记录时批量分析，网络事件不等待 sidecar。主进程按同一批次逐行校验 Rust 的分类和统计，失败时返回本地结果。网址、请求内容和账号数据均不进入分析 RPC。
@@ -229,11 +234,21 @@ Electron 主进程保留 TypeScript fallback，使用相同样例比对结果。
 78. **复用缩放表计算分栏宽度**。移动端固定比例和单次适应在 1% 至 100% 区间读取已有的 Rust 整数像素表，和自动适应使用相同的列宽。自定义边长和缺失的表由 TypeScript 补齐。PC 与放大比例使用原公式，拖动和键盘调整不增加跨进程计算。
 79. **网页导航别名与失活检查**。扩展 jsapi.routes 的启动请求，Rust 提供 2 个返回、3 个关闭和 1 个打开链接的方法名。空参数仍返回旧表。额外分组均为界面方法的子集，不改变目录或鉴权分组。主进程和渲染层核对顺序与内容，旧版、缺项、错误归类时用 TypeScript。是否已关闭、文档归属和可用历史只在本机执行动作时判定，不增加每次调用的通信。
 80. **已接入请求来源汇总**。工作区按完整来源分组。仅在打开来源列表时把冻结的匿名样本传给 `network.origins`。Rust 计算同一来源各时间段的并集，剔除空闲时间，保留首条失败与耗时最长的已结束请求位置。TypeScript 核对整个返回值，旧版、超时或异常只回退本次汇总。不改变常规轮询、路径对比和 MCP 输出。
-81. **按网站规划 Mock 规则**。Rust 和 TypeScript 按原顺序分别跟踪网站与全局的默认规则，用编辑前后的候选行计算影响范围。已有规则和草稿共用请求内匿名编号 `scope`，无域名或路径。旧版不支持新字段或结果不一致时单次回退。主帧筛选和 preload 匹配保持同步，独立的 `mock.match` 仅用于显式传入样例的检查。
+81. **按网站规划 Mock 规则**。Rust 和 TypeScript 按原顺序分别跟踪网站与全局的默认规则，用编辑前后的候选行计算影响范围。已有规则和草稿共用请求内匿名编号 `scope`，无域名或路径。旧版不支持新字段或结果不一致时单次回退。主帧筛选和 preload 匹配保持同步，独立的 `mock.match` 仅用于显式传入样例的检查。早期包中发现的数组、对象、前瞻和全角数字差异已加入第 91 项的回归。
 82. **手机预览的本机端口检查**。主进程复核已提交的本地网址和当前接口，在一次点击内使用独立 Rust 子进程，不占用常规 RPC 队列。使用已有 Tokio 能力绑定并连接本机端口。TypeScript 通过异步 Socket 实现相同的超时与无数据连接。握手后再次判断文档与网卡，提交检查后不重复建立连接。
 83. **已接入网页跳转失败诊断**。在已有的 `jsapi.analyze` 快照中区分 18 种预览失败原因。Rust 按路由、调用状态和错误码核对分类，给出对应提示。旧版或不一致时按批次回退。主进程负责观察独立分区和页面事件，主网页回调不增加 RPC 等待。
 84. **暂缓更新判断**。更新能力取决于本机签名和安装方式。单独为这些判断增加 RPC 的收益有限。
 85. **已接入鉴权请求失败诊断**。沿用 `jsapi.analyze`。Rust 对 `config`、`requestAuthCode`、`requestAccess` 的 HTTP 错误和本地传输分类给出排查建议。仅接受已知状态与错误码组合，旧版不识别或建议不符时按批次使用 TypeScript。真实请求、会话失效和网页回调仍由宿主处理。
+86. **已接入 PC 预览失败诊断**。Rust 根据错误类别或 HTTP 状态判断发送结果及下一步操作，旧版、禁用或异常时回退到 TypeScript。401 由主进程单独复查账号，408 与 5xx 提醒先核对桌面客户端。预览连接在发送前单独清理，避免在复用的 HTTP/1.1 连接上遇到 408 时重复发送。
+87. **已接入临时网址和身份链接过滤**。Rust 在读取设置和写入历史时检查查询、哈希路由与身份切换指令。主进程在历史队列及读取旧文件时独立检查，旧程序返回的启动目标不能覆盖本机规则。仅本次打开时不排入历史写入，页面实际导航和编辑框交互继续由 Electron 处理。
+88. **已接入相同 Mock 条件的优先级计算**。Rust 根据请求内的网站和条件编号判断前序覆盖、草稿位置和受影响行。只合并条件原文相同且适用范围覆盖的规则，保持 JavaScript 正则、网页同步匹配、鉴权和消息顺序不变。旧程序不支持条件编号时，宿主按相同规则回退。缺失或类型错误的条件字段不再放宽为无条件匹配。
+89. **已接入保存设置前的文件比对**。Rust 在临时文件同步后核对已有文件的字节或缺失状态。检测到变化即清除临时文件。冲突结果不会触发覆盖写入，旧版、超时和禁用时由 TypeScript 独立核对。Electron 负责临时会话、恢复检查和重启确认。
+90. **已接入批量规则对比和追加计划**。Rust 使用匿名组号和内容编号，按完全相同的项优先配对，处理同名、多站点、重复和换序。仅追加按输入顺序去重。旧版、禁用或响应不一致时回退到 TypeScript。规划 RPC 不携带响应数据、网站、接口名或表达式。
+91. **独立 Mock 匹配与脚本对照**。用 `ryu-js` 转换数字，按 JavaScript 规则拼接数组并处理对象转换失败。用 `regress` 按无标志正则和 UTF-16 码元检查条件，同一次匹配缓存重复条件。只对需检查非空表达式的独立请求启动限时进程。编辑器和网页仍在本地共用 JavaScript 匹配，保留真实鉴权和同步时序。已覆盖常见边界，未证明所有语法与 V8 等价。
+92. **已接入网络筛选统计**。Rust 与完整网络时间线复用一次区间扫描。同一时刻交接的请求分属两个时段，保留相对于原始记录的起点。成功耗时中位数向上取整，P95 按从小到大第 `ceil(0.95 × n)` 项计算。筛选与搜索在工作区完成，旧版、超时和结果不一致时回退 TypeScript。
+93. **已接入网页回调诊断**。Rust 在现有快照中校验六类回调观察结果，结合成功或失败状态区分八种提示。拒绝未返回、已中断和事件行上的回调诊断。旧版或结果不一致时按批次回退。不向 Rust 传递网页回调名、标识、异常、参数或返回值。
+94. **已接入同期活动**。稳定排序三个缓冲区的相对时间。时间窗包含两端和从窗外延伸至窗内的请求，严格跨越基准时刻才标记跨越。拒绝不安全整数、日志时长、超量记录和多余字段。旧版、超时和结果不一致时使用 TypeScript。
+95. **已接入按导航分组的请求统计**。沿用 `network.analyze` 的快照顺序与状态分类。每组返回成员位置、失败和进行中数量及按发起顺序的首个失败位置。拒绝前向引用、间接引用和跨组重定向。分组无需传递网址、文档标识或本地请求编号。分组与普通网络分析共同回退，MCP 接口不变。
 
 `openapi.prepare` 继续只处理可公开的请求字段。应用 ID 先校验原始类型，有异常时保留宿主现有的转换和发送路径。在途请求、授权确认顺序和是否已到期需要根据当前文档、身份、窗口与用户输入实时判断。主进程在发包前再次核对，授权码及授权服务的响应不进入 sidecar。
 

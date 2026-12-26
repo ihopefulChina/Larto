@@ -93,8 +93,7 @@ export abstract class RustProfileFile {
     const result = this.call(`${this.kind}.load`, {})
     if (result && Object.keys(result).length === 1) {
       if (typeof result.contents === 'string') return result.contents
-      if (result.contents === null && (this.kind === 'settings' || !existsSync(this.file)))
-        return null
+      if (result.contents === null && !existsSync(this.file)) return null
     }
     this.available = false
     return undefined
@@ -104,12 +103,15 @@ export abstract class RustProfileFile {
     return join(this.dataDir, `${this.kind}.json`)
   }
 
-  protected commit(contents: string, clear = false): boolean {
+  protected commit(contents: string, clear = false, expected?: string | null): boolean {
     if (!this.executable || !this.available) return false
     const result = clear
       ? this.call('account.clear', {})
-      : this.call(`${this.kind}.save`, { contents })
+      : expected === undefined
+        ? this.call(`${this.kind}.save`, { contents })
+        : this.call('settings.save_checked', { contents, expected })
     if (result?.ok === true && Object.keys(result).length === 1) return true
+    if (expected !== undefined && result?.changed === true) throw new SettingsFileChanged()
     this.available = false
     // The rename may have succeeded just before the reply was lost. Do not replace
     // an already committed file again or incorrectly report that commit as failed.
@@ -152,6 +154,8 @@ export abstract class RustProfileFile {
   }
 }
 
+export class SettingsFileChanged extends Error {}
+
 export class RustSettingsFile extends RustProfileFile {
   protected readonly kind = 'settings'
 
@@ -159,8 +163,8 @@ export class RustSettingsFile extends RustProfileFile {
     return this.loadNative()
   }
 
-  save(contents: string): boolean {
-    return this.commit(contents)
+  save(contents: string, expected?: string | null): boolean {
+    return this.commit(contents, false, expected)
   }
 }
 

@@ -1,7 +1,15 @@
 import { useEffect, useMemo, useState } from 'react'
-import { mockHeader, planMockRoutes, type MockRule, type MockRoute } from '@shared/mock-rules'
-import { beginRule } from '@/store/mock-editor'
-import { inspectMockRoute } from '@/jsapi/mock-editor'
+import { ListenerHint, localListener, MockProbeResult, ProbeSite } from './MockProbe'
+import {
+  canPreferCase,
+  mockHeader,
+  planMockRoutes,
+  preferMockCase,
+  type MockRule,
+  type MockRoute
+} from '@shared/mock-rules'
+import { beginRule, duplicateRule } from '@/store/mock-editor'
+import { probeMockRoute } from '@/jsapi/mock-editor'
 import { useSimulator, currentMockOrigin } from '@/store/simulator'
 import { invoke } from '@/lib/bridge'
 import { useT } from '@/store/app'
@@ -30,13 +38,25 @@ export function MockRoutingPanel({ rules, disabled, onChange }: Props) {
       : site
   // Existing rules match their exact stored bridge name, even if a later SDK
   // directory recognizes the same text as an alias for another method.
-  const [literal, setLiteral] = useState(false)
+  const [useLiteral, setLiteral] = useState(false)
+  const hasLiteral = rules.some((rule) => rule.apiName === method.trim())
+  const literal = useLiteral && hasLiteral
+  useEffect(() => {
+    if (!hasLiteral) setLiteral(false)
+  }, [hasLiteral])
+  const listener = !hasLiteral && localListener(entries, method)
   const alias = sdkTarget(entries, method)
   const target = literal ? undefined : alias
-  const [result, setResult] = useState<ReturnType<typeof inspectMockRoute>>()
+  const [report, setResult] = useState<{
+    rulesKey: string
+    probe: ReturnType<typeof probeMockRoute>
+  }>()
   const [snapshot, setSnapshot] = useState<MockRoute[]>()
   // Every settings IPC creates a new array, even when only the theme changed.
   const rulesKey = useMemo(() => JSON.stringify(rules), [rules])
+  // The list may shrink before the reset effect runs. Never dereference
+  // indexes from a previous probe against the replacement array.
+  const result = report?.rulesKey === rulesKey ? report.probe : undefined
   useEffect(() => {
     setSelectedSite(undefined)
     setResult(undefined)
@@ -86,6 +106,10 @@ export function MockRoutingPanel({ rules, disabled, onChange }: Props) {
           {rules.map((rule, i) => {
             const route = routes[i]
             const label = '#' + (i + 1) + ' ' + rule.ruleName
+            const swap =
+              route?.kind === 'shadowed' && canPreferCase(rule, rules[route.by]!)
+                ? t('settings.mocks.swap') + ' #' + (route.by + 1)
+                : undefined
             const description =
               route?.kind === 'shadowed'
                 ? t('settings.mocks.shadowed') + ' #' + (route.by + 1)
@@ -129,7 +153,41 @@ export function MockRoutingPanel({ rules, disabled, onChange }: Props) {
                     </code>
                   )}
                 </button>
-                <span className="mockState">{description}</span>
+                <span className="mockState">
+                  <span className="mockOutcome" data-result={rule.response.status}>
+                    {t(
+                      rule.response.status === 'fail'
+                        ? 'settings.mocks.fail'
+                        : 'settings.mocks.success'
+                    )}
+                  </span>
+                  {description}
+                </span>
+                {swap && (
+                  <button
+                    type="button"
+                    className="mockPrefer"
+                    disabled={disabled}
+                    title={swap}
+                    aria-label={t('settings.mocks.prefer') + ' ' + label + ' · ' + swap}
+                    onClick={() => {
+                      const next = preferMockCase(rules, i)
+                      if (next) onChange(next)
+                    }}
+                  >
+                    {t('settings.mocks.prefer')}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="mockDuplicate"
+                  disabled={disabled || route?.kind === 'reserved'}
+                  title={t('settings.mocks.duplicate')}
+                  aria-label={t('settings.mocks.duplicate') + ' ' + label}
+                  onClick={() => duplicateRule(i, t('settings.mocks.copySuffix'))}
+                >
+                  {t('settings.mocks.copy')}
+                </button>
                 <button
                   type="button"
                   className="mockEdit"
@@ -162,38 +220,23 @@ export function MockRoutingPanel({ rules, disabled, onChange }: Props) {
       )}
       <div className="field fieldColumn mockProbe">
         <label htmlFor="mock-method">{t('settings.mocks.test')}</label>
-        {sites.length > 0 && (
-          <select
-            id="mock-test-origin"
-            aria-label={t('settings.mocks.testSite')}
-            title={testSite}
-            value={testSite ?? ''}
-            onChange={(event) => {
-              setSelectedSite(event.target.value)
-              setResult(undefined)
-            }}
-          >
-            {site && (
-              <option value={site}>
-                {t('settings.mocks.thisSite')} · {site}
-              </option>
-            )}
-            {sites
-              .filter((origin) => origin !== site)
-              .map((origin) => (
-                <option key={origin} value={origin}>
-                  {origin}
-                </option>
-              ))}
-            <option value="">{t('settings.mocks.globalOnly')}</option>
-          </select>
-        )}
+        <ProbeSite
+          id="mock-test-origin"
+          sites={sites}
+          site={site}
+          selected={testSite}
+          change={(value) => {
+            setSelectedSite(value)
+            setResult(undefined)
+          }}
+        />
         <form
           onSubmit={(event) => {
             event.preventDefault()
-            if (!disabled && method.trim())
-              setResult(
-                inspectMockRoute(
+            if (!disabled && !listener && method.trim())
+              setResult({
+                rulesKey,
+                probe: probeMockRoute(
                   rules,
                   target?.method ?? method,
                   params,
@@ -201,7 +244,7 @@ export function MockRoutingPanel({ rules, disabled, onChange }: Props) {
                   target?.condition,
                   testSite || undefined
                 )
-              )
+              })
           }}
         >
           <input
@@ -226,13 +269,13 @@ export function MockRoutingPanel({ rules, disabled, onChange }: Props) {
             aria-label={t('settings.mocks.sample')}
             placeholder={t('settings.mocks.sample')}
             value={params}
-            aria-invalid={result?.kind === 'badSample'}
+            aria-invalid={result?.invalid}
             onChange={(event) => {
               setParams(event.target.value)
               setResult(undefined)
             }}
           />
-          <button type="submit" className="btn" disabled={disabled || !method.trim()}>
+          <button type="submit" className="btn" disabled={disabled || !!listener || !method.trim()}>
             {t('settings.mocks.try')}
           </button>
         </form>
@@ -244,7 +287,7 @@ export function MockRoutingPanel({ rules, disabled, onChange }: Props) {
         {alias && (
           <small className="sdkMapping" data-literal={literal}>
             {literal ? t('methods.literal') : t('methods.bridge') + ' · ' + sdkLabel(alias)}
-            {rules.some((rule) => rule.apiName === method) && (
+            {hasLiteral && (
               <button
                 type="button"
                 className="methodLink"
@@ -258,18 +301,17 @@ export function MockRoutingPanel({ rules, disabled, onChange }: Props) {
             )}
           </small>
         )}
-        {result && !disabled && (
-          <output data-kind={result.kind}>
-            {t(`settings.mocks.${result.kind}` as const)}
-            {result.kind === 'hit' && (
-              <>
-                {' '}
-                #{result.row}
-                <pre>{JSON.stringify(result.payload, null, 2)}</pre>
-              </>
-            )}
-          </output>
+        {listener && (
+          <ListenerHint
+            method={listener.method}
+            useMethod={() => {
+              setMethod(listener.method)
+              setLiteral(false)
+              setResult(undefined)
+            }}
+          />
         )}
+        {result && !disabled && !listener && <MockProbeResult probe={result} rules={rules} />}
       </div>
     </>
   )

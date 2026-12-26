@@ -17,7 +17,7 @@ import {
   buildLoginUrl
 } from '@shared/constants'
 import type { FeishuEnv, ProxySettings, ResolvedLanguage } from '@shared/settings'
-import { AccountStorage } from './account-storage'
+import { AccountStorage, type AccountPersistence } from './account-storage'
 import { HttpError, requestJson } from './http'
 import { createLogger } from './logger'
 import { summarizeErrorForLog } from './log-summary'
@@ -121,7 +121,7 @@ export class AccountService extends EventEmitter<AccountEvents> {
     private readonly getEnv: () => FeishuEnv,
     private readonly getLang: () => ResolvedLanguage,
     private readonly getProxy: () => ProxySettings,
-    private readonly store = new AccountStorage(app.getPath('userData'), null),
+    private readonly store: AccountPersistence = new AccountStorage(app.getPath('userData'), null),
     private readonly client?: Pick<RustSidecarClient, 'request'>
   ) {
     super()

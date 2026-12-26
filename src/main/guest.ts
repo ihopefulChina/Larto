@@ -143,6 +143,7 @@ class GuestManager extends EventEmitter<GuestEvents> {
   private revokeGuestData(): void {
     // Revoke paths and in-flight snapshots even if the deferred cookie read fails.
     this.network.clear()
+    this.previewRevision++
     this.emit('identityChanged')
   }
 
@@ -256,8 +257,17 @@ class GuestManager extends EventEmitter<GuestEvents> {
   private readonly adoptedCookies = new Map<string, { url: string; name: string }>()
   private cookieSync: Promise<void> = Promise.resolve()
   private currentEnv: () => FeishuEnv = () => 'feishu'
-  async configureSession(protectedStorage: boolean, env: () => FeishuEnv): Promise<void> {
+  async configureSession(
+    protectedStorage: boolean,
+    env: () => FeishuEnv,
+    isolated = false
+  ): Promise<void> {
     this.currentEnv = env
+    if (isolated) {
+      // Recovery must not perform legacy cookie cleanup on the regular partition.
+      this.partition = 'h5-guest-recovery'
+      return
+    }
     if (protectedStorage) return
     this.partition = 'h5-guest-memory'
     // Earlier releases copied login and device cookies into the persistent jar even in memory-only mode.
@@ -481,6 +491,7 @@ class GuestManager extends EventEmitter<GuestEvents> {
     }, 200)
   }
   readonly pageConsole = new PageConsole((status) => this.emit('consoleChanged', status))
+  private previewRevision = 0
   private lastUrl = ''
   private lastTitle = ''
 
@@ -829,6 +840,18 @@ class GuestManager extends EventEmitter<GuestEvents> {
     )
   }
 
+  previewGuard(url: string) {
+    const guest = this.contents
+    const revision = this.previewRevision
+    return () =>
+      !!guest &&
+      guest === this.contents &&
+      revision === this.previewRevision &&
+      !this.pageClosed &&
+      !guest.isLoadingMainFrame() &&
+      guest.getURL() === url
+  }
+
   // A screenshot must neither supersede nor straddle a device/network change.
   queueCapture<T>(work: () => Promise<T>): Promise<T> {
     return this.cdpQueue.ordered(work)
@@ -874,6 +897,7 @@ class GuestManager extends EventEmitter<GuestEvents> {
     this.documentId = undefined
     this.permissions.cancelPending()
     consentBroker.cancelAll()
+    this.previewRevision++
     this.emit('documentEnded', committed)
   }
 
@@ -977,6 +1001,8 @@ class GuestManager extends EventEmitter<GuestEvents> {
   }
 
   private setUrl(url: string): void {
+    // A same-document A → B → A must still retire work started for the first A.
+    if (url !== this.lastUrl) this.previewRevision++
     this.lastUrl = url
     this.emit('navigated', url)
   }

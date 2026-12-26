@@ -1,5 +1,5 @@
 import { MAX_URL_HISTORY, MAX_URL_LENGTH, type Settings } from './settings'
-import { ambiguousAddress, inspectAddress } from './url'
+import { ambiguousAddress, guestHashMode, inspectAddress } from './url'
 
 export const MAX_BOOKMARKS = 10
 export const MAX_BOOKMARK_NAME = 48
@@ -25,6 +25,88 @@ export function canRemember(raw: string): boolean {
   return !url?.username && !url?.password
 }
 
+// Only inspect field names. Round-tripping a URL through searchParams would
+// change escaping, repeated keys and '+' in a developer's signed address.
+const loginFields = new Set([
+  'token',
+  'accesstoken',
+  'refreshtoken',
+  'idtoken',
+  'appaccesstoken',
+  'tenantaccesstoken',
+  'useraccesstoken',
+  'authcode',
+  'authorizationcode',
+  'clientsecret',
+  'appsecret',
+  'apikey',
+  'session',
+  'sessionid',
+  'sessionlist',
+  'password'
+])
+
+function fieldName(field: string) {
+  const raw = field.split('=', 1)[0]!
+  try {
+    return decodeURIComponent(raw).toLowerCase().replace(/[-_]/g, '')
+  } catch {
+    return ''
+  }
+}
+
+/** For an explicit edit only. Never replace the actual navigation or preview target. */
+export function withoutLoginParameters(raw: string): string {
+  if (!raw.includes('=')) return raw
+  const fragments = raw.split('#')
+  const cleaned = fragments
+    .map((section, index) => {
+      // In a form-style fragment a literal ? may belong to a value.
+      const question = section.indexOf('?')
+      const mark =
+        index && question >= 0 && !/^!?\//.test(section) && section.slice(0, question).includes('=')
+          ? -1
+          : question
+      const prefix = index ? '#' : ''
+      if (mark === -1 && !index) return section
+      const fields = section.slice(mark + 1).split('&')
+      const names = fields.map(fieldName)
+      const paired = names.includes('state')
+      const remove = names.map((name, i) => {
+        const value = fields[i]!
+        const equals = value.indexOf('=')
+        return (
+          equals >= 0 &&
+          equals + 1 < value.length &&
+          (loginFields.has(name) || (paired && name === 'code'))
+        )
+      })
+      if (!remove.includes(true)) return prefix + section
+      const dropState = names.some(
+        (name, i) => remove[i] && ['code', 'authcode', 'authorizationcode'].includes(name)
+      )
+      const keep = fields.filter((_, i) => !remove[i] && !(dropState && names[i] === 'state'))
+      if (mark === -1) return keep.length ? prefix + keep.join('&') : ''
+      return prefix + section.slice(0, mark) + (keep.length ? '?' + keep.join('&') : '')
+    })
+    .join('')
+  // Removing a field or an entire fragment must never turn an inert URL
+  // into a request to adopt a guest account or switch debug identity.
+  if (cleaned !== raw && guestHashMode(cleaned) && !guestHashMode(raw))
+    return cleaned.replace(/#mode=(account|debug)(&|$)/, (_, _mode, more) => (more ? '#' : ''))
+  return cleaned
+}
+
+export function canRecordHistory(raw: string) {
+  return canRemember(raw) && withoutLoginParameters(raw) === raw
+}
+
+// Opening these fragments can change the guest identity. They remain
+// selectable in history but must never run automatically on a restart.
+export function startupAddress(raw: string) {
+  return canRecordHistory(raw) && !guestHashMode(raw) ? raw : ''
+}
+
 /** First spelling wins. A masked label is never an identity key. */
 export function normalizeHistory(input: unknown): string[] {
   if (!Array.isArray(input)) return []
@@ -33,7 +115,7 @@ export function normalizeHistory(input: unknown): string[] {
   for (const value of input) {
     if (typeof value !== 'string' || !value || value.length > MAX_URL_LENGTH) continue
     const result = unresolved(value) ? inspectAddress(value) : { url: value }
-    if (!('url' in result) || !canRemember(result.url)) continue
+    if (!('url' in result) || !canRecordHistory(result.url)) continue
     const raw = result.url
     const key = addressKey(raw)
     if (seen.has(key)) continue

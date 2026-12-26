@@ -1,6 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { RustSidecarClient } from '../src/main/rust-sidecar'
-import { requestJson, setHttpSidecar } from '../src/main/http'
+import {
+  ProxyNotReadyError,
+  requestJson,
+  setHttpProxyPolicy,
+  setHttpSidecar
+} from '../src/main/http'
+import { ProxyPolicy } from '../src/main/proxy'
+import { authNetworkIssue } from '../src/main/auth-network'
 import {
   confirmAccess,
   pushPcPreview,
@@ -10,10 +17,18 @@ import {
   type OpenApiSession
 } from '../src/main/openapi'
 
-const { fetch, warn } = vi.hoisted(() => ({ fetch: vi.fn(), warn: vi.fn() }))
+const { fetch, warn, pool, fromPartition } = vi.hoisted(() => {
+  const fetch = vi.fn()
+  const pool = {
+    fetch: vi.fn((...args: unknown[]) => fetch(...args)),
+    setProxy: vi.fn(),
+    closeAllConnections: vi.fn()
+  }
+  return { fetch, warn: vi.fn(), pool, fromPartition: vi.fn(() => pool) }
+})
 vi.mock('electron', () => ({
   app: { getVersion: () => 'test' },
-  session: { defaultSession: { fetch } }
+  session: { defaultSession: { fetch }, fromPartition }
 }))
 vi.mock('../src/main/logger', () => ({ createLogger: () => ({ warn }) }))
 
@@ -32,10 +47,213 @@ const auth = { session: 'private-id', cookie: 'session=private-id; session_list=
 
 beforeEach(() => {
   warn.mockClear()
+  pool.fetch.mockClear()
+  pool.setProxy.mockReset()
+  pool.closeAllConnections.mockReset()
+  fromPartition.mockClear()
   fetch.mockReset().mockRejectedValue(stop)
 })
 afterEach(() => {
   setHttpSidecar()
+  setHttpProxyPolicy()
+})
+
+describe('dispatch while changing proxy settings', () => {
+  const direct = { mode: 'none' as const, url: '', bypass: '' }
+  const system = { ...direct, mode: 'system' as const }
+  const s = { ...auth, env: 'feishu' as const }
+
+  it('checks the latest policy after RPC and holds all credentials through rollback', async () => {
+    const restore = Promise.withResolvers<void>()
+    const apply = vi
+      .fn()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(Error('broken partition'))
+      .mockReturnValueOnce(restore.promise)
+    const policy = new ProxyPolicy(apply)
+    await policy.change(system, () => {})
+    setHttpProxyPolicy(policy)
+    const plan = Promise.withResolvers<null>()
+    const request = vi.fn().mockReturnValue(plan.promise)
+    setHttpSidecar({ request })
+    const captureCalls = capture('feishu')
+    expect(request).toHaveBeenCalledOnce()
+    const change = expect(policy.change(direct, () => {})).rejects.toThrow('could not apply')
+    plan.resolve(null)
+    await vi.waitFor(() => expect(apply).toHaveBeenCalledTimes(3))
+    expect(fetch).not.toHaveBeenCalled()
+    restore.resolve()
+    await change
+    await captureCalls
+    expect(fetch).toHaveBeenCalledTimes(10)
+    expect(request).toHaveBeenCalledTimes(10)
+    expect(pool.fetch).toHaveBeenCalledTimes(2)
+    expect(pool.setProxy.mock.calls).toEqual([[{ mode: 'system' }], [{ mode: 'system' }]])
+    expect(pool.closeAllConnections).toHaveBeenCalledTimes(2)
+    expect(fromPartition.mock.calls).toEqual(Array(2).fill(['larto-pc-preview', { cache: false }]))
+    for (const [, init] of pool.fetch.mock.calls) {
+      expect(init).toMatchObject({
+        method: 'PUT',
+        credentials: 'omit',
+        redirect: 'manual',
+        headers: { Cookie: auth.cookie }
+      })
+    }
+  })
+
+  it('never sends a pending auth, preview or passport request after its owner changes', async () => {
+    const finish = Promise.withResolvers<void>()
+    const policy = new ProxyPolicy(() => finish.promise)
+    setHttpProxyPolicy(policy)
+    const change = policy.change(system, () => {})
+    let current = true
+    const scoped = { ...s, isCurrent: () => current }
+    const sends = [
+      verifyJsapiSignature(scoped, page, cfg),
+      requestAuthCode(scoped, access.appId, page),
+      requestAccess(scoped, access, page),
+      confirmAccess(scoped, access, page),
+      pushPcPreview(scoped, page),
+      requestJson('https://example.org/', {
+        passport: { env: 'feishu', locale: 'zh-CN', operation: 'switch' },
+        isCurrent: scoped.isCurrent
+      })
+    ]
+    const stopped = Promise.all(sends.map((p) => expect(p).rejects.toThrow('superseded')))
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(fetch).not.toHaveBeenCalled()
+    current = false
+    finish.resolve()
+    await change
+    await stopped
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('blocks every platform route on an unsuccessful rollback, then allows a new request after repair', async () => {
+    const apply = vi
+      .fn()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(Error('failed'))
+      .mockRejectedValueOnce(Error('failed'))
+      .mockResolvedValueOnce(undefined)
+    const policy = new ProxyPolicy(apply)
+    await policy.change(system, () => {})
+    setHttpProxyPolicy(policy)
+    await expect(policy.change(direct, () => {})).rejects.toThrow('could not restore')
+    for (const send of [
+      () => verifyJsapiSignature(s, page, cfg),
+      () => requestAuthCode(s, access.appId, page),
+      () => requestAccess(s, access, page),
+      () => confirmAccess(s, access, page),
+      () => pushPcPreview(s, page),
+      () =>
+        requestJson('https://example.org/', {
+          passport: { env: 'feishu', locale: 'zh-CN', operation: 'user' }
+        })
+    ]) {
+      const failure = await send().catch((e) => e)
+      expect(failure).toBeInstanceOf(ProxyNotReadyError)
+      expect(authNetworkIssue(failure)).toBe('proxy')
+    }
+    expect(fetch).not.toHaveBeenCalled()
+    await policy.change(system, () => {})
+    await expect(pushPcPreview(s, page)).rejects.toBe(stop)
+    expect(fetch).toHaveBeenCalledOnce()
+  })
+
+  it('does not let a late policy resolution restart a timed-out PUT', async () => {
+    const route = Promise.withResolvers<void>()
+    const policy = new ProxyPolicy(() => route.promise)
+    setHttpProxyPolicy(policy)
+    const change = policy.change(system, () => {})
+    await expect(
+      requestJson('https://example.org/', {
+        timeoutMs: 25,
+        method: 'PUT',
+        openApi: { env: 'feishu', action: { operation: 'pushPcPreview' } }
+      })
+    ).rejects.toBeInstanceOf(ProxyNotReadyError)
+    route.resolve()
+    await change
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('rechecks the active proxy after preparing the preview connection pool', async () => {
+    const policy = new ProxyPolicy(async () => {})
+    await policy.change(system, () => {})
+    setHttpProxyPolicy(policy)
+    const manual = { mode: 'manual' as const, url: '127.0.0.1:8080', bypass: '<local>' }
+    pool.closeAllConnections.mockImplementationOnce(() => policy.change(manual, () => {}))
+    await expect(pushPcPreview(s, page)).rejects.toBe(stop)
+    expect(pool.setProxy.mock.calls).toEqual([
+      [{ mode: 'system' }],
+      [{ mode: 'fixed_servers', proxyRules: manual.url, proxyBypassRules: manual.bypass }]
+    ])
+    expect(pool.closeAllConnections).toHaveBeenCalledTimes(2)
+    expect(pool.fetch).toHaveBeenCalledOnce()
+    expect(pool.fetch.mock.invocationCallOrder[0]).toBeGreaterThan(
+      pool.closeAllConnections.mock.invocationCallOrder[1]!
+    )
+    expect(fetch).toHaveBeenCalledOnce()
+  })
+
+  it('waits for a timed-out pool reset to actually finish before preparing another PUT', async () => {
+    const policy = new ProxyPolicy(async () => {})
+    await policy.change(direct, () => {})
+    setHttpProxyPolicy(policy)
+    const pending = Promise.withResolvers<void>()
+    pool.setProxy.mockReturnValueOnce(pending.promise)
+    const short = () =>
+      requestJson('https://example.org/', {
+        timeoutMs: 25,
+        method: 'PUT',
+        openApi: { env: 'feishu', action: { operation: 'pushPcPreview' } }
+      })
+    await expect(short()).rejects.toBeInstanceOf(ProxyNotReadyError)
+    await expect(short()).rejects.toBeInstanceOf(ProxyNotReadyError)
+    const retry = expect(pushPcPreview(s, page)).rejects.toBe(stop)
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(pool.setProxy).toHaveBeenCalledOnce()
+    expect(pool.closeAllConnections).not.toHaveBeenCalled()
+    expect(fetch).not.toHaveBeenCalled()
+    pending.resolve()
+    await retry
+    expect(pool.setProxy).toHaveBeenCalledTimes(2)
+    expect(pool.closeAllConnections).toHaveBeenCalledTimes(2)
+    expect(pool.fetch).toHaveBeenCalledOnce()
+    expect(fetch).toHaveBeenCalledOnce()
+  })
+
+  it('never falls through to the default session on a pool failure or a superseded page', async () => {
+    const policy = new ProxyPolicy(async () => {})
+    await policy.change(direct, () => {})
+    setHttpProxyPolicy(policy)
+    pool.closeAllConnections.mockRejectedValueOnce(new Error('network service failed'))
+    await expect(pushPcPreview(s, page)).rejects.toBeInstanceOf(ProxyNotReadyError)
+    let current = true
+    pool.closeAllConnections.mockImplementationOnce(() => {
+      current = false
+    })
+    await expect(pushPcPreview({ ...s, isCurrent: () => current }, page)).rejects.toThrow(
+      'superseded'
+    )
+    expect(fetch).not.toHaveBeenCalled()
+    await expect(requestAuthCode(s, access.appId, page)).rejects.toBe(stop)
+    expect(pool.fetch).not.toHaveBeenCalled()
+    expect(fetch).toHaveBeenCalledOnce()
+  })
+
+  it('checks again if another policy is queued immediately after settlement', async () => {
+    const settled = vi
+      .fn()
+      .mockResolvedValueOnce({ ready: true, current: () => false })
+      .mockResolvedValueOnce({ ready: false, current: () => true })
+    setHttpProxyPolicy({ settled, preparePcPreview: vi.fn() })
+    await expect(confirmAccess(s, access, page)).rejects.toBeInstanceOf(ProxyNotReadyError)
+    expect(settled).toHaveBeenCalledTimes(2)
+    expect(fetch).not.toHaveBeenCalled()
+  })
 })
 
 it('keeps malformed nested JSAPI inputs out of RPC', async () => {

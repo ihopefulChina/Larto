@@ -44,17 +44,27 @@ export function createMenuTemplate(
   )
   const cmd = (c: ShellCommand) => () => deps.sendCommand(c)
 
+  const setPreference = (patch: { theme: ThemeMode } | { language: Language }) => {
+    try {
+      deps.settings.patch(patch)
+    } catch {
+      // Restore the radio selection that Electron changed before invoking click.
+      buildMenu(deps)
+      showErrorDialog(t('settings.title'), t('settings.writeFailed'))
+    }
+  }
+
   const appearance = (mode: ThemeMode, key: I18nKey): MenuItemConstructorOptions => ({
     label: t(key),
     type: 'radio',
     checked: s.theme === mode,
-    click: () => deps.settings.patch({ theme: mode })
+    click: () => setPreference({ theme: mode })
   })
   const language = (value: Language, label: string): MenuItemConstructorOptions => ({
     label,
     type: 'radio',
     checked: s.language === value,
-    click: () => deps.settings.patch({ language: value })
+    click: () => setPreference({ language: value })
   })
 
   const checkUpdate = () =>

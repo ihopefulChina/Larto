@@ -1,4 +1,4 @@
-import type { SdkCondition } from '@shared/jsapi-catalog'
+import { sdkFilters, type SdkCondition } from '@shared/jsapi-catalog'
 import { classifyJsapi, type JsapiHandlerKind, type MockTargets } from '@shared/jsapi'
 import type { TraceRow } from './trace'
 import { JSAPI_MOCKS } from '@shared/jsapi-mocks'
@@ -10,6 +10,7 @@ import {
   parseMockRules,
   requiresRealAuth,
   type MockRule,
+  type MockStep,
   type MockEditPlan
 } from '@shared/mock-rules'
 
@@ -55,17 +56,83 @@ export function editableRuleIndex(
 
 type DraftResult =
   | { rules: MockRule[] }
-  | { error: 'invalid' | 'auth' | 'field' | 'regex'; row?: number; field?: string }
+  | {
+      error: 'invalid' | 'auth' | 'field' | 'regex' | 'reserved' | 'duplicateKey' | 'precision'
+      row?: number
+      field?: string
+    }
 
 function object(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
 }
 
+class MockJsonIssue extends Error {
+  constructor(
+    readonly reason: 'duplicateKey' | 'precision',
+    readonly row: number
+  ) {
+    super(reason)
+  }
+}
+
+// Compare base-10 digits after normalizing insignificant zeros and exponent notation.
+// String(Number(x)) is the value the next JSON write would actually keep.
+function decimalKey(text: string) {
+  const [mantissa, exponent] = text.toLowerCase().split('e')
+  const [whole, fraction = ''] = mantissa!.split('.')
+  const digits = (whole + fraction).replace(/^-?0*/, '')
+  if (!digits) return '0'
+  let end = digits.length
+  while (digits[end - 1] === '0') end--
+  const significant = digits.slice(0, end)
+  return (
+    significant +
+    'e' +
+    (Number(exponent ?? 0) - fraction.length + digits.length - significant.length)
+  )
+}
+
 function parseJson(text: string): unknown {
-  return JSON.parse(text, (_key, value: unknown) => {
-    if (typeof value === 'number' && !Number.isFinite(value)) throw new Error('Invalid number')
-    return value
-  })
+  const source = text.trim()
+  const value: unknown = JSON.parse(source)
+  // JSON.parse validates the syntax but silently takes the last duplicate key.
+  // Scan only valid input, skipping quoted strings (including escaped quotes).
+  const keys: Set<string>[] = []
+  let depth = 0,
+    row = 1
+  for (let i = 0; i < source.length; i++) {
+    const ch = source[i]!
+    if (ch === '"') {
+      const start = i
+      for (i++; source[i] !== '"'; i++) if (source[i] === '\\') i++
+      let end = i + 1
+      while (end < source.length && /\s/.test(source[end]!)) end++
+      if (source[end] !== ':') continue
+      const key = JSON.parse(source.slice(start, i + 1)) as string
+      const names = keys[keys.length - 1]!
+      if (names.has(key)) throw new MockJsonIssue('duplicateKey', row)
+      names.add(key)
+    } else if (ch === '{' || ch === '[') {
+      if (ch === '{') keys.push(new Set())
+      depth++
+    } else if (ch === '}' || ch === ']') {
+      if (ch === '}') keys.pop()
+      depth--
+    } else if (ch === ',' && depth === 1 && Array.isArray(value)) row++
+    else if (ch === '-' || (ch >= '0' && ch <= '9')) {
+      const start = i
+      while (i + 1 < source.length && /[0-9eE+.-]/.test(source[i + 1]!)) i++
+      const literal = source.slice(start, i + 1)
+      const num = Number(literal)
+      if (!Number.isFinite(num)) throw new Error('Invalid number')
+      if (
+        (Number.isInteger(num) && !Number.isSafeInteger(num)) ||
+        decimalKey(literal) !== decimalKey(String(num))
+      )
+        throw new MockJsonIssue('precision', row)
+    }
+  }
+  return value
 }
 
 /** Inspect saved routing without calling the API, accessing a guest, or
@@ -76,7 +143,8 @@ export function inspectMockRoute(
   sample: string,
   classify: (name: string) => JsapiHandlerKind = classifyJsapi,
   condition?: SdkCondition,
-  origin?: string
+  origin?: string,
+  trace?: MockStep[]
 ) {
   const name = method.trim()
   if (requiresRealAuth(name)) return { kind: 'realAuth' } as const
@@ -84,16 +152,37 @@ export function inspectMockRoute(
   let params: unknown
   try {
     params = parseJson(sample.trim() || '{}')
-  } catch {
+  } catch (error) {
+    if (error instanceof MockJsonIssue) return { kind: error.reason } as const
     return { kind: 'badSample' } as const
   }
   if (!object(params)) return { kind: 'badSample' } as const
-  const hit = matchMockRule(rules, name, condition ? { ...params, ...condition } : params, origin)
+  const hit = matchMockRule(
+    rules,
+    name,
+    condition ? { ...params, ...condition } : params,
+    origin,
+    trace
+  )
   if (hit) return { kind: 'hit', row: rules.indexOf(hit.rule) + 1, payload: hit.payload } as const
   const handler = classify(name)
   if (handler === 'mock' && !Object.hasOwn(JSAPI_MOCKS, name))
     return { kind: 'unsupported' } as const
   return { kind: handler }
+}
+
+export function probeMockRoute(
+  rules: readonly MockRule[],
+  method: string,
+  sample: string,
+  classify: (name: string) => JsapiHandlerKind,
+  condition?: SdkCondition,
+  origin?: string
+) {
+  const steps: MockStep[] = []
+  const result = inspectMockRoute(rules, method, sample, classify, condition, origin, steps)
+  const invalid = ['badSample', 'duplicateKey', 'precision'].includes(result.kind)
+  return { result, steps, invalid }
 }
 
 /** Loading legacy settings stays tolerant. An editor save must never silently drop a
@@ -102,7 +191,8 @@ export function validateMockDraft(text: string): DraftResult {
   let list: unknown
   try {
     list = parseJson(text)
-  } catch {
+  } catch (err) {
+    if (err instanceof MockJsonIssue) return { error: err.reason, row: err.row }
     return { error: 'invalid' }
   }
   if (!Array.isArray(list)) return { error: 'invalid' }
@@ -112,6 +202,7 @@ export function validateMockDraft(text: string): DraftResult {
     if (!object(rule) || typeof rule.apiName !== 'string' || !rule.apiName.trim())
       return invalid('apiName')
     if (requiresRealAuth(rule.apiName.trim())) return { error: 'auth', row }
+    if (isMockSyncMethod(rule.apiName.trim())) return { error: 'reserved', row }
     if (Object.hasOwn(rule, 'origin') && !isMockOrigin(rule.origin)) return invalid('origin')
     if (rule.ruleName !== undefined && typeof rule.ruleName !== 'string') return invalid('ruleName')
     if (rule.enable !== undefined && typeof rule.enable !== 'boolean') return invalid('enable')
@@ -156,8 +247,17 @@ export function validateMockDraft(text: string): DraftResult {
       return invalid('response.data[0]')
     const json = entry.json
     try {
-      if (object(typeof json === 'string' ? parseJson(json) : json)) continue
-    } catch {
+      const body = typeof json === 'string' ? parseJson(json) : json
+      if (object(body)) {
+        // A normalized rule must still fit the serializer before preview or persistence.
+        JSON.stringify([{ response: { data: [{ json: body }] } }])
+        // Carry the validated object through normalization, including a string body with a BOM.
+        entry.json = body
+        continue
+      }
+    } catch (err) {
+      if (err instanceof MockJsonIssue)
+        return { error: err.reason, row, field: 'response.data[0].json' }
       // Point to the response field without echoing its contents.
     }
     return invalid('response.data[0].json')
@@ -180,13 +280,57 @@ export function ruleFields(rule?: MockRule, method = '') {
 }
 export type RuleFields = ReturnType<typeof ruleFields>
 
-export function parseRuleFields(fields: RuleFields) {
+/** Keep user-supplied fields when mapping an SDK alias. A generated selector
+ * belongs to its previous alias only while it is still unchanged. */
+export function sdkRuleMapping(
+  filters: RuleFields['paramRules'],
+  sample: string,
+  condition?: SdkCondition,
+  previous?: SdkCondition
+) {
+  const generated = sdkFilters(previous)[0]
+  const target = sdkFilters(condition)[0]
+  const retained = filters.filter(
+    (f) => f.name !== generated?.name || f.regExp !== generated.regExp
+  )
+  const replaces =
+    target && retained.some((f) => f.name === target.name && f.regExp !== target.regExp)
+  const paramRules = target ? [target, ...retained.filter((f) => f.name !== target.name)] : retained
+  let next = sample
+  let replacesSample = false
+  if (generated || target) {
+    try {
+      const params = parseJson(sample.trim() || '{}')
+      if (object(params)) {
+        if (generated && params[generated.name] === Object.values(previous!)[0])
+          delete params[generated.name]
+        if (target && Object.hasOwn(params, target.name))
+          replacesSample = params[target.name] !== Object.values(condition!)[0]
+        const merged = { ...params, ...condition }
+        next = Object.keys(merged).length ? JSON.stringify(merged) : ''
+      }
+    } catch {
+      // Keep invalid input available for editing. The probe reports the error.
+    }
+  }
+  return {
+    paramRules,
+    sample: next,
+    replaces: replaces || replacesSample ? target?.name : undefined
+  }
+}
+
+export function parseRuleFields(fields: RuleFields, original?: RuleFields) {
   const apiName = fields.apiName.trim()
   if (!apiName) return { error: 'apiName' } as const
   if (requiresRealAuth(apiName)) return { error: 'realAuth' } as const
   if (isMockSyncMethod(apiName)) return { error: 'reserved' } as const
   for (const [index, condition] of fields.paramRules.entries()) {
-    if (!condition.name.trim() || !condition.regExp) return { error: 'condition', index } as const
+    // A legacy explicit empty expression is unconditional. Do not accept a new unfinished row.
+    const legacy =
+      !condition.regExp && original?.paramRules.some((p) => p === condition && p.regExp === '')
+    if (!condition.name.trim() || (!condition.regExp && !legacy))
+      return { error: 'condition', index } as const
   }
   const result = validateMockDraft(
     JSON.stringify([
@@ -201,6 +345,8 @@ export function parseRuleFields(fields: RuleFields) {
     ])
   )
   if ('error' in result) {
+    if (result.error === 'duplicateKey' || result.error === 'precision')
+      return { error: result.error } as const
     if (result.error === 'regex')
       return { error: 'regex', index: Number(result.field?.match(/\d+/)?.[0]) } as const
     return { error: 'body' } as const

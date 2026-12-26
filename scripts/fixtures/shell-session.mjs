@@ -217,10 +217,26 @@ let authCancellations = 0
 let delayedLanCheck
 let checkCount = 0
 let failPreview = false
+let failMockSave = false
+let pendingMockSave
 let statusQueries = 0
 let networkPolls = 0
 let holdStatus
 ipcMain.handle = (channel, handler) => {
+  if (channel === 'settings:set')
+    return register(channel, async (event, patch) => {
+      if (pendingMockSave && patch?.mockRules) {
+        const gate = pendingMockSave
+        pendingMockSave = undefined
+        gate.sent.resolve()
+        await gate.resume.promise
+      }
+      if (failMockSave && patch?.mockRules) {
+        failMockSave = false
+        throw new Error('Test interrupted rule update')
+      }
+      return handler(event, patch)
+    })
   if (channel === 'preview:checkLan')
     return register(channel, async (event, req) => {
       checkCount++
@@ -1073,6 +1089,13 @@ async function verifyInspector(win, guest, shell, page, dismiss, readClipboard) 
   await match('.traceDetail[data-hint=rule] button')
   await verifyRuleEditor({
     win,
+    holdNextSave: () => {
+      pendingMockSave = { sent: Promise.withResolvers(), resume: Promise.withResolvers() }
+      return pendingMockSave
+    },
+    failNextSave: () => {
+      failMockSave = true
+    },
     shell,
     page,
     click,
@@ -1466,6 +1489,7 @@ async function verifyInspector(win, guest, shell, page, dismiss, readClipboard) 
   )
   console.log('trace-filter-verified', engine)
   console.log('auth-diagnostics-verified', engine)
+  await verifyCallbackDiagnostics({ page, shell, until, click, match, engine })
   await verifyPreservedAuth({
     guest,
     shell,
@@ -1497,6 +1521,7 @@ async function verifyInspector(win, guest, shell, page, dismiss, readClipboard) 
   await verifyConsole({ win, guest, page, shell, until, readClipboard, engine })
   await verifyNetworkDock({
     win,
+    guest,
     polls: () => networkPolls,
     page,
     shell,
@@ -1511,6 +1536,139 @@ async function verifyInspector(win, guest, shell, page, dismiss, readClipboard) 
   await settings({ showDevTools: false })
   await until(() => !nativeView(), 'inspector closed')
   console.log('inspector-verified', engine)
+}
+
+// API results and page delivery are independent. These calls hit the same
+// failing settings rule. Only the callback target changes between requests.
+async function verifyCallbackDiagnostics({ page, shell, until, click, match, engine }) {
+  await click('.traceFilters [data-filter=all]')
+  await shell(`(()=>{
+    window.deliveryEvents=[]
+    window.captureDelivery=e=>{
+      const m=e.args[0]
+      if(e.channel==='larto:jsapi' && ['ruleHit','invoke','callbackIssue'].includes(m?.kind))
+        deliveryEvents.push(m)
+    }
+    document.querySelector('webview').addEventListener('ipc-message',captureDelivery)
+  })()`)
+  const order = await page(`(async()=>{
+    const order=[]
+    const issue=(args)=>WebViewJavascriptBridge.invoke({method:'getNetworkType',args})
+    Object.defineProperty(window,'callback_sentinel',{configurable:true,get(){
+      order.push('read')
+      return ()=>{order.push('shared');return document.body}
+    }})
+    window.throw_sentinel=()=>{order.push('threw');throw Error('exception_sentinel')}
+    window.late_sentinel=()=>order.push('stale')
+    const both={onSuccess:'callback_sentinel',onFailed:'callback_sentinel'}
+    issue(both)
+    issue({onFailed:'missing_sentinel'})
+    issue({onFailed:'throw_sentinel'})
+    issue({onFailed:'late_sentinel'})
+    window.late_sentinel=()=>{order.push('replaced');return Promise.resolve(document.body)}
+    WebViewJavascriptBridge.callHandler('getNetworkType',both,()=>order.push('direct'))
+    order.push('returned')
+    await Promise.resolve()
+    order.push('microtask')
+    await new Promise(resolve=>setTimeout(()=>{order.push('timer');resolve()},0))
+    delete window.callback_sentinel
+    delete window.throw_sentinel
+    delete window.late_sentinel
+    return order
+  })()`)
+  assert.deepEqual(order, [
+    'returned',
+    'microtask',
+    'read',
+    'shared',
+    'threw',
+    'replaced',
+    'direct',
+    'timer'
+  ])
+  await until(
+    () => shell("document.querySelectorAll('.traceRows .traceCallbackFlag').length===3"),
+    'three independent delivery observations'
+  )
+  await match('.tracePanel[data-source=' + engine + '] .traceFilters [data-filter=callbacks]')
+  assert.equal(
+    await shell(
+      "document.querySelectorAll('.traceRows [data-route=rule][data-state=failed]').length"
+    ),
+    5
+  )
+  await click('.traceFilters [data-filter=callbacks]')
+  await until(
+    () => shell("document.querySelectorAll('.traceRows button').length===3"),
+    'only affected rows'
+  )
+  for (const [index, note] of ['failureException', 'missingFailure', 'sharedName'].entries()) {
+    await click('.traceRows button:nth-child(' + (index + 1) + ')')
+    await match('.traceDetail[data-state=failed] [data-callback=' + note + ']')
+    await match('.traceEditRule')
+  }
+  // Auth errors must still reach the real backend even with a bad callback.
+  await page(
+    `WebViewJavascriptBridge.invoke({method:'requestAuthCode',args:{appId:'cli_check',onFailed:'missing_sentinel',callback:'alias_sentinel',onProgress:'progress_sentinel'}})`
+  )
+  await until(
+    () => shell("document.querySelectorAll('.traceRows button').length===4"),
+    'auth delivery observed'
+  )
+  await click('.traceRows [data-route=auth]')
+  await match('.traceDetail[data-hint=login] [data-callback=missingFailure]')
+  await click('.traceDetail .activityLink')
+  await match(
+    '.activityList[data-source=' +
+      engine +
+      '] .activityRow[data-kind=jsapi][data-anchor][data-problem]'
+  )
+  assert.ok(
+    await shell("document.querySelector('.activityDetail').textContent.includes('99991691')")
+  )
+  assert.equal(
+    await shell("document.querySelector('.activityDetail').textContent.includes('sentinel')"),
+    false
+  )
+  await shell("window.larto.invoke('network:clear')")
+  await match('.activityPanel>.activityEmpty')
+  assert.equal(await shell("!!document.querySelector('.activityList,.activityDetail')"), false)
+  await click('.activityBack')
+  await match('.traceDetail[data-hint=login] [data-callback=missingFailure]')
+  console.log('activity-jsapi-verified', engine)
+  assert.ok(
+    await shell(
+      "document.querySelector('.traceDetail .traceStatus').textContent.includes('99991691')"
+    )
+  )
+  const captured = await shell(`(()=>{
+    document.querySelector('webview').removeEventListener('ipc-message',captureDelivery)
+    const rows=deliveryEvents
+    delete window.captureDelivery
+    delete window.deliveryEvents
+    return rows
+  })()`)
+  assert.doesNotMatch(JSON.stringify(captured), /_sentinel/)
+  const reports = captured.filter((m) => m.kind === 'callbackIssue')
+  assert.deepEqual(
+    reports.map((m) => m.issue),
+    ['sameName', 'nameMissing', 'exception', 'nameMissing']
+  )
+  for (const m of reports)
+    assert.deepEqual(Object.keys(m).sort(), ['documentId', 'id', 'issue', 'kind'])
+  assert.ok(
+    await shell(
+      `[...document.querySelectorAll('.tracePanel,.traceActions,.traceFilters,.traceRows,.traceCallback,.traceDetail')].every(e=>e.scrollWidth<=e.clientWidth)`
+    )
+  )
+  await click('.traceActions button:last-of-type')
+  await match('.traceEmpty')
+  await match('.traceFilters [data-filter=all][aria-pressed=true]')
+  assert.equal(
+    await shell("!!document.querySelector('.traceFilters [data-filter=callbacks]')"),
+    false
+  )
+  console.log('callback-diagnostics-verified', engine)
 }
 
 // A comparison is frozen, but navigation drops rows evicted from the live log.
@@ -1724,8 +1882,9 @@ async function verify() {
     address.dispatchEvent(new Event('input',{bubbles:true}))`)
   await until(
     async () =>
-      (await shell("document.querySelector('.history-empty') && address.value")) ===
-      target.slice(7),
+      (await shell(
+        "document.querySelector('.historyOnce') && !document.querySelector('.history-item') && address.value"
+      )) === target.slice(7),
     'typed address rendered'
   )
   await shell("press('Enter')")
@@ -1897,6 +2056,21 @@ async function verify() {
     )
   }
   const readRules = () => shell("window.larto.invoke('settings:get').then(s=>s.mockRules)")
+  const saveDraft = async () => {
+    await until(
+      () => shell("!!document.querySelector('#apply-mock-draft:enabled')"),
+      'batch preview ready'
+    )
+    const needsConfirmation = await shell("!!document.querySelector('.mockBatchReport details')")
+    await shell("document.querySelector('#apply-mock-draft').click()")
+    if (needsConfirmation) {
+      await until(
+        () => shell("!!document.querySelector('#confirm-replace-mocks')"),
+        'confirm removals'
+      )
+      await shell("document.querySelector('#confirm-replace-mocks').click()")
+    }
+  }
   await edit([
     { apiName: 'getNetworkType', ruleName: 'Default' },
     {
@@ -1906,7 +2080,7 @@ async function verify() {
       response: { status: 'fail' }
     }
   ])
-  await shell("document.querySelector('.mockEditorActions .primary').click()")
+  await saveDraft()
   await until(
     () =>
       shell(
@@ -1959,7 +2133,7 @@ async function verify() {
   await until(async () => (await page('network()')) === ok, 'disabled rule skipped')
   await until(() => shell("!document.querySelector('#discard-mock-draft')"), 'toggle saved')
   await edit([{ apiName: 'getNetworkType', enable: false }])
-  await shell("document.querySelector('.mockEditorActions .primary').click()")
+  await saveDraft()
   await until(async () => (await readRules()).length === 1, 'saved rule')
   await until(() => shell("!document.querySelector('#discard-mock-draft')"), 'saved rule rendered')
   for (const invalid of [

@@ -9,6 +9,8 @@ import {
 } from '@shared/jsapi-diagnostics'
 import {
   JSAPI_FILE_METHODS,
+  callbackIssues,
+  type CallbackIssue,
   authAppIdKey,
   isAuthStringList,
   JSAPI_LOCATION_METHODS,
@@ -30,6 +32,8 @@ import { requiresRealAuth } from '@shared/mock-rules'
 export interface TraceRow extends TraceObservation {
   /** Local only. Distinguishes preserved documents even when the URL is unchanged. */
   load: number
+  /** Document-local sequence. Excluded from diagnostics and MCP. */
+  invocation?: number
   id: number
   method: string
   time: number
@@ -155,6 +159,7 @@ export function traceObservations(rows: TraceRow[]): TraceObservation[] {
     if (row.authNetwork !== undefined) observation.authNetwork = row.authNetwork
     if (row.fileIssue) observation.fileIssue = row.fileIssue
     if (row.previewIssue) observation.previewIssue = row.previewIssue
+    if (row.callbackIssue) observation.callbackIssue = row.callbackIssue
     if (route === 'config') {
       if (row.signClock !== undefined) observation.signClock = row.signClock
       if (row.signChange) observation.signChange = row.signChange
@@ -268,7 +273,8 @@ export class JsapiTrace {
     limits?: CustomNetwork | null,
     vibration?: VibrationNotice,
     detail?: ContactTrace | AccessTrace,
-    signChange?: TraceObservation['signChange']
+    signChange?: TraceObservation['signChange'],
+    invocation?: number
   ) {
     const time = Date.now()
     const authCheck = checkAuthFields(method, params)
@@ -278,6 +284,7 @@ export class JsapiTrace {
       method === 'requestAccess' && params.state !== undefined && typeof params.state !== 'string'
     const acceleration = accelerometerCommand(method, params)
     return this.append({
+      ...(invocation !== undefined ? { invocation } : {}),
       ...(authCheck ? { authCheck } : {}),
       ...(keyIssue ? { appKeyIssue: keyIssue } : {}),
       ...(signClock !== undefined ? { signClock } : {}),
@@ -371,6 +378,7 @@ export class JsapiTrace {
   rule(hit: LocalRuleTrace, detail?: ContactTrace | AccessTrace) {
     this.append({
       method: hit.method.slice(0, 120),
+      ...(hit.id !== undefined ? { invocation: hit.id } : {}),
       ...mockDetails(detail),
       ...(hit.acceleration ? { acceleration: hit.acceleration } : {}),
       ...(hit.loading ? { loading: true as const } : {}),
@@ -384,6 +392,24 @@ export class JsapiTrace {
       state: hit.ok ? 'ok' : 'failed',
       errorCode: hit.errorCode
     })
+  }
+
+  // A late diagnostic replaces the row in the live list. A paused copy of
+  // the same admission is still valid for the committed rule editor.
+  isCurrent(id: number) {
+    return this.entries.some((row) => row.id === id && row.current)
+  }
+
+  callback(invocation: number, issue: CallbackIssue) {
+    if (!Number.isSafeInteger(invocation) || invocation < 1 || !callbackIssues.includes(issue))
+      return
+    const index = this.entries.findLastIndex((row) => row.current && row.invocation === invocation)
+    const row = this.entries[index]
+    if (!row || (row.state !== 'ok' && row.state !== 'failed')) return
+    // A continued callback can fail after an earlier ambiguous name. Keep the
+    // first concrete failure and do not append another invocation on each tick.
+    if (row.callbackIssue && (row.callbackIssue !== 'sameName' || issue === 'sameName')) return
+    this.entries = this.entries.with(index, { ...row, callbackIssue: issue })
   }
 
   private reset(entries: TraceRow[]) {

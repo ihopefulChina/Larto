@@ -4,12 +4,12 @@ import { AccelerometerControl } from '@/components/AccelerometerControl'
 import { CompassControl } from '@/components/CompassControl'
 import { useEffect, useRef, useState } from 'react'
 import { DEBUG_PANELS, type FeishuEnv, type Language, type ThemeMode } from '@shared/settings'
-import { validateMockDraft } from '@/jsapi/mock-editor'
-import type { MockRule } from '@shared/mock-rules'
-import { beginRule, useMockDraft } from '@/store/mock-editor'
+import { applyOrder, beginRule, useMockDraft } from '@/store/mock-editor'
+import { MockBatchEditor } from './MockBatchEditor'
 import { MockRuleEditor } from './MockRuleEditor'
 import { useApp, useT } from '@/store/app'
 import { useMcpStatus } from '@/lib/mcp-status'
+import { RecoveryMessage } from '../SettingsRecovery'
 import { Modal } from '../Modal'
 import { useProxyEditor } from './ProxyEditor'
 import { useLocationEditor } from './LocationEditor'
@@ -127,69 +127,31 @@ export function SettingsModal() {
   const { proxyEditor, commitProxy, focusProxy } = useProxyEditor(tab === 'network')
   const [mcpPort, setMcpPort] = useState(String(settings.mcp.port))
   const { locationEditor, commitLocation } = useLocationEditor()
-  /** `null` = clean (mirror settings); a string is an in-flight JSON edit. */
-  const mockDraft = raw?.text ?? null
-  const [bulk, setBulk] = useState(!!raw)
-  const setMockDraft = (text: string | null) =>
-    useMockDraft.setState({
-      raw: text === null ? null : { rules: raw?.rules ?? settings.mockRules, text }
-    })
-  const [mockError, setMockError] = useState('')
-  const [savingMocks, setSavingMocks] = useState(false)
-  const pendingSave = useRef<Promise<boolean> | null>(null)
-
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
   const commitMcpPort = () => {
     const port = Number(mcpPort)
     if (Number.isInteger(port) && port >= 1024 && port <= 65535 && port !== settings.mcp.port)
       void setSetting('mcp', { ...settings.mcp, port })
     else setMcpPort(String(settings.mcp.port))
   }
-  const commitMocks = async (text = mockDraft, reordered?: MockRule[]): Promise<boolean> => {
-    if (pendingSave.current) return pendingSave.current
-    if (text === null) return true
-    if (raw && JSON.stringify(raw.rules) !== JSON.stringify(useApp.getState().settings.mockRules)) {
-      setMockError(t('settings.mocks.conflict'))
-      return false
-    }
-    // Reordering and toggling must still work when a legacy regex needs repair.
-    const result = reordered ? { rules: reordered } : validateMockDraft(text)
-    if ('error' in result) {
-      const message = t(`settings.mocks.${result.error}` as const)
-      setMockError(
-        [result.row && '#' + result.row, result.field, message].filter(Boolean).join(' · ')
-      )
-      return false
-    }
-    setSavingMocks(true)
-    pendingSave.current = setSetting('mockRules', result.rules)
-      .then(() => {
-        if (useMockDraft.getState().raw?.text === text) setMockDraft(null)
-        setMockError('')
-        return true
-      })
-      .catch(() => {
-        setMockError(t('settings.mocks.saveFailed'))
-        return false
-      })
-      .finally(() => {
-        pendingSave.current = null
-        setSavingMocks(false)
-      })
-    return pendingSave.current
-  }
   const closeSettings = async () => {
-    const [locationSaved, saved, proxySaved] = await Promise.all([
-      commitLocation(),
-      commitMocks(),
-      commitProxy()
-    ])
+    const [locationSaved, proxySaved] = await Promise.all([commitLocation(), commitProxy()])
     const app = useApp.getState()
-    if (app.modal !== 'settings') return
+    if (!mounted.current || app.modal !== 'settings' || useMockDraft.getState().form) return
     if (!proxySaved) {
       setTab('network')
       requestAnimationFrame(focusProxy)
-    } else if (locationSaved && saved) app.openModal(null)
-    else {
+    } else if (locationSaved) {
+      const draft = useMockDraft.getState().raw
+      app.openModal(null)
+      if (draft && !draft.saving) app.showToast(t('settings.mocks.retained'))
+    } else {
       setTab('debug')
       if (!locationSaved)
         requestAnimationFrame(() => {
@@ -233,15 +195,24 @@ export function SettingsModal() {
       onClose={() => void closeSettings()}
     >
       <div className="settingsPage">
-        {info?.accountStorage === 'memoryOnly' && (
+        {info?.settingsMemoryOnly && (
           <div className="settingsStorageWarning" role="status">
             <span aria-hidden="true">!</span>
             <div>
-              <strong>{t('settings.accountStorage.memoryOnlyTitle')}</strong>
-              <p>{t('settings.accountStorage.memoryOnly')}</p>
+              <RecoveryMessage issue={info.settingsIssue} />
             </div>
           </div>
         )}
+        {info?.accountStorage === 'memoryOnly' &&
+          (!info.settingsMemoryOnly || info.settingsIssue === 'changed') && (
+            <div className="settingsStorageWarning" role="status">
+              <span aria-hidden="true">!</span>
+              <div>
+                <strong>{t('settings.accountStorage.memoryOnlyTitle')}</strong>
+                <p>{t('settings.accountStorage.memoryOnly')}</p>
+              </div>
+            </div>
+          )}
 
         <div className="settingsTabs" role="tablist" aria-label={t('settings.title')}>
           {TABS.map((id) => (
@@ -415,7 +386,7 @@ export function SettingsModal() {
                   type="button"
                   className="btn"
                   id="add-mock-rule"
-                  disabled={savingMocks || mockDraft !== null}
+                  disabled={!!raw}
                   onClick={() => beginRule(null)}
                 >
                   {t('settings.mocks.create')}
@@ -424,75 +395,10 @@ export function SettingsModal() {
               <div className="settingsRows">
                 <MockRoutingPanel
                   rules={settings.mockRules}
-                  disabled={savingMocks || mockDraft !== null}
-                  onChange={(rules) => {
-                    const text = JSON.stringify(rules, null, 2)
-                    setMockDraft(text)
-                    void commitMocks(text, rules)
-                  }}
+                  disabled={!!raw}
+                  onChange={(rules) => applyOrder(settings.mockRules, rules)}
                 />
-                <button
-                  type="button"
-                  id="toggle-mock-json"
-                  aria-expanded={bulk || !!mockError}
-                  disabled={mockDraft !== null || savingMocks}
-                  onClick={() => setBulk(!bulk)}
-                >
-                  {t('settings.mocks.bulk')}
-                </button>
-                {(bulk || mockError) && (
-                  <div className="field fieldColumn">
-                    <label htmlFor="set-mock-rules">{t('settings.mocks.rules')}</label>
-                    <textarea
-                      id="set-mock-rules"
-                      className="mockRulesEditor"
-                      spellCheck={false}
-                      value={mockDraft ?? JSON.stringify(settings.mockRules, null, 2)}
-                      aria-invalid={!!mockError}
-                      aria-describedby={mockError ? 'mock-rules-error' : undefined}
-                      readOnly={savingMocks}
-                      onChange={(e) => {
-                        setMockDraft(e.target.value)
-                        setMockError('')
-                      }}
-                      onBlur={(e) => {
-                        if (e.relatedTarget?.id !== 'discard-mock-draft') void commitMocks()
-                      }}
-                      rows={10}
-                    />
-                    {mockError && (
-                      <span id="mock-rules-error" role="alert" className="fieldValidation">
-                        {mockError}
-                      </span>
-                    )}
-                    {mockDraft !== null && (
-                      <div className="mockEditorActions">
-                        <button
-                          id="discard-mock-draft"
-                          className="btn"
-                          type="button"
-                          disabled={savingMocks}
-                          onMouseDown={(event) => event.preventDefault()}
-                          onClick={() => {
-                            setMockDraft(null)
-                            setMockError('')
-                          }}
-                        >
-                          {t('settings.mocks.discard')}
-                        </button>
-                        <button
-                          className="btn primary"
-                          type="button"
-                          disabled={savingMocks}
-                          onMouseDown={(event) => event.preventDefault()}
-                          onClick={() => void commitMocks()}
-                        >
-                          {t('settings.mocks.save')}
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                )}
+                <MockBatchEditor rules={settings.mockRules} draft={raw} />
               </div>
             </section>
 

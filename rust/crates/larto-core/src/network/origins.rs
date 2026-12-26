@@ -11,10 +11,10 @@ pub struct Batch {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Sample {
-    offset_ms: u64,
-    duration_ms: u64,
-    state: State,
+pub(super) struct Sample {
+    pub(super) offset_ms: u64,
+    pub(super) duration_ms: u64,
+    pub(super) state: State,
 }
 
 #[derive(Serialize, Debug, Default, PartialEq)]

@@ -5,6 +5,7 @@
 //! they can be tested on every supported build runner and later be reused by a
 //! native host or a sidecar process.
 
+pub mod activity;
 pub mod addresses;
 pub mod capture;
 pub mod console;

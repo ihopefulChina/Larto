@@ -4,6 +4,7 @@ import { verifyNetworkOrigins } from './network-origins.mjs'
 
 export async function verifyNetworkDock({
   win,
+  guest,
   polls,
   page,
   shell,
@@ -39,6 +40,7 @@ export async function verifyNetworkDock({
   await until(() => polls() > covered, 'network resumes when modal closes')
   await match('.networkRows button[data-state=failed]')
   console.log('network-modal-verified')
+  await verifyNavigations({ guest, page, shell, until, click, match, clear, engine })
   await verifyNetworkOrigins({ page, shell, until, click, match, clear, readClipboard, engine })
   await verifyComparison({ page, shell, until, click, match, clear, engine })
   await verifyRequestSelection({ page, shell, until, click, match, clear, readClipboard, engine })
@@ -72,6 +74,64 @@ export async function verifyNetworkDock({
     await shell(`[...document.querySelectorAll('.debugTabs,.networkView,.networkTable,.networkActions,.networkHeader,.networkDetail,.networkTotals')]
     .every(el=>el.scrollWidth<=el.clientWidth) && [...document.querySelectorAll('.waterfall i')].every(el=>el.offsetWidth>0)`)
   )
+  const setFilterText = (value) =>
+    shell(`(()=>{
+    const el=document.querySelector('.networkActions input')
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,${JSON.stringify(value)})
+    el.dispatchEvent(new Event('input',{bubbles:true}))
+  })()`)
+  const pick = (selector, value) =>
+    shell(`(()=>{
+    const el=document.querySelector(${JSON.stringify(selector)})
+    el.value=${JSON.stringify(value)}
+    el.dispatchEvent(new Event('change',{bubbles:true}))
+  })()`)
+  const escape = (selector) =>
+    shell(`(()=>{
+    const el=document.querySelector(${JSON.stringify(selector)})
+    el.focus()
+    el.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}))
+  })()`)
+  await click('.netToggle')
+  await match('.networkBuilder .netValue option[value="503"]')
+  await pick('.netValue', '503')
+  await match('.networkSubset[data-source=' + engine + ']')
+  assert.equal(await input(), 'status-code:503')
+  assert.equal(await count(), 1)
+  await match('.networkRows button[data-id="' + stock.id + '"]')
+  await pick('.networkBuilder select:first-child', 'exclude')
+  await pick('.netValue', '503')
+  await match('.networkRows button[data-id="' + stores.id + '"]')
+  assert.equal(await input(), '-status-code:503')
+  assert.equal(await count(), 1)
+  await click('.subsetToggle')
+  await match('.subsetStats')
+  assert.ok(
+    await shell(
+      `[...document.querySelectorAll('.networkBuilder,.networkSubset,.networkTabs,.networkTable,.networkView')].every(el=>el.scrollWidth<=el.clientWidth)`
+    )
+  )
+  await escape('.netField')
+  await until(
+    () => shell("document.activeElement.matches('.netToggle[aria-expanded=false]')"),
+    'close builder and return focus'
+  )
+  const query = 'type:xhr method:GET'
+  await setFilterText(query)
+  await match('.networkSubset[data-source=' + engine + '] .subsetPeak')
+  assert.equal(await shell("document.querySelector('.subsetPeak b').textContent"), '2')
+  await click('.subsetPeak')
+  await match('.peakIntervals')
+  assert.equal(await count(), 2)
+  await click('.copyPeak')
+  await until(() => readClipboard()?.startsWith('Filtered peak 2 ·'), 'copy the scoped peak')
+  assert.doesNotMatch(readClipboard(), /method:GET|type:xhr|parallel|sentinel/)
+  await click('.networkBack')
+  await match('.networkActions input')
+  assert.equal(await input(), query)
+  await escape('.networkActions input')
+  await until(async () => (await input()) === '', 'clear query with Escape')
+  console.log('network-filter-verified', engine)
   await click('.networkRows button[data-id="' + stores.id + '"]')
   await match('.networkRows button[aria-pressed=true] .waterfall .phaseBar [data-phase=receive]')
   assert.ok(
@@ -112,11 +172,19 @@ export async function verifyNetworkDock({
   assert.ok(readClipboard().includes('Waiting ' + stock.phases.waitMs + ' ms'))
   assert.ok(readClipboard().includes('Receiving ' + stock.phases.receiveMs + ' ms'))
   console.log('network-dock-phases-verified')
-  await shell(`(()=>{
-    const el=document.querySelector('.networkActions input')
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,'stock')
-    el.dispatchEvent(new Event('input',{bubbles:true}))
-  })()`)
+  await click('.networkDetail .activityLink')
+  await match(
+    '.activityList[data-source=' +
+      engine +
+      '] .activityRow[data-anchor][data-kind=network][data-problem]'
+  )
+  await click('.activityFilters [data-filter=problems]')
+  await match('.activityRow[data-anchor][data-kind=network]')
+  await click('.activityBack')
+  await match('.networkRows button[data-id="' + stock.id + '"][aria-pressed=true]')
+  await match('.networkTabs [data-filter=failed][aria-pressed=true]')
+  console.log('activity-network-verified', engine)
+  await setFilterText('stock')
   await click('.networkActions button')
   // Pausing network updates must not defer inline rule replacement or auth dispatch.
   const result = await page(`(async()=>{
@@ -184,6 +252,130 @@ export async function verifyNetworkDock({
   await until(() => dock.getVisible(), 'restore original DevTools after network')
   assert.equal(nativeView(), dock)
   console.log('network-dock-verified', engine)
+}
+
+async function verifyNavigations({ guest, page, shell, until, click, match, clear, engine }) {
+  const read = () => shell("window.larto.invoke('network:read')")
+  const choose = (value) =>
+    shell(`(()=>{
+   const el=document.querySelector('.networkLoads')
+   el.value=${JSON.stringify(String(value))}
+   el.dispatchEvent(new Event('change',{bubbles:true}))
+ })()`)
+  const showing = (id) =>
+    until(
+      () => shell(`document.querySelector('.networkLoadBar strong')?.textContent==='#${id}'`),
+      'navigation ' + id
+    )
+  const visible = () =>
+    shell(
+      "[...document.querySelectorAll('.networkRows button')].map(el=>Number(el.dataset.navigation))"
+    )
+  const reload = async () => {
+    const before = await page('performance.timeOrigin')
+    guest.reload()
+    await until(
+      async () =>
+        !guest.isLoading() &&
+        (await page("document.readyState==='complete'&&performance.timeOrigin!==" + before).catch(
+          () => false
+        )),
+      'reload network sample'
+    )
+  }
+  await clear()
+  await reload()
+  await page("fetch('/parallel/stock?navigation-sentinel').then(r=>r.text())")
+  const first = await until(async () => {
+    const r = await read()
+    return r.navigations?.[0]?.firstFailure && r.navigations[0]
+  }, 'first navigation failure')
+  await match('.networkRows [data-id="' + first.firstFailure + '"][data-state=failed]')
+  await choose('latest')
+  await showing(first.id)
+  await click('.networkLoadFailure')
+  await match('.networkRows [aria-pressed=true][data-id="' + first.firstFailure + '"]')
+  await click('.networkActions button[aria-pressed=false]')
+  await reload()
+  await page("fetch('/parallel/redirect').then(r=>r.text())")
+  const report = await until(async () => {
+    const r = await read()
+    return (
+      r.navigations?.length === 2 &&
+      r.rows.some((row) => row.path === '/parallel/stores' && row.status === 200) &&
+      r
+    )
+  }, 'second navigation with redirect')
+  assert.equal(report.source, engine)
+  const current = report.navigations[0]
+  assert.notEqual(first.id, current.id)
+  assert.equal(current.failed, 0)
+  assert.doesNotMatch(JSON.stringify(report), /navigation-sentinel|redirect-sentinel/)
+  assert.ok((await visible()).every((id) => id === first.id))
+  await click('.networkActions button[aria-pressed=true]')
+  await showing(current.id)
+  await match('.networkMissing[data-reason=outside]')
+  await click('.netFollow')
+  await match('.networkRows [aria-pressed=true]')
+  assert.ok((await visible()).every((id) => id === current.id))
+  await click('.networkTabs [data-filter=redirect]')
+  await until(async () => (await visible()).length === 2, 'only current redirect chain')
+  await click('.networkRows [data-state=redirect]')
+  await click('.chainSummary')
+  await match('.chainSummary:disabled')
+  await click('.networkBack')
+  await showing(current.id)
+  await match('.networkTabs [data-filter=redirect][aria-pressed=true]')
+  await click('.networkTabs [data-filter=all]')
+  const focusAndClick = (selector) =>
+    shell(`(()=>{
+    const button=document.querySelector('${selector}')
+    button.focus()
+    button.click()
+  })()`)
+  const returned = () =>
+    until(
+      () => shell("document.activeElement.matches('.networkRows [aria-pressed=true]')"),
+      'focus returns to a selected request'
+    )
+  await focusAndClick('.networkLoadPin')
+  await returned()
+  await shell(
+    "document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))"
+  )
+  await until(
+    () => shell("document.querySelector('.networkLoads').value==='all'"),
+    'Escape returns to all navigations'
+  )
+  await returned()
+  await focusAndClick('.networkLoadPin')
+  await returned()
+  await focusAndClick('.networkLoadReset')
+  await returned()
+  await focusAndClick('.networkLoadPin')
+  await returned()
+  await until(
+    () => shell("document.querySelector('.networkLoads').value==='" + current.id + "'"),
+    'pin navigation'
+  )
+  await reload()
+  await until(
+    () => shell("document.querySelectorAll('.networkLoads option').length>=5"),
+    'third navigation recorded'
+  )
+  await showing(current.id)
+  assert.ok((await visible()).every((id) => id === current.id))
+  assert.ok(
+    await shell(
+      "[...document.querySelectorAll('.networkView,.networkTabs,.networkLoadBar,.networkTable,.networkDetail')].every(el=>el.scrollWidth<=el.clientWidth+1)"
+    )
+  )
+  await clear()
+  await until(
+    () => shell("!document.querySelector('.networkLoads,.networkLoadBar')"),
+    'navigation reset'
+  )
+  console.log('network-navigation-verified', engine)
 }
 
 async function verifyPageTiming({ page, shell, until, click, match, readClipboard, engine }) {
@@ -472,6 +664,26 @@ async function verifyNetworkReading({ page, shell, until, click, match, engine }
   const before = await poll(undefined)
   assert.equal(before.report.rows.length, 300)
   assert.equal(await poll(before.revision), null)
+  await click('.networkRows button:last-child')
+  await match('.networkRows button:last-child[aria-pressed=true]')
+  await click('.netFollow')
+  await until(
+    () =>
+      shell(
+        "document.activeElement.matches('.networkRows button:first-child[aria-pressed=true]') && document.querySelector('.networkTable').scrollTop===0"
+      ),
+    'return to latest after reading older requests'
+  )
+  await click('.networkSeriesOpen')
+  await match('.networkBack')
+  await click('.networkBack')
+  await until(
+    () =>
+      shell(
+        "document.activeElement.matches('.networkRows button:first-child[aria-pressed=true]') && document.querySelector('.networkTable').scrollTop===0 && !document.querySelector('.netFollow')"
+      ),
+    'keep latest visible on return from series'
+  )
   const table = "document.querySelector('.networkTable')"
   const position = () =>
     shell(`(()=>{

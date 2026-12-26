@@ -1,18 +1,29 @@
-// Two isolated Electron launches share only this fixture's disposable profile.
+// Isolated Electron launches share only this fixture's disposable profile.
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { app, BrowserWindow, ipcMain, webContents } from 'electron'
+import { app, BrowserWindow, ipcMain, webContents, shell as desktop } from 'electron'
 
 const profile = process.env.LARTO_ENTRY_TEST_PROFILE
-const restart = process.env.LARTO_ENTRY_RUN === 'restart'
+const openOnce = process.env.LARTO_ENTRY_RUN === 'once'
+const damaged = process.env.LARTO_ENTRY_RUN === 'damaged'
+const external = process.env.LARTO_ENTRY_RUN === 'external'
+const sentinel = 'not an account'
+const partial = '{"mockRules":[{"apiName":"scanCode","ruleName":"local-draft"'
+const legacy = process.env.LARTO_ENTRY_RUN === 'login'
+const restart = legacy || process.env.LARTO_ENTRY_RUN === 'restart'
 assert.ok(profile && profile === process.env.LARTO_USER_DATA && !app.isPackaged)
 const file = join(profile, 'settings.json')
 const saved = () => JSON.parse(readFileSync(file, 'utf8'))
-if (!restart)
+if (damaged) {
+  writeFileSync(file, partial, { flag: 'wx' })
+  writeFileSync(join(profile, 'account.json'), sentinel, { flag: 'wx' })
+  mkdirSync(join(profile, 'h5-files'))
+  writeFileSync(join(profile, 'h5-files', 'keep'), sentinel, { flag: 'wx' })
+} else if (!restart)
   writeFileSync(
     file,
     JSON.stringify({
@@ -43,6 +54,19 @@ const server = createServer((req, res) => {
 }).listen(0, '127.0.0.1')
 await once(server, 'listening')
 const target = 'http://127.0.0.1:' + server.address().port + '/orders?id=private-value'
+if (legacy) {
+  // A previous version wrote an authorization callback as the startup page.
+  const callback = new URL('/callback?code=local-marker&state=local', target).href
+  writeFileSync(
+    file,
+    JSON.stringify({
+      ...saved(),
+      reopenLastUrl: true,
+      lastUrl: callback,
+      urlHistory: [callback, target + '#access_token=local-marker', target]
+    })
+  )
+}
 app.on('web-contents-created', (_, c) => {
   if (c.getType() === 'webview')
     c.on('did-start-navigation', (e) => {
@@ -88,6 +112,91 @@ async function run() {
   await wait('.localStart [data-start=address]')
   ipcMain.handle = register
   const guest = webContents.getAllWebContents().find((w) => w.getType() === 'webview')
+  if (damaged) {
+    await wait('.settingsRecovery')
+    const state = await shell("window.larto.invoke('account:getState')")
+    assert.equal(state.status, 'signedOut')
+    assert.equal(state.restoreIssue, undefined)
+    assert.equal(guest.session.isPersistent(), false)
+    const initial = await shell("window.larto.invoke('settings:get')")
+    assert.equal(initial.mcp.enabled, false)
+    assert.equal(initial.autoCheckUpdates, false)
+    assert.equal(await shell("window.larto.invoke('mcp:getStatus').then(s=>s.running)"), false)
+    assert.equal(await shell("window.larto.invoke('settings:checkFile')"), 'invalid')
+    await shell("window.larto.invoke('settings:set',{env:'lark'})")
+    assert.equal(readFileSync(join(profile, 'account.json'), 'utf8'), sentinel)
+    assert.equal(readFileSync(join(profile, 'h5-files', 'keep'), 'utf8'), sentinel)
+    assert.equal(
+      await shell("window.larto.invoke('app:getInfo').then(i=>i.settingsMemoryOnly)"),
+      true
+    )
+    assert.ok(await shell('document.documentElement.scrollWidth<=innerWidth'))
+    let selected
+    desktop.openPath = async (folder) => {
+      selected = folder
+      return 'failure'
+    }
+    await click('.settingsRecovery button')
+    await wait('.settingsRecovery code')
+    assert.equal(selected, profile)
+    await shell(
+      "window.larto.invoke('settings:set',{theme:'dark',mockRules:[{apiName:'getNetworkType'}]})"
+    )
+    assert.equal(
+      await shell("window.larto.invoke('settings:get').then(s=>s.mockRules[0].apiName)"),
+      'getNetworkType'
+    )
+    assert.equal(readFileSync(file, 'utf8'), partial)
+    assert.equal(guest.getURL(), 'about:blank')
+    await click('.toolBar-account > button.text')
+    await wait('.settingsStorageWarning')
+    return
+  }
+  assert.equal(await shell("!!document.querySelector('.settingsRecovery')"), false)
+  if (external) {
+    let attempts = 0
+    app.relaunch = () => {
+      attempts++
+      throw new Error('test never launches a child')
+    }
+    const incoming = '{"theme":"dark","mcp":{"enabled":false},"zoom":85}'
+    writeFileSync(file, incoming)
+    await shell("window.larto.invoke('settings:set',{theme:'dark'})")
+    await wait('.settingsRecovery')
+    assert.equal(readFileSync(file, 'utf8'), incoming)
+    assert.equal(
+      await shell("window.larto.invoke('app:getInfo').then(i=>i.settingsIssue)"),
+      'changed'
+    )
+    assert.equal(await shell("window.larto.invoke('settings:get').then(s=>s.theme)"), 'dark')
+    const check = '[data-recovery=check]:enabled'
+    const restart = '[data-recovery=restart]:enabled'
+    const point = await shell(
+      "(()=>{const r=document.querySelector('[data-recovery=check]').getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]})()"
+    )
+    await click(check)
+    await wait(restart)
+    assert.notEqual(
+      await shell(`document.elementFromPoint(${point.join(',')})?.dataset.recovery`),
+      'restart'
+    )
+    await click('[data-recovery=cancel]')
+    await wait(check)
+    await click(check)
+    await wait(restart)
+    writeFileSync(file, '{"version":2}')
+    await click(restart)
+    await wait(check)
+    assert.equal(attempts, 0)
+    assert.equal(await shell("window.larto.invoke('settings:checkFile')"), 'version')
+    writeFileSync(file, incoming)
+    await click(check)
+    await click(restart)
+    await wait(check)
+    assert.equal(attempts, 1)
+    assert.equal(readFileSync(file, 'utf8'), incoming)
+    return
+  }
   assert.equal(guest.getURL(), 'about:blank')
   assert.deepEqual(starts, [])
   assert.equal(await shell("document.querySelector('.urlbox input').value"), '')
@@ -100,6 +209,17 @@ async function run() {
     await shell("document.querySelector('.localStart').outerHTML.includes('private-value')"),
     false
   )
+  if (legacy) {
+    const restored = await shell("window.larto.invoke('settings:get')")
+    assert.equal(restored.reopenLastUrl, true)
+    assert.equal(restored.lastUrl, '')
+    assert.deepEqual(restored.urlHistory, [target])
+    await shell("window.larto.invoke('settings:set',{theme:'dark'})")
+    assert.ok(!readFileSync(file, 'utf8').includes('local-marker'))
+    assert.deepEqual(starts, [])
+    assert.deepEqual(hits, [])
+    return
+  }
   if (restart) {
     assert.ok(saved().lastUrl.endsWith('/orders?id=private-value'))
     await click('[data-start=address]')
@@ -130,7 +250,7 @@ async function run() {
     const input=document.activeElement
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,${JSON.stringify(url)})
     input.dispatchEvent(new Event('input',{bubbles:true}))
-    input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}))
+    input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',shiftKey:${openOnce && url === target},bubbles:true}))
   })()`)
     await until(() => submitted > before, 'address submitted while changing device')
     await wait('[data-start=cancel]')
@@ -191,6 +311,13 @@ async function run() {
     guest.navigationHistory.getAllEntries().map((e) => e.url),
     [target]
   )
+  if (openOnce) {
+    const state = await shell("window.larto.invoke('settings:get')")
+    assert.equal(state.lastUrl, '')
+    assert.deepEqual(state.urlHistory, [])
+    assert.ok(!readFileSync(file, 'utf8').includes('private-value'))
+    return
+  }
   await until(() => saved().lastUrl === target, 'only dispatched page saved')
   assert.deepEqual(saved().urlHistory, [target])
   await click('.toolBar-account > button.text')

@@ -3,9 +3,9 @@ import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { app, session } from 'electron'
-import { HttpError, requestJson, setHttpSidecar } from '../../src/main/http'
+import { HttpError, requestJson, setHttpProxyPolicy, setHttpSidecar } from '../../src/main/http'
 import { authNetworkIssue } from '../../src/main/auth-network'
-import { applyProxyToSession } from '../../src/main/proxy'
+import { applyProxyToSession, ProxyPolicy } from '../../src/main/proxy'
 import { RustSidecarClient, resolveRustSidecarPath } from '../../src/main/rust-sidecar'
 
 const profile = process.env.LARTO_HTTP_TEST_PROFILE
@@ -15,9 +15,19 @@ app.setPath('sessionData', profile)
 
 async function probe(): Promise<void> {
   const requests: { path?: string; cookie?: string; method?: string }[] = []
+  let hold!: (resume: () => void) => void
+  const held = new Promise<() => void>((resolve) => {
+    hold = resolve
+  })
+  const previewSockets = new Set<object>()
   const server = createServer((req, res) => {
     requests.push({ path: req.url, cookie: req.headers.cookie, method: req.method })
     req.resume()
+    if (req.url === '/held') {
+      hold(() => res.end('complete'))
+      return
+    }
+    if (req.method === 'PUT' && req.url?.startsWith('/status/')) previewSockets.add(req.socket)
     if (req.url === '/stall') return
     if (req.url?.startsWith('/status/')) {
       res.writeHead(Number(req.url.slice(8))).end('private test response')
@@ -88,7 +98,65 @@ async function probe(): Promise<void> {
     )
     assert.equal(requests.filter((r) => r.path === '/stall').length, 1)
     console.log('auth-network-verified')
+    // Keep every request on loopback. Exercise only the preview transport, never a
+    // production URL, account or OpenAPI response. Status 408 on a reused HTTP/1.1
+    // connection can produce two server hits for one Chromium fetch.
+    setHttpSidecar()
+    const policy = new ProxyPolicy((proxy) => applyProxyToSession(target, proxy))
+    setHttpProxyPolicy(policy)
+    await policy.change({ mode: 'none', url: '', bypass: '' }, () => {})
+    const pool = session.fromPartition('larto-pc-preview', { cache: false })
+    assert.equal(pool.isPersistent(), false)
+    await pool.cookies.set({ url: origin, name: 'unrelated', value: 'pc' })
+    const put = (path: string) =>
+      requestJson(origin + path, {
+        method: 'PUT',
+        openApi: { env: 'feishu', action: { operation: 'pushPcPreview' } },
+        cookie: 'probe=explicit',
+        body: { sample: true }
+      })
+    const active = requestJson(origin + '/held').then(
+      (r) => r.data,
+      () => 'interrupted'
+    )
+    const resume = await held
+    const start = requests.length
+    for (const status of [403, 408, 503]) {
+      await assert.rejects(
+        put('/status/' + status),
+        (e: unknown) => e instanceof HttpError && e.status === status
+      )
+    }
+    resume()
+    assert.equal(await active, 'complete')
+    assert.equal(previewSockets.size, 3)
+    assert.deepEqual(
+      requests.slice(start),
+      [403, 408, 503].map((status) => ({
+        path: '/status/' + status,
+        cookie: 'probe=explicit',
+        method: 'PUT'
+      }))
+    )
+    await policy.change(
+      {
+        mode: 'manual',
+        url: 'http=127.0.0.1:' + address.port,
+        bypass: '<-loopback>'
+      },
+      () => {}
+    )
+    await put('/pc-proxy')
+    assert.deepEqual(requests.slice(start + 3), [
+      { path: origin + '/pc-proxy', cookie: 'probe=explicit', method: 'PUT' }
+    ])
+    assert.deepEqual(
+      (await pool.cookies.get({ url: origin })).map((c) => c.name),
+      ['unrelated']
+    )
+    console.log('preview-transport-verified')
   } finally {
+    setHttpProxyPolicy()
     await client?.close()
     server.closeAllConnections()
     server.close()

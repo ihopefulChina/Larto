@@ -8,7 +8,8 @@ license = "MIT"
 [dependencies]
 base64 = "0.22"
 rxing = { version = "0.9.4", default-features = false, features = ["encoders", "decoders", "encoding_rs", "qrcode", "oned", "datamatrix", "pdf417"] }
-regex = "1.11"
+regress = { version = "0.12.0", default-features = false, features = ["std", "utf16", "prohibit-unsafe"] }
+ryu-js = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 url = "2.5"

@@ -205,6 +205,34 @@ impl AuthNetwork {
     }
 }
 
+// The page is the only place where callback names and exceptions are available.
+// Classify a delivery problem separately from the original API result.
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "camelCase")]
+enum CallbackIssue {
+    SameName,
+    NameMissing,
+    InvokeMissing,
+    SubscribeMissing,
+    Exception,
+    Delivery,
+}
+
+impl CallbackIssue {
+    fn note(self, state: State) -> &'static str {
+        match self {
+            Self::SameName => "sharedName",
+            Self::NameMissing if state == State::Ok => "missingSuccess",
+            Self::NameMissing => "missingFailure",
+            Self::InvokeMissing => "missingInvoke",
+            Self::SubscribeMissing => "missingSubscription",
+            Self::Exception if state == State::Ok => "successException",
+            Self::Exception => "failureException",
+            Self::Delivery => "delivery",
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Call {
@@ -222,6 +250,7 @@ struct Call {
     auth_network: Option<AuthNetwork>,
     file_issue: Option<FileIssue>,
     preview_issue: Option<PreviewIssue>,
+    callback_issue: Option<CallbackIssue>,
     #[serde(default)]
     access_mock: bool,
 }
@@ -259,6 +288,8 @@ pub struct Report {
     // Supplementary checks never replace the actual API result or its hint.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     auth_notes: Vec<(usize, &'static str)>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    callback_notes: Vec<(usize, &'static str)>,
     /// (hidden, visible) indices. The renderer keeps the clock and document identity.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     resumes: Vec<(usize, usize)>,
@@ -266,6 +297,11 @@ pub struct Report {
 
 impl Call {
     fn valid_diagnostic_fields(&self) -> bool {
+        if self.callback_issue.is_some()
+            && (self.route == Route::Event || !matches!(self.state, State::Ok | State::Failed))
+        {
+            return false;
+        }
         if let Some(issue) = self.preview_issue {
             if self.route != Route::Main
                 || self.state != State::Failed
@@ -516,6 +552,9 @@ impl Snapshot {
             }
             report.hints.push(call.hint());
             call.auth_notes(index, &mut report.auth_notes);
+            if let Some(issue) = call.callback_issue {
+                report.callback_notes.push((index, issue.note(call.state)));
+            }
         }
         report.auth = report.by_filter.auth.len();
         report.failed = report.by_filter.failed.len();
@@ -528,6 +567,54 @@ impl Snapshot {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn callback_diagnostics_do_not_change_the_business_result_or_auth_hint() {
+        let input:Snapshot = serde_json::from_value(json!({"calls":[
+            {"route":"pageRule","state":"ok","current":true,"callbackIssue":"sameName"},
+            {"route":"auth","state":"failed","errorCode":99991691,"current":true,"callbackIssue":"nameMissing"},
+            {"route":"fixed","state":"ok","current":false,"callbackIssue":"exception"},
+            {"route":"shell","state":"ok","current":true,"callbackIssue":"nameMissing"},
+            {"route":"main","state":"failed","current":true,"callbackIssue":"exception"}
+        ]})).unwrap();
+        let r = input.analyze().unwrap();
+        assert_eq!(r.by_filter.failed, [1, 4]);
+        assert_eq!(r.by_filter.mocked, [0, 2]);
+        assert_eq!(r.hints[1], "login");
+        assert_eq!(
+            r.callback_notes,
+            [
+                (0, "sharedName"),
+                (1, "missingFailure"),
+                (2, "successException"),
+                (3, "missingSuccess"),
+                (4, "failureException")
+            ]
+        );
+    }
+
+    #[test]
+    fn only_settled_invocations_can_report_callback_issues() {
+        for (route, state) in [
+            ("event", "ok"),
+            ("main", "pending"),
+            ("shell", "interrupted"),
+        ] {
+            let input: Snapshot = serde_json::from_value(json!({"calls":[{"route":route,"state":state,"current":true,"callbackIssue":"delivery"}]})).unwrap();
+            assert!(input.analyze().is_none());
+        }
+        for extra in [
+            json!({"callbackIssue":"private"}),
+            json!({"callbackName":"private"}),
+            json!({"callId":1}),
+        ] {
+            let mut call = json!({"route":"main","state":"ok","current":true});
+            call.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            assert!(serde_json::from_value::<Snapshot>(json!({"calls":[call]})).is_err());
+        }
+    }
 
     #[test]
     fn preview_diagnostics_are_limited_to_failed_main_calls() {

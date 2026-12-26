@@ -128,6 +128,8 @@ export type NetworkIssue =
   | 'server'
   | 'request'
 export interface NetworkTiming {
+  /** First retained member of an observed navigation, relative to this batch. */
+  navigationFrom?: number
   /** Snapshot index of the first matching method, origin and full path. */
   seriesFrom?: number
   /** The prior observed hop's position within this snapshot only. */
@@ -171,7 +173,18 @@ export interface NetworkSeries {
   firstFailure?: number
   longest?: number
 }
+export interface NavigationGroup {
+  members: number[]
+  failed: number
+  pending: number
+  firstFailure?: number
+}
+export interface NetworkNavigation extends NavigationGroup {
+  /** The local request number of the original navigation, even after eviction. */
+  id: number
+}
 export interface NetworkAnalysis {
+  navigations?: NavigationGroup[]
   series?: NetworkSeries[]
   peaks?: NetworkPeak[]
   chains?: { members: number[]; spanMs?: number }[]
@@ -180,6 +193,8 @@ export interface NetworkAnalysis {
   rows: NetworkAnalysisRow[]
 }
 export interface NetworkEntry extends NetworkAnalysisRow {
+  /** First observed top-level request. Omitted before one has been recorded. */
+  navigation?: number
   /** Local display IDs replace snapshot indices before IPC. Never part of network_log. */
   chain?: { firstId: number; index: number; count: number; spanMs?: number; truncated?: boolean }
   /** Profile at request start, independent of later changes. Local UI only. */
@@ -200,6 +215,7 @@ export interface NetworkEntry extends NetworkAnalysisRow {
   cached: boolean
 }
 export interface NetworkReport {
+  navigations?: NetworkNavigation[]
   /** Records evicted by capacity since the last clear, excluding suppressed probes. */
   omitted?: number
   series?: NetworkSeries[]

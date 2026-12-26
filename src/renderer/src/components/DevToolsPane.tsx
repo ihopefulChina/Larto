@@ -6,6 +6,7 @@ import { invoke, on } from '@/lib/bridge'
 import { blocksWorkspace, useApp, useT } from '@/store/app'
 import { useSimulator } from '@/store/simulator'
 import { DockIcon, UndockIcon } from './icons'
+import { ActivityScope } from './ActivityPanel'
 import { JsapiInspector } from './JsapiInspector'
 import { ConsolePanel } from './ConsolePanel'
 import { RosettaHint } from './RosettaHint'
@@ -424,7 +425,9 @@ export function DevToolsPane() {
         )}
       </div>
       <div role="tabpanel" hidden={active !== 'jsapi'} id="panel-jsapi" aria-labelledby="tab-jsapi">
-        <DockedJsapi active={active === 'jsapi' && !blocked} />
+        <ActivityScope>
+          {(reading) => <DockedJsapi active={active === 'jsapi' && !blocked && !reading} />}
+        </ActivityScope>
       </div>
       <div
         role="tabpanel"
@@ -432,7 +435,11 @@ export function DevToolsPane() {
         id="panel-network"
         aria-labelledby="tab-network"
       >
-        <DockedNetwork active={active === 'network'} blocked={blocked} />
+        <ActivityScope>
+          {(reading) => (
+            <DockedNetwork active={active === 'network'} blocked={blocked || reading} />
+          )}
+        </ActivityScope>
       </div>
       <div
         role="tabpanel"
@@ -440,7 +447,11 @@ export function DevToolsPane() {
         id="panel-console"
         aria-labelledby="tab-console"
       >
-        <ConsolePanel active={active === 'console' && !blocked} status={status} />
+        <ActivityScope>
+          {(reading) => (
+            <ConsolePanel active={active === 'console' && !blocked && !reading} status={status} />
+          )}
+        </ActivityScope>
       </div>
     </div>
   )

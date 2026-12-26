@@ -1,3 +1,4 @@
+export const CONSOLE_LIMIT = 500
 export type ConsoleLevel = 'verbose' | 'info' | 'warning' | 'error'
 
 /** Preserve the flat, chronological get_console contract. */

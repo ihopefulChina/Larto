@@ -1,4 +1,12 @@
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -19,6 +27,167 @@ afterEach(() => {
 })
 
 describe('JsonStore', () => {
+  for (const source of ['local', ...(process.env.LARTO_TEST_SIDECAR ? ['native'] : [])]) {
+    const open = (path: string) =>
+      new SettingsStore(
+        path,
+        source === 'native' ? new RustSettingsFile(dir, process.env.LARTO_TEST_SIDECAR!) : undefined
+      )
+
+    it(
+      'starts isolated for an unsupported document and only accepts the checked revision via ' +
+        source,
+      () => {
+        const path = join(dir, 'settings.json')
+        const newer = '{"version":2,"theme":"dark","newSetting":true}'
+        writeFileSync(path, newer)
+        const store = open(path)
+        expect(store.issue).toBe('version')
+        expect(store.isolated).toBe(true)
+        expect(store.get()).toMatchObject({ mcp: { enabled: false }, autoCheckUpdates: false })
+        store.patch({ zoom: 75 })
+        expect(readFileSync(path, 'utf8')).toBe(newer)
+        expect(store.checkFile()).toBe('version')
+        rmSync(path)
+        expect(store.checkFile()).toBe('missing')
+        writeFileSync(path, '{"theme":3}')
+        expect(store.checkFile()).toBe('invalid')
+        writeFileSync(path, '{"notSettings":true}')
+        expect(store.checkFile()).toBe('incompatible')
+        writeFileSync(
+          path,
+          '{"mockRules":[{"apiName":"scanCode","paramRules":[{"name":"x","regex":"a"}]}]}'
+        )
+        expect(store.checkFile()).toBe('incompatible')
+        for (const data of [
+          { bookmarks: { name: 'A', url: 'https://example.org' } },
+          { shortcutOverrides: { darwin: { unknown: 'F2' } } },
+          { mockRules: [{ apiName: 'scanCode', response: { data: [{ json: 'not JSON' }] } }] }
+        ]) {
+          writeFileSync(path, JSON.stringify(data))
+          expect(store.checkFile()).toBe('incompatible')
+        }
+        writeFileSync(
+          path,
+          JSON.stringify({
+            ...DEFAULT_SETTINGS,
+            mockRules: [{ siteRule: { apiName: 'scanCode', origin: 'https://example.org' } }]
+          })
+        )
+        expect(store.checkFile()).toBe('ready')
+        writeFileSync(path, '\uFEFF{"theme":"dark"}')
+        expect(store.canRestart()).toBe(false)
+        expect(store.checkFile()).toBe('ready')
+        expect(store.canRestart()).toBe(true)
+        writeFileSync(path, '{"theme":"dark"}')
+        expect(store.canRestart()).toBe(false)
+        expect(store.checkFile()).toBe('ready')
+        store.patch({ zoom: 100 })
+        expect(readFileSync(path, 'utf8')).toBe('{"theme":"dark"}')
+        expect(store.memoryOnly).toBe(true)
+        expect(open(path).memoryOnly).toBe(false)
+      }
+    )
+    it.skipIf(process.platform === 'win32')(
+      'isolates dangling and readable symlinks via ' + source,
+      () => {
+        const path = join(dir, 'settings.json')
+        const target = join(dir, 'elsewhere')
+        symlinkSync(target, path)
+        const store = open(path)
+        expect(store.isolated).toBe(true)
+        expect(store.issue).toBe('unavailable')
+        writeFileSync(target, '{}')
+        expect(store.checkFile()).toBe('unavailable')
+        const linked = open(path)
+        expect(linked.isolated).toBe(true)
+        linked.patch({ zoom: 75 })
+        expect(readFileSync(target, 'utf8')).toBe('{}')
+      }
+    )
+    it.each(['modified', 'created', 'deleted'])(
+      'protects a %s file once per session via ' + source,
+      (event) => {
+        const path = join(dir, 'settings.json')
+        if (event !== 'created') writeFileSync(path, '{"zoom":70}')
+        const store = open(path)
+        const conflict = vi.fn()
+        store.on('conflict', conflict)
+        expect(store.isolated).toBe(false)
+        expect(store.get()).toMatchObject({ mcp: { enabled: true }, autoCheckUpdates: true })
+        if (event === 'deleted') rmSync(path)
+        else writeFileSync(path, '{"zoom":80}')
+        store.patch({ zoom: 90 })
+        store.patch({ zoom: 100 })
+        expect(store.get().zoom).toBe(100)
+        expect(store.issue).toBe('changed')
+        expect(store.isolated).toBe(false)
+        expect(conflict).toHaveBeenCalledTimes(1)
+        expect(readdirSync(dir)).toEqual(event === 'deleted' ? [] : ['settings.json'])
+        if (event !== 'deleted') expect(readFileSync(path, 'utf8')).toBe('{"zoom":80}')
+        expect(store.checkFile()).toBe(event === 'deleted' ? 'missing' : 'ready')
+      }
+    )
+
+    it('preserves a BOM-prefixed settings file on the first window write via ' + source, () => {
+      const file = join(dir, 'settings.json')
+      const data = { theme: 'dark', mockRules: [{ apiName: 'scanCode', ruleName: 'First page' }] }
+      writeFileSync(file, '\uFEFF' + JSON.stringify(data))
+      const native =
+        source === 'native' ? new RustSettingsFile(dir, process.env.LARTO_TEST_SIDECAR!) : undefined
+      const settings = new SettingsStore(file, native)
+      expect(settings.get()).toMatchObject(data)
+      expect(settings.memoryOnly).toBe(false)
+      settings.patch({ zoom: 50 })
+      expect(JSON.parse(readFileSync(file, 'utf8'))).toMatchObject(data)
+    })
+    it('protects unreadable documents even if repaired during the session via ' + source, () => {
+      const file = join(dir, 'settings.json')
+      for (const text of [
+        '{"mockRules":[',
+        'null',
+        '[]',
+        '',
+        Buffer.from([123, 34, 0xff, 34, 58, 49, 125])
+      ]) {
+        writeFileSync(file, text)
+        const native =
+          source === 'native'
+            ? new RustSettingsFile(dir, process.env.LARTO_TEST_SIDECAR!)
+            : undefined
+        const settings = new SettingsStore(file, native)
+        expect(settings.memoryOnly).toBe(true)
+        settings.patch({ theme: 'light' })
+        expect(settings.get().theme).toBe('light')
+        expect(readFileSync(file)).toEqual(Buffer.from(text))
+        const restored = '{"theme":"dark","mockRules":[{"apiName":"scanCode"}]}'
+        writeFileSync(file, restored)
+        settings.pushHistory('https://example.org/')
+        expect(readFileSync(file, 'utf8')).toBe(restored)
+        const restart = new SettingsStore(file, native)
+        expect(restart.memoryOnly).toBe(false)
+        expect(restart.get().mockRules[0]?.apiName).toBe('scanCode')
+      }
+    })
+  }
+  it('distinguishes a genuine missing file from transient read failure', () => {
+    const file = join(dir, 'settings.json')
+    const save = vi.fn().mockReturnValue(false)
+    const store = new SettingsStore(file, {
+      load: () => {
+        throw Object.assign(new Error('busy'), { code: 'EBUSY' })
+      },
+      save
+    })
+    store.patch({ zoom: 50 })
+    expect(store.memoryOnly).toBe(true)
+    expect(save).not.toHaveBeenCalled()
+    expect(readdirSync(dir)).toEqual([])
+    const empty = new SettingsStore(file)
+    expect(empty.memoryOnly).toBe(false)
+    empty.patch({ zoom: 50 })
+    expect(JSON.parse(readFileSync(file, 'utf8')).zoom).toBe(50)
+  })
   it('keeps site rules through restart and makes older desktop readers skip them', () => {
     const file = join(dir, 'settings.json')
     const apiName = 'getNetworkType'
@@ -374,7 +543,10 @@ describe('SettingsStore', () => {
     const result = store.patchWritable({ theme: 'dark', urlHistory: ['forbidden'] } as never)
     expect(result.urlHistory).toEqual([])
     expect(load).toHaveBeenCalledTimes(1)
-    expect(save).toHaveBeenCalledExactlyOnceWith(JSON.stringify(result, null, 2))
+    expect(save).toHaveBeenCalledExactlyOnceWith(
+      JSON.stringify(result, null, 2),
+      load.mock.results[0]!.value
+    )
     expect(change).toHaveBeenCalledExactlyOnceWith(result, ['theme'])
     expect(save).toHaveBeenCalledBefore(change)
     expect(readdirSync(dir)).toEqual([])
@@ -512,6 +684,49 @@ describe('SettingsStore', () => {
     expect(tryRequest).not.toHaveBeenCalled()
     store.patch({ theme: 'light' })
     expect(readFileSync(file, 'utf8')).not.toContain('private-value')
+  })
+
+  it('does not persist pasted sign-in fields or replay one-shot identity links on restart', async () => {
+    const file = join(dir, 'settings.json')
+    const safe = 'http://localhost:8080/orders?code=sku#tab'
+    const secret = 'http://localhost:8080/?code=one-shot&state=private'
+    const wrapped = 'opdev://open?url=' + encodeURIComponent(secret)
+    const bookmark = { name: 'Saved manually', url: 'https://dev.test/?token=legacy' }
+    writeFileSync(
+      file,
+      JSON.stringify({
+        urlHistory: [secret, wrapped, safe],
+        lastUrl: secret,
+        bookmarks: [bookmark]
+      })
+    )
+    const tryRequest = vi.fn().mockResolvedValue(null)
+    const store = new SettingsStore(file, undefined, { tryRequest })
+    expect(store.get()).toMatchObject({ urlHistory: [safe], lastUrl: '', bookmarks: [bookmark] })
+    for (const value of [
+      secret,
+      wrapped,
+      safe + '#access_token=one-shot',
+      safe + '?session_id=one-shot'
+    ]) {
+      expect(await store.updateHistory(value)).toEqual([safe])
+      expect(store.pushHistory(value)).toEqual([safe])
+    }
+    expect(tryRequest).not.toHaveBeenCalled()
+    for (const mode of ['account', 'debug', 'debug&source=test']) {
+      const link = 'http://localhost:8080/#mode=' + mode
+      tryRequest.mockResolvedValueOnce({
+        urlHistory: [link, ...store.get().urlHistory],
+        lastUrl: link
+      })
+      await store.updateHistory(link)
+      expect(store.get().urlHistory[0]).toBe(link)
+      expect(store.get().lastUrl).toBe('')
+      expect(new SettingsStore(file).get().lastUrl).toBe('')
+    }
+    expect(readFileSync(file, 'utf8')).not.toContain('one-shot')
+    expect(await store.editAddress({ action: 'unpin', url: bookmark.url })).toBe('ok')
+    expect(new SettingsStore(file).get().bookmarks).toEqual([])
   })
 
   it('recovers the queue after a failed write and preserves synchronous changes during a slow edit', async () => {

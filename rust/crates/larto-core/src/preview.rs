@@ -46,6 +46,84 @@ pub fn lan_plan(rows: &[(u16, bool)]) -> Vec<(usize, LanKind)> {
     choices
 }
 
+/// A failed PUT is never replayed. Only a status or a closed set of local
+/// observations is needed here, never an account, URL or service response.
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum PcIssue {
+    Http(u16),
+    Cause(PcCause),
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PcCause {
+    Rejected,
+    ProxySetup,
+    Offline,
+    Dns,
+    Proxy,
+    Timeout,
+    Certificate,
+    Connection,
+    Blocked,
+    Unknown,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PcFeedback {
+    reason: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hint: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    http_status: Option<u16>,
+}
+
+pub fn pc_failure(input: PcIssue) -> Option<PcFeedback> {
+    use PcCause::*;
+    let mut result = PcFeedback {
+        reason: "unconfirmed",
+        hint: None,
+        http_status: None,
+    };
+    match input {
+        PcIssue::Http(status @ 400..=599) => {
+            result.http_status = Some(status);
+            if status < 500 && status != 408 {
+                result.reason = "rejected";
+            }
+            result.hint = match status {
+                401 => Some("account"),
+                403 => Some("forbidden"),
+                407 => Some("proxy"),
+                408 => Some("timeout"),
+                429 => Some("rateLimit"),
+                500.. => Some("server"),
+                _ => None,
+            };
+        }
+        PcIssue::Http(_) => return None,
+        PcIssue::Cause(issue) => {
+            if matches!(issue, Rejected | ProxySetup) {
+                result.reason = "rejected";
+            }
+            result.hint = match issue {
+                ProxySetup => Some("proxySetup"),
+                Offline => Some("offline"),
+                Dns => Some("dns"),
+                Proxy => Some("proxy"),
+                Timeout => Some("timeout"),
+                Certificate => Some("certificate"),
+                Connection => Some("connection"),
+                Blocked => Some("blocked"),
+                Unknown | Rejected => None,
+            };
+        }
+    }
+    Some(result)
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MobileRequest {

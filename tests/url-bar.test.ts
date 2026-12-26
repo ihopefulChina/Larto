@@ -18,6 +18,17 @@ vi.mock('@/store/simulator', () => ({
   simulatorActions: { loadUrlAndWait }
 }))
 
+it('opens once without putting a private address in planner requests or history', async () => {
+  const url = 'https://example.test/callback?code=private'
+  await navigateTo(url, undefined, 'once')
+  expect(invoke).not.toHaveBeenCalled()
+  expect(loadUrlAndWait).toHaveBeenCalledExactlyOnceWith(url, undefined)
+  const edit = vi.fn(() => true)
+  await navigateTo('localhost:70000', edit, 'once')
+  expect(edit).toHaveBeenCalledWith('invalidPort')
+  expect(loadUrlAndWait).toHaveBeenCalledTimes(1)
+})
+
 afterEach(() => {
   invoke.mockReset()
   loadUrlAndWait.mockClear()

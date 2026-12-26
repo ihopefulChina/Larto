@@ -212,6 +212,62 @@
   color: var(--command);
   background: var(--command-bg);
 }
+.networkLoads {
+  font-size: 11px;
+  color: var(--fg-secondary);
+  min-width: 0;
+  max-width: min(132px, 100%);
+  padding: 3px 4px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  border-radius: 4px;
+  text-overflow: ellipsis;
+  field-sizing: content;
+}
+.networkLoads[data-filtered] {
+  background: var(--command-bg);
+  color: var(--command);
+}
+.networkLoadBar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin: 1px 10px 7px;
+  padding: 6px 8px;
+  background: var(--command-bg);
+  border-radius: 5px;
+  font-size: 11px;
+}
+.networkLoadBar strong,
+.networkLoadBar button,
+.networkDetail .networkLoadPin {
+  font-weight: 500;
+  color: var(--command);
+}
+.networkLoadBar span {
+  flex: 1 1 128px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  user-select: text;
+  font: 11px var(--mono);
+}
+.networkLoadBar .networkLoadFailure {
+  color: var(--net-error);
+}
+.networkLoadBar button:hover,
+.networkLoadPin:hover {
+  text-decoration: underline;
+}
+.networkLoadReset {
+  margin-left: auto;
+}
+.networkLoadTag {
+  font-style: normal;
+  color: var(--fg-secondary);
+}
 .networkTabs span {
   font-weight: 600;
 }
@@ -804,6 +860,112 @@
   .networkDetail {
     max-height: min(20vh, 172px);
     padding-block: 7px;
+  }
+}
+
+.networkTabs .netToggle,
+.networkTabs .netFollow {
+  align-items: center;
+  gap: 3px;
+  color: var(--command);
+}
+.networkTabs .netToggle {
+  margin-inline-start: auto;
+}
+.networkTabs .netToggle[aria-expanded='true'] {
+  background: var(--command-bg);
+}
+.networkBuilder {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  margin: 1px 0 6px;
+  background: var(--strip);
+  border-block: 1px solid var(--border);
+}
+.networkBuilder select {
+  color: var(--fg);
+  height: 26px;
+  min-width: 0;
+  max-width: 100%;
+  border-radius: 4px;
+  padding: 0 5px;
+  background: var(--bg-card);
+  border: 1px solid var(--url-border);
+}
+.networkBuilder .netValue {
+  flex: 1 1 86px;
+}
+.networkBuilder button,
+.networkSubset button {
+  color: var(--command);
+  border-radius: 4px;
+  padding: 3px 5px;
+}
+.networkBuilder button:hover,
+.networkSubset button:hover,
+.networkSubset .subsetToggle {
+  background: var(--command-bg);
+}
+.networkBuilder small {
+  flex: 1 0 100%;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--fg-secondary);
+  overflow-wrap: anywhere;
+}
+.networkBuilder code {
+  font-family: var(--mono);
+  user-select: text;
+}
+.networkActions input[aria-invalid='true'] {
+  border-color: var(--net-error);
+}
+.networkSubset {
+  flex: none;
+  background: color-mix(in srgb, var(--command) 4%, var(--bg-card));
+  border-top: 1px solid var(--border);
+  font-size: 11px;
+  padding: 4px 10px;
+  color: var(--fg-secondary);
+  user-select: text;
+}
+.networkSubset > div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px 15px;
+}
+.networkSubset > div > span b {
+  color: var(--fg);
+}
+.networkSubset [data-failed='true'],
+.networkSubset [data-failed='true'] b {
+  color: var(--net-error);
+}
+.networkSubset .subsetStats {
+  padding-top: 5px;
+}
+.networkSubset p {
+  line-height: 1.45;
+  margin: 5px 0 1px;
+}
+@container (max-width:475px) {
+  .networkSubset > div {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    justify-items: start;
+    gap: 2px 6px;
+  }
+  .networkBuilder {
+    gap: 5px;
+  }
+  .networkBuilder select {
+    font-size: 11px;
+    padding-inline: 2px;
   }
 }
 

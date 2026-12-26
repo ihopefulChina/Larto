@@ -1,11 +1,14 @@
 import QRCode from 'qrcode'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { setHttpSidecar } from '../src/main/http'
+import { HttpError, ProxyNotReadyError, setHttpSidecar, setHttpProxyPolicy } from '../src/main/http'
+import { PreviewRejected } from '../src/main/openapi'
+import { ProxyPolicy } from '../src/main/proxy'
 import {
   buildMobilePreviewQr,
   launchPreviewClient,
   matchesPcTarget,
   prepareMobilePreview,
+  previewFailureFeedback,
   pushPcPreviewAndOpen
 } from '../src/main/preview'
 import { previewLan } from '../src/main/preview-lan'
@@ -65,7 +68,10 @@ beforeEach(() => {
   // Stop at the transport boundary. Never contact Feishu or simulate a successful response.
   fetch.mockRejectedValue(new Error('transport stopped'))
 })
-afterEach(() => setHttpSidecar())
+afterEach(() => {
+  setHttpSidecar()
+  setHttpProxyPolicy()
+})
 
 describe('LAN selection', () => {
   const ipv4 = (address: string) => ({ address, family: 'IPv4', internal: false })
@@ -568,6 +574,70 @@ describe('dense QR previews', () => {
     })
 })
 
+describe('PC preview failure advice', () => {
+  const cases = [
+    [new ProxyNotReadyError(), 'proxySetup', 'rejected', 'proxySetup'],
+    [new PreviewRejected('private-message'), 'rejected', 'rejected', undefined],
+    [Object.assign(Error('private-message'), { code: 401 }), 'unknown', 'unconfirmed', undefined],
+    [Error('net::ERR_PROXY_CONNECTION_FAILED private-message'), 'proxy', 'unconfirmed', 'proxy'],
+    [Error('net::ERR_INTERNET_DISCONNECTED'), 'offline', 'unconfirmed', 'offline'],
+    [Error('net::ERR_NAME_NOT_RESOLVED'), 'dns', 'unconfirmed', 'dns'],
+    [Error('net::ERR_CONNECTION_RESET'), 'connection', 'unconfirmed', 'connection'],
+    [Error('net::ERR_SSL_PROTOCOL_ERROR'), 'certificate', 'unconfirmed', 'certificate'],
+    [Error('net::ERR_BLOCKED_BY_CLIENT'), 'blocked', 'unconfirmed', 'blocked'],
+    [new DOMException('private-message', 'AbortError'), 'timeout', 'unconfirmed', 'timeout'],
+    [400, 400, 'rejected', undefined],
+    [401, 401, 'rejected', 'account'],
+    [403, 403, 'rejected', 'forbidden'],
+    [407, 407, 'rejected', 'proxy'],
+    [408, 408, 'unconfirmed', 'timeout'],
+    [429, 429, 'rejected', 'rateLimit'],
+    [503, 503, 'unconfirmed', 'server']
+  ] as const
+
+  it('retains only the delivery outcome and coarse cause, even with an old or malformed planner', async () => {
+    for (const [input, issue, reason, hint] of cases) {
+      const error =
+        typeof input === 'number' ? new HttpError(input, 'private-url', 'private-body') : input
+      const expected = {
+        reason,
+        ...(hint && { hint }),
+        ...(typeof input === 'number' && { httpStatus: input })
+      }
+      expect(await previewFailureFeedback(error)).toEqual(expected)
+      for (const request of [
+        vi.fn().mockRejectedValue(Error('method missing')),
+        vi.fn().mockResolvedValue({ ...expected, url: 'private-reply' }),
+        vi.fn().mockResolvedValue({ reason: 'sent' }),
+        vi.fn().mockResolvedValue({ ok: true })
+      ]) {
+        expect(await previewFailureFeedback(error, { request })).toEqual(expected)
+        expect(request).toHaveBeenCalledExactlyOnceWith('preview.pc_failure', { issue })
+      }
+    }
+    expect(fetch).not.toHaveBeenCalled()
+    expect(openExternal).not.toHaveBeenCalled()
+  })
+
+  if (process.env.LARTO_TEST_SIDECAR)
+    it('uses the native planner for every accepted cause with the same delivery semantics', async () => {
+      const client = new RustSidecarClient({ executablePath: process.env.LARTO_TEST_SIDECAR })
+      const request = vi.spyOn(client, 'request')
+      try {
+        for (const [input, issue] of cases) {
+          const error =
+            typeof input === 'number' ? new HttpError(input, 'private-url', 'private-body') : input
+          const advice = await previewFailureFeedback(error, client)
+          expect(request).toHaveBeenLastCalledWith('preview.pc_failure', { issue })
+          expect(advice).toEqual(await previewFailureFeedback(error))
+          expect(advice).toBe(await request.mock.results.at(-1)!.value)
+        }
+      } finally {
+        await client.close()
+      }
+    })
+})
+
 describe('PC preview', () => {
   // Inert transport inputs only. No account service or real session is started.
   function inputs(cookie: string | null = 'private-cookie') {
@@ -635,6 +705,66 @@ describe('PC preview', () => {
     expect(init.method).toBe('PUT')
     expect(JSON.parse(init.body)).toEqual({ preview_url: local.url, app_id: local.appId })
     expect(networkInterfaces).toHaveBeenCalledOnce()
+    expect(openExternal).not.toHaveBeenCalled()
+  })
+
+  it.each(['same', 'unavailable', 'changed', 'cleared'])(
+    'does not infer logout or retry delivery on a 401 when the target is %s',
+    async (outcome) => {
+      // Stop at the transport boundary. Only the target guard and refresh timing
+      // are exercised, without manufacturing any account or platform response.
+      const { deps, state } = inputs()
+      const refresh = vi.fn(async () => {
+        if (outcome === 'changed') state.current = false
+        if (outcome === 'cleared') {
+          state.cookie = null
+          state.session = ''
+        }
+        if (outcome === 'unavailable') throw new Error('private profile error')
+      })
+      Object.assign(deps.account, { refresh })
+      fetch.mockRejectedValueOnce(new HttpError(401, 'http://127.0.0.1/', 'private-body'))
+      const result = await pushPcPreviewAndOpen(deps, local, () => state.current)
+      expect(refresh).toHaveBeenCalledOnce()
+      expect(fetch).toHaveBeenCalledOnce()
+      expect(openExternal).not.toHaveBeenCalled()
+      expect(result).toEqual(
+        outcome === 'changed' || outcome === 'cleared'
+          ? { ok: false, reason: 'changed' }
+          : { ok: false, reason: 'rejected', hint: 'account', httpStatus: 401 }
+      )
+    }
+  )
+
+  it('never pushes while proxy setup is incomplete or opens the client on that failure', async () => {
+    setHttpProxyPolicy(new ProxyPolicy(async () => {}))
+    const { deps } = inputs()
+    expect(await pushPcPreviewAndOpen(deps, local, () => true)).toEqual({
+      ok: false,
+      reason: 'rejected',
+      hint: 'proxySetup'
+    })
+    expect(fetch).not.toHaveBeenCalled()
+    expect(openExternal).not.toHaveBeenCalled()
+  })
+
+  it('discards delayed advice when a newer page owns the preview', async () => {
+    const { state, deps } = inputs()
+    const plan = Promise.withResolvers<unknown>()
+    const request = vi.fn().mockReturnValue(plan.promise)
+    fetch.mockRejectedValueOnce(Error('net::ERR_CONNECTION_RESET private-message'))
+    const pending = pushPcPreviewAndOpen(
+      { ...deps, rustSidecar: { request } },
+      local,
+      () => state.current
+    )
+    await vi.waitFor(() =>
+      expect(request).toHaveBeenCalledExactlyOnceWith('preview.pc_failure', { issue: 'connection' })
+    )
+    state.current = false
+    plan.resolve({ reason: 'unconfirmed', hint: 'connection' })
+    expect(await pending).toEqual({ ok: false, reason: 'changed' })
+    expect(fetch).toHaveBeenCalledOnce()
     expect(openExternal).not.toHaveBeenCalled()
   })
 

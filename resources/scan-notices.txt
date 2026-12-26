@@ -1,4 +1,10 @@
-Barcode readers used by Larto
+Apache-2.0 components used by Larto
+
+Mock filter matching and number formatting
+regress 0.12.0 (https://github.com/ridiculousfish/regress)
+ryu-js 1.0.4 (https://github.com/boa-dev/ryu-js)
+
+Barcode readers
 
 rxing 0.9.4 (https://github.com/rxing-core/rxing)
 @zxing/library 0.21.3 (https://github.com/zxing-js/library)

@@ -1,7 +1,12 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { HistoryIntent } from '@shared/ipc'
 import { MAX_URL_LENGTH } from '@shared/settings'
-import { addressKey, canBookmark, canRemember } from '@shared/addresses'
+import {
+  addressKey,
+  canBookmark,
+  canRecordHistory,
+  withoutLoginParameters
+} from '@shared/addresses'
 import { listAddresses } from '../lib/address-list'
 import { translate } from '@shared/i18n'
 import {
@@ -28,6 +33,7 @@ import {
 } from './icons'
 import { openBookmark } from './modals/BookmarkModal'
 
+const retainedBookmark = Symbol('removed from history')
 let navigationGeneration = 0
 // A slow URL normalization may finish after a user has already cleared the
 // matching record. Let the page open without writing that record back.
@@ -43,9 +49,12 @@ export async function removeRecentAddress(url: string) {
   return invoke('settings:editAddress', { action: 'remove', url })
 }
 
-async function inspectInput(raw: string): Promise<AddressInspection & { history?: HistoryIntent }> {
+async function inspectInput(
+  raw: string,
+  localOnly: boolean
+): Promise<AddressInspection & { history?: HistoryIntent }> {
   const input = raw.trim()
-  if (input.length > MAX_URL_LENGTH) return inspectAddress(input)
+  if (localOnly || input.length > MAX_URL_LENGTH) return inspectAddress(input)
   const result = await invoke('url:inspect', input).catch(() => null)
   // An older main process can return a syntactically valid but wrong target
   // (e.g. a raw opdev wrapper). Only use a reply for the same destination.
@@ -66,7 +75,7 @@ async function inspectInput(raw: string): Promise<AddressInspection & { history?
 export function navigateTo(
   raw: string,
   finishEdit?: (issue: AddressIssue | null) => boolean,
-  history?: HistoryIntent
+  history?: HistoryIntent | 'once'
 ): Promise<void> {
   const task = submitNavigation(raw, finishEdit, history)
   if (!useSimulator.getState().webview) simulatorActions.trackSubmission(task)
@@ -76,7 +85,7 @@ export function navigateTo(
 async function submitNavigation(
   raw: string,
   finishEdit?: (issue: AddressIssue | null) => boolean,
-  history?: HistoryIntent
+  history?: HistoryIntent | 'once'
 ): Promise<void> {
   const generation = ++navigationGeneration
   const deleted = new Set<string>()
@@ -89,7 +98,10 @@ async function submitNavigation(
     if (event.isMainFrame && generation === navigationGeneration) navigationGeneration++
   }
   webview?.addEventListener('did-start-navigation', supersede)
-  const [result, snapshot] = await Promise.all([inspectInput(raw), startup]).finally(() => {
+  const [result, snapshot] = await Promise.all([
+    inspectInput(raw, history === 'once'),
+    startup
+  ]).finally(() => {
     webview?.removeEventListener('did-start-navigation', supersede)
     if (pendingDeletes === deleted) pendingDeletes = undefined
   })
@@ -111,7 +123,10 @@ async function submitNavigation(
   const { url } = result
   const current = useSimulator.getState().url
   const remember =
-    canRemember(url) && !deleted.has('*') && !deleted.has(addressKey(url))
+    history !== 'once' &&
+    canRecordHistory(url) &&
+    !deleted.has('*') &&
+    !deleted.has(addressKey(url))
       ? (history ?? result.history ?? {})
       : undefined
   if (snapshot) {
@@ -255,14 +270,27 @@ function AddressInput({ focusSignal }: { focusSignal: number }) {
   // Combobox behaviour: the list narrows to what was typed. Merely focusing the bar (value is
   // the current URL) still shows the full history.
   const items = useMemo(
-    () => listAddresses(bookmarks, history, draft ?? ''),
-    [history, bookmarks, draft]
+    () => listAddresses(bookmarks, history, draft ?? '', lastUrl),
+    [history, bookmarks, draft, lastUrl]
   )
   const active = items.findIndex((row) => row.key === activeKey)
   const gone = activeKey !== null && active < 0
   const fillShortcut = isMac ? '⌥ ↵' : 'Alt + Enter'
   const currentSaved = bookmarks.some((b) => addressKey(b.url) === addressKey(currentUrl))
   const hasHistory = history.length > 0 || !!lastUrl
+  const inspected =
+    open && value && (draft !== null || value.includes('=')) ? inspectAddress(value) : null
+  const destination = inspected && 'url' in inspected ? inspected.url : ''
+  const cleaned = withoutLoginParameters(destination)
+  const loginLink = cleaned !== destination
+  const offerOnce =
+    draft !== null &&
+    active < 0 &&
+    !gone &&
+    !loginLink &&
+    !!destination &&
+    canRecordHistory(destination) &&
+    /[.:/?#]/.test(draft)
 
   useEffect(() => {
     if (focusSignal > 0) {
@@ -312,13 +340,16 @@ function AddressInput({ focusSignal }: { focusSignal: number }) {
     }
   }, [modal])
 
-  const remove = async (url: string) => {
+  const remove = async (url: string, bookmarked: boolean) => {
     editRevision.current++
     const removed = Symbol()
     inputRef.current?.focus()
     setActiveKey(removed)
     try {
-      if ((await removeRecentAddress(url)) === 'ok') return
+      if ((await removeRecentAddress(url)) === 'ok') {
+        if (bookmarked) setActiveKey((key) => (key === removed ? retainedBookmark : key))
+        return
+      }
     } catch {
       /* keep the entry visible for retry */
     }
@@ -342,25 +373,29 @@ function AddressInput({ focusSignal }: { focusSignal: number }) {
     return () => popoverShield(false)
   }, [open])
 
-  const submit = (raw: string) => {
+  const submit = (raw: string, once = false) => {
     const revision = ++editRevision.current
     closeHistory()
     const base = useSimulator.getState().url
-    void navigateTo(raw, (error) => {
-      // A slow sidecar response must not take over a new edit or a modal.
-      if (!inputRef.current || revision !== editRevision.current || useApp.getState().modal)
-        return false
-      closeHistory()
-      if (error) {
-        setPathBase(error === 'relativePath' ? base : '')
-        setDraft(raw)
-        setIssue(error)
-      } else {
-        resetEdit()
-        inputRef.current.blur()
-      }
-      return true
-    })
+    void navigateTo(
+      raw,
+      (error) => {
+        // A slow sidecar response must not take over a new edit or a modal.
+        if (!inputRef.current || revision !== editRevision.current || useApp.getState().modal)
+          return false
+        closeHistory()
+        if (error) {
+          setPathBase(error === 'relativePath' ? base : '')
+          setDraft(raw)
+          setIssue(error)
+        } else {
+          resetEdit()
+          inputRef.current.blur()
+        }
+        return true
+      },
+      once ? 'once' : undefined
+    )
   }
   const pending = !!queued || !!waiting
   const canStop =
@@ -434,7 +469,7 @@ function AddressInput({ focusSignal }: { focusSignal: number }) {
         aria-label={t('toolbar.pagePath')}
         aria-haspopup="grid"
         aria-autocomplete="list"
-        aria-keyshortcuts={open && active >= 0 ? 'Alt+Enter' : undefined}
+        aria-keyshortcuts={open && active >= 0 ? 'Alt+Enter Shift+Enter' : 'Shift+Enter'}
         aria-controls={historyId}
         aria-activedescendant={open && active >= 0 ? `${historyId}-option-${active}` : undefined}
         aria-expanded={open}
@@ -462,7 +497,7 @@ function AddressInput({ focusSignal }: { focusSignal: number }) {
               if (pick) fill(pick.url)
               return
             }
-            submit(pick?.url ?? value)
+            submit(pick?.url ?? value, e.shiftKey && !e.metaKey && !e.ctrlKey)
           } else if (
             open &&
             e.key === 'Delete' &&
@@ -474,7 +509,7 @@ function AddressInput({ focusSignal }: { focusSignal: number }) {
           ) {
             e.preventDefault()
             const row = items[active]
-            if (row && !row.name) void remove(row.url)
+            if (row?.recent) void remove(row.url, !!row.name)
           } else if (e.key === 'ArrowDown' && items.length) {
             e.preventDefault()
             browse(items[Math.min(items.length - 1, active + 1)]?.key ?? null)
@@ -557,7 +592,26 @@ function AddressInput({ focusSignal }: { focusSignal: number }) {
               </button>
             )}
           </div>
-          {items.length === 0 && (
+          {loginLink && (
+            <div className="addressPrivacy" role="status">
+              <span>{t('address.noHistory')}</span>
+              <button type="button" className="linkBtn" onClick={() => fill(cleaned)}>
+                {t('address.stripLogin')}
+              </button>
+            </div>
+          )}
+          {offerOnce && (
+            <button
+              type="button"
+              className="historyOnce"
+              title={t('address.openOnceHint')}
+              onClick={() => submit(value, true)}
+            >
+              <span>{t('address.openOnce')}</span>
+              <kbd>Shift + Enter</kbd>
+            </button>
+          )}
+          {!loginLink && !offerOnce && items.length === 0 && (
             <div className="history-empty">
               {t(
                 history.length || bookmarks.length
@@ -567,10 +621,10 @@ function AddressInput({ focusSignal }: { focusSignal: number }) {
             </div>
           )}
           <div id={historyId} role="grid" aria-label={t('toolbar.history')}>
-            {items.map(({ key, url, name, protocol, host, path, variant }, i) => {
+            {items.map(({ key, url, name, protocol, host, path, variant, recent }, i) => {
               const label = [name, protocol + host + path, variant].filter(Boolean).join(' ')
               const edit = t(name ? 'address.edit' : 'address.add')
-              const removeLabel = t('address.remove')
+              const removeLabel = t(name ? 'address.removeRecent' : 'address.remove')
               const firstOfGroup = i === 0 || (!name && items[i - 1]?.name)
               return (
                 <div key={key} role="presentation">
@@ -638,14 +692,14 @@ function AddressInput({ focusSignal }: { focusSignal: number }) {
                         </button>
                       </div>
                     )}
-                    {!name && (
+                    {recent && (
                       <div role="gridcell">
                         <button
                           type="button"
                           className="history-action history-remove"
                           title={removeLabel + ' (Shift+Delete)'}
                           aria-label={removeLabel + ' ' + label}
-                          onClick={() => void remove(url)}
+                          onClick={() => void remove(url, !!name)}
                         >
                           <CloseIcon aria-hidden />
                         </button>
@@ -659,7 +713,9 @@ function AddressInput({ focusSignal }: { focusSignal: number }) {
           {(gone || items.length > 0) && (
             <div className="history-hints">
               {gone ? (
-                <span role="status">{t('address.gone')}</span>
+                <span role="status">
+                  {t(activeKey === retainedBookmark ? 'address.retained' : 'address.gone')}
+                </span>
               ) : (
                 <>
                   <span>

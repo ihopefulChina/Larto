@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react'
+import { withoutLoginParameters } from '@shared/addresses'
 import { isLocalPreviewUrl, isPreviewableUrl } from '@shared/url'
-import type { PcPreviewResult, PreviewQrResult, PreviewLanResult } from '@shared/ipc'
+import type { PreviewQrResult, PreviewLanResult } from '@shared/ipc'
 import { LARK_OPEN_SCHEMA } from '@shared/constants'
 import { loginProgress } from '@/lib/login-progress'
 import { invoke, on } from '@/lib/bridge'
@@ -8,9 +9,9 @@ import { cancelLogin, showLoginWindow, useApp, useT } from '@/store/app'
 import { canPreview, useSimulator } from '@/store/simulator'
 import { RefreshIcon, UserIcon } from '../icons'
 import { Modal } from '../Modal'
+import { PcPreviewFeedback, type PcFeedback } from '../PcPreviewFeedback'
 
 type CopyKind = 'url' | 'qr' | 'link'
-type PcIssue = Extract<PcPreviewResult, { ok: false }>['reason'] | 'opened'
 
 /** Official preview dialog (§6): Mobile tab = lark://client/web QR; PC tab = push_preview. */
 export function PreviewModal() {
@@ -39,7 +40,8 @@ export function PreviewModal() {
   const [qrFailed, setQrFailed] = useState(false)
   const [large, setLarge] = useState(false)
   const [copied, setCopied] = useState<CopyKind | 'linkFallback' | null>(null)
-  const [pcIssue, setPcIssue] = useState<PcIssue>()
+  const [feedback, setFeedback] = useState<PcFeedback>()
+  const pcIssue = feedback?.reason
   const [pending, setPending] = useState<'send' | 'open'>()
   const pcVisible = useRef(false)
   const copyRequest = useRef(0)
@@ -157,13 +159,13 @@ export function PreviewModal() {
         setLanResult(undefined)
         pcRequest.current++
         submitting.current = false
-        setPcIssue(undefined)
+        setFeedback(undefined)
         setPending(undefined)
       }),
     []
   )
   useLayoutEffect(() => {
-    setPcIssue(undefined)
+    setFeedback(undefined)
     setPending(undefined)
     return () => {
       pcRequest.current++
@@ -193,18 +195,18 @@ export function PreviewModal() {
         })
         if (request !== pcRequest.current) return
         if (!result.ok) {
-          setPcIssue(result.reason)
+          setFeedback(result)
           return
         }
       }
       if (request !== pcRequest.current) return
-      if (action === 'send' || pcIssue === 'sent') setPcIssue('opened')
+      if (action === 'send' || pcIssue === 'sent') setFeedback({ reason: 'opened' })
       if (pcVisible.current && useApp.getState().modal === 'preview')
         useApp.getState().openModal(null)
     } catch {
       if (request !== pcRequest.current) return
-      if (action === 'send') setPcIssue('unconfirmed')
-      else if (pcIssue === 'opened') setPcIssue('sent')
+      if (action === 'send') setFeedback({ reason: 'unconfirmed' })
+      else if (pcIssue === 'opened') setFeedback({ reason: 'sent' })
       else useApp.getState().showToast(t('preview.launchFailed'))
     } finally {
       if (request === pcRequest.current) {
@@ -284,6 +286,11 @@ export function PreviewModal() {
         value={value}
         onFocus={(e) => e.target.select()}
       />
+      {withoutLoginParameters(value) !== value && (
+        <div className="addressPrivacy" role="status">
+          {t('address.loginPreview')}
+        </div>
+      )}
       {canCheck && lanResult && lanResult !== 'checking' && (
         <p
           className="previewCheckResult"
@@ -508,10 +515,12 @@ export function PreviewModal() {
               )}
             </div>
           </div>
-          {pcIssue && !pending && (
-            <p role={pcIssue === 'opened' ? 'status' : 'alert'} className="previewIssue">
-              {t(`preview.${pcIssue}` as const)}
-            </p>
+          {feedback && !pending && (
+            <PcPreviewFeedback
+              feedback={feedback}
+              t={t}
+              networkSettings={() => useApp.getState().openModal('settings', 'network')}
+            />
           )}
           <div className="previewActions">
             <button type="button" className="btn" onClick={() => void copy('url')}>

@@ -4,6 +4,7 @@ import {
   networkProfiles,
   networkLimitLabel,
   type NetworkEntry,
+  type NetworkPeak,
   type NetworkComparison,
   type NetworkBaseline,
   type NetworkSeries,
@@ -21,16 +22,20 @@ import {
   networkSummary,
   networkView,
   viewFilters,
+  type NavigationScope,
   type ViewFilter
 } from '@/lib/network-view'
 import { useApp, useT } from '@/store/app'
 import { useSimulator, simulatorActions } from '@/store/simulator'
+import { ActivityLink, ActivityScope } from '../ActivityPanel'
 import { NetworkPreparation } from '../NetworkPreparation'
 import { Modal } from '../Modal'
 import { NetworkLimitsEditor } from './NetworkLimits'
 import { NetworkComparisonView, type ComparisonSample } from './NetworkComparison'
 import { NetworkOrigins, type OriginGroup } from './NetworkOrigins'
 import { PageTimingView } from './PageTimingView'
+import { NetworkBuilder, NavigationFilter, SelectionTotals } from './NetworkFilters'
+import { clearRequestIds, readablePath } from '@/lib/network-query'
 import { TrashIcon } from '../icons'
 
 const inspectionActions = {
@@ -115,7 +120,7 @@ export function NetworkModal() {
   const t = useT()
   return (
     <Modal title={t('network.title')} width={860} className="networkPanel">
-      <NetworkPanel active />
+      <ActivityScope>{(reading) => <NetworkPanel active blocked={reading} />}</ActivityScope>
     </Modal>
   )
 }
@@ -148,15 +153,24 @@ export function NetworkPanel({ active, blocked = false }: { active: boolean; blo
   const operation = useRef(0)
   const [failure, setFailure] = useState<'waiting' | 'lost'>()
 
+  const [scope, setScope] = useState<NavigationScope>('all')
   const [filter, setFilter] = useState<ViewFilter>('all')
   const [query, setQuery] = useState('')
+  const [builder, setBuilder] = useState(false)
+  const builderButton = useRef<HTMLButtonElement>(null)
+  const filtered = scope !== 'all' || !!query.trim() || filter !== 'all'
   const [focused, setFocused] = useState<number>()
   const [drill, setDrill] = useState<{ firstId: number; restore: number | undefined }>()
   const [origins, setOrigins] = useState(false)
   const originsButton = useRef<HTMLButtonElement>(null)
   const returnToOrigins = useRef(false)
   const [inspection, setInspection] = useState<
-    | { kind: 'peak'; index: number; restore: number | undefined }
+    | {
+        kind: 'peak'
+        index: number
+        restore: number | undefined
+        subset: NetworkPeak[] | undefined
+      }
     | { kind: 'overlap'; from: number; restore: number | undefined }
     | { kind: 'origin'; group: OriginGroup; restore: number | undefined }
     | { kind: 'series'; from: number; group: NetworkSeries; restore: number | undefined }
@@ -171,7 +185,7 @@ export function NetworkPanel({ active, blocked = false }: { active: boolean; blo
       ? report?.rows.find((row) => row.id === inspection.from)
       : undefined
   const frozen = !!inspection || !!drill || showingDiff || timing || origins
-  const peaks = report?.peaks ?? []
+  const peaks = peak?.subset ?? report?.peaks ?? []
   const interval = peak && peaks[peak.index]
   const focusRow = useRef(false)
   const [paused, setPaused] = useState(false)
@@ -234,7 +248,26 @@ export function NetworkPanel({ active, blocked = false }: { active: boolean; blo
     reading.current = undefined
     tracking.current = focused !== undefined
   }
+  function changeQuery(value: string) {
+    refilter()
+    setQuery(value)
+  }
+  function clearFilters() {
+    setScope('all')
+    changeQuery('')
+    setFilter('all')
+  }
+  function follow() {
+    focusRow.current = true
+    releaseFailure()
+    tracking.current = false
+    reading.current = undefined
+    setFocused(undefined)
+    if (list.current) list.current.scrollTop = 0
+  }
   function resetFilters() {
+    setScope('all')
+    setBuilder(false)
     setOrigins(false)
     savedPosition.current = null
     releaseFailure()
@@ -249,6 +282,9 @@ export function NetworkPanel({ active, blocked = false }: { active: boolean; blo
 
   useLayoutEffect(() => {
     const clear = on('network:cleared', () => {
+      // Request IDs increase across clears. Keep paths and field filters.
+      setQuery(clearRequestIds)
+      setScope('all')
       setOrigins(false)
       savedPosition.current = null
       setTiming(false)
@@ -342,11 +378,24 @@ export function NetworkPanel({ active, blocked = false }: { active: boolean; blo
   }, [active, paused, generation, frozen, blocked])
 
   const band = anchor ?? interval
-  const { counts, rows, start, span, inChain } = useMemo(
-    () => networkView(report, query, filter, descending, drill?.firstId, band, group),
-    [report, query, filter, descending, drill, band, group]
+  const { scopeRows, navigation, expired, counts, rows, start, span, inChain, invalid } = useMemo(
+    () =>
+      networkView(
+        report,
+        query,
+        filter,
+        descending,
+        drill?.firstId,
+        band,
+        group,
+        !!peak?.subset,
+        scope
+      ),
+    [report, query, filter, descending, drill, band, group, peak?.subset, scope]
   )
   const all = report?.rows ?? []
+  const multipleScopes = report?.navigations?.[0]?.members.length !== all.length
+  const root = navigation ? scopeRows.find((row) => row.id === navigation.id) : undefined
   const { selected, missing } = failure
     ? { selected: undefined, missing: undefined }
     : networkSelection(all, rows, focused)
@@ -354,6 +403,11 @@ export function NetworkPanel({ active, blocked = false }: { active: boolean; blo
     selected && !frozen
       ? report?.series?.find((group) => group.members.includes(selected.id))
       : undefined
+  const crossNavigation = useMemo(() => {
+    if (!series || !selected) return false
+    const ids = new Set(series.members)
+    return all.some((row) => ids.has(row.id) && row.navigation !== selected.navigation)
+  }, [all, series, selected])
   const seriesIndex =
     selected && comparison && !inChain ? comparison.group.members.indexOf(selected.id) : -1
   const previous = seriesIndex > 0 ? rows[seriesIndex - 1] : undefined
@@ -423,6 +477,9 @@ export function NetworkPanel({ active, blocked = false }: { active: boolean; blo
       timingButton.current?.focus({ preventScroll: true })
     }
     if (focusRow.current) {
+      // The same table can be scrolled to the end in chronological views.
+      // On return, the automatic selection is the first visible result.
+      if (!tracking.current && !position && focused === undefined) list.current.scrollTop = 0
       focusRow.current = false
       const row = list.current?.querySelector<HTMLButtonElement>('.networkRows [aria-pressed=true]')
       const search = list.current
@@ -432,10 +489,10 @@ export function NetworkPanel({ active, blocked = false }: { active: boolean; blo
       target?.focus({ preventScroll: true })
     }
     revealSelection()
-  }, [active, selected, rows, inChain, band, showingDiff, timing, showingOrigins])
+  }, [active, selected, rows, inChain, band, showingDiff, timing, showingOrigins, focused])
   useLayoutEffect(() => {
     if (list.current && (!tracking.current || !selected)) list.current.scrollTop = 0
-  }, [query, filter, descending])
+  }, [query, filter, descending, scope, navigation?.id])
   if (!active && !diff && !origins) return null
 
   const select = (id: number) => {
@@ -470,16 +527,16 @@ export function NetworkPanel({ active, blocked = false }: { active: boolean; blo
     setInspection({ kind: 'origin', group, restore: focused })
     select(group.firstFailure ?? group.longest ?? group.members[0]!)
   }
-  function showPeak(index: number) {
+  function showPeak(index: number, subset = peak?.subset) {
     releaseFailure()
-    const next = peaks[index]
+    const next = (subset ?? peaks)[index]
     if (!next) return
     freeze()
     reading.current = undefined
     tracking.current = true
     focusRow.current = true
     setDrill(undefined)
-    setInspection({ kind: 'peak', index, restore: peak ? peak.restore : focused })
+    setInspection({ kind: 'peak', index, restore: peak ? peak.restore : focused, subset })
     setFocused(selected && atPeak(selected, next) ? selected.id : undefined)
   }
   function showOverlap(row: NetworkEntry) {
@@ -493,6 +550,13 @@ export function NetworkPanel({ active, blocked = false }: { active: boolean; blo
     focusRow.current = true
     setInspection({ kind: 'series', from: row.id, group, restore: focused })
     select(row.id)
+  }
+  function changeScope(value: NavigationScope, returnToRows = false) {
+    // Pin and reset remove their own buttons. Retain the keyboard path
+    // through the table so Escape won't dismiss the whole network dialog.
+    if (returnToRows || !report?.navigations?.length) focusRow.current = true
+    refilter()
+    setScope(value)
   }
   function focusRequest(id: number) {
     select(id)
@@ -562,7 +626,10 @@ export function NetworkPanel({ active, blocked = false }: { active: boolean; blo
           ' ' +
           comparison.group.failed
       )
-    if (kind === 'peak') lines.unshift(`${t('network.peak')} ${rows.length} · ${range}`)
+    if (kind === 'peak')
+      lines.unshift(
+        `${t(peak?.subset ? 'netFilter.peak' : 'network.peak')} ${rows.length} · ${range}`
+      )
     if (kind === 'overlap' && anchor?.overlap)
       lines.unshift(
         '#' +
@@ -641,19 +708,24 @@ export function NetworkPanel({ active, blocked = false }: { active: boolean; blo
       className="networkView"
       aria-label={t('network.title')}
       data-source={report?.source}
-      data-escape-scope={frozen || !!sample || undefined}
+      data-escape-scope={frozen || !!sample || builder || !!query || scope !== 'all' || undefined}
       onKeyDown={(event) => {
         if (
-          (frozen || sample) &&
+          (frozen || sample || builder || query || scope !== 'all') &&
           !editing &&
           event.key === 'Escape' &&
           !event.nativeEvent.isComposing &&
           event.keyCode !== 229
         ) {
-          if (event.target instanceof HTMLInputElement && event.target.value) return
           event.preventDefault()
           event.stopPropagation()
           if (frozen) back()
+          else if (builder) {
+            setBuilder(false)
+            builderButton.current?.focus()
+          } else if (scope !== 'all' && !(query && event.target instanceof HTMLInputElement))
+            changeScope('all', true)
+          else if (query) changeQuery('')
           else resumeComparison()
         }
       }}
@@ -692,10 +764,8 @@ export function NetworkPanel({ active, blocked = false }: { active: boolean; blo
               aria-label={t('network.find')}
               placeholder={t('network.find')}
               value={query}
-              onChange={(e) => {
-                refilter()
-                setQuery(e.target.value)
-              }}
+              aria-invalid={!!invalid}
+              onChange={(e) => changeQuery(e.target.value)}
               autoComplete="off"
               spellCheck={false}
             />
@@ -816,7 +886,7 @@ export function NetworkPanel({ active, blocked = false }: { active: boolean; blo
         ) : peak && interval ? (
           <div className="peakIntervals">
             <b>
-              {t('network.peak')} {rows.length}
+              {t(peak.subset ? 'netFilter.peak' : 'network.peak')} {rows.length}
             </b>
             {peaks.length > 1 && (
               <>
@@ -869,7 +939,84 @@ export function NetworkPanel({ active, blocked = false }: { active: boolean; blo
             </button>
           ))
         )}
+        {!frozen && (
+          <>
+            <NavigationFilter
+              rows={all}
+              groups={report?.navigations}
+              scope={scope}
+              expired={expired}
+              change={changeScope}
+            />
+            <button
+              type="button"
+              ref={builderButton}
+              className="netToggle"
+              aria-expanded={builder}
+              onClick={() => setBuilder(!builder)}
+            >
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                aria-hidden="true"
+              >
+                <path d="M2 4h12M4.5 8h7M7 12h2" />
+              </svg>
+              {t('netFilter.title')}
+            </button>
+            {focused !== undefined && !sample && (
+              <button type="button" className="netFollow" onClick={follow}>
+                {t(descending ? 'netFilter.followFirst' : 'netFilter.follow')}
+              </button>
+            )}
+          </>
+        )}
       </div>
+      {!frozen && scope !== 'all' && (
+        <div className="networkLoadBar" title={t('netLoad.hint')}>
+          {navigation && <strong>#{navigation.id}</strong>}
+          <span title={root && root.origin + root.path + (root.pathTruncated ? '…' : '')}>
+            {expired
+              ? t('netLoad.gone')
+              : scope === 0
+                ? t('netLoad.unassigned')
+                : !navigation
+                  ? t('netLoad.wait')
+                  : root
+                    ? new Date(root.startMs).toTimeString().slice(0, 8) +
+                      ' · ' +
+                      readablePath(root.path) +
+                      (root.pathTruncated ? '…' : '') +
+                      ' · ' +
+                      root.origin
+                    : t('netLoad.partial')}
+          </span>
+          {navigation?.firstFailure !== undefined && !query.trim() && filter === 'all' && (
+            <button
+              type="button"
+              className="networkLoadFailure"
+              onClick={() => focusRequest(navigation.firstFailure!)}
+            >
+              {t('netLoad.failure')} #{navigation.firstFailure}
+            </button>
+          )}
+          <button
+            type="button"
+            className="networkLoadReset"
+            onClick={() => changeScope('all', true)}
+          >
+            {t('netLoad.reset')}
+          </button>
+        </div>
+      )}
+      {!frozen && builder && (
+        <NetworkBuilder rows={scopeRows} query={query} change={changeQuery} clear={clearFilters} />
+      )}
       {!frozen && (
         <div className="networkOverview">
           <span className="networkMode" role="status">
@@ -989,6 +1136,7 @@ export function NetworkPanel({ active, blocked = false }: { active: boolean; blo
               data-state={row.state}
               aria-pressed={selected?.id === row.id}
               data-id={row.id}
+              data-navigation={row.navigation}
               data-anchor={
                 (!inChain && (row === anchor || row.id === comparison?.from)) || undefined
               }
@@ -1025,11 +1173,14 @@ export function NetworkPanel({ active, blocked = false }: { active: boolean; blo
               <span>{row.method}</span>
               <span className="networkAddress" title={row.origin + row.path}>
                 <span>
-                  {row.path}
+                  {readablePath(row.path)}
                   {row.pathTruncated && '…'}
                 </span>
                 <small>
                   <b>{row.method} · </b>
+                  {row.navigation !== undefined && multipleScopes && (
+                    <em className="networkLoadTag">#{row.navigation} · </em>
+                  )}
                   {row.origin}
                 </small>
               </span>
@@ -1080,21 +1231,24 @@ export function NetworkPanel({ active, blocked = false }: { active: boolean; blo
           ))}
           {!rows.length && (
             <div className="networkEmpty">
-              {problem && !paused
-                ? t('network.unavailable')
-                : !report && !paused
-                  ? t('network.loading')
-                  : all.length
-                    ? t('network.noMatch')
-                    : t(paused ? 'network.wait' : 'network.empty')}
-              {(filter !== 'all' || query) && (
+              {expired
+                ? t('netLoad.gone')
+                : invalid
+                  ? t('netFilter.invalid').replace('{field}', invalid)
+                  : problem && !paused
+                    ? t('network.unavailable')
+                    : !report && !paused
+                      ? t('network.loading')
+                      : all.length
+                        ? t('network.noMatch')
+                        : t(paused ? 'network.wait' : 'network.empty')}
+              {filtered && !expired && (
                 <button
                   className="btn"
                   type="button"
                   onClick={() => {
-                    refilter()
-                    setQuery('')
-                    setFilter('all')
+                    focusRow.current = true
+                    clearFilters()
                   }}
                 >
                   {t('network.noMatches')}
@@ -1104,6 +1258,17 @@ export function NetworkPanel({ active, blocked = false }: { active: boolean; blo
           )}
         </div>
       </div>
+      {filtered && !frozen && !!all.length && !invalid && (
+        <SelectionTotals
+          rows={rows}
+          total={all.length}
+          active={active && !blocked && !editing}
+          inspect={(windows) => {
+            const match = selected ? windows.findIndex((w) => atPeak(selected, w)) : -1
+            showPeak(Math.max(match, 0), windows)
+          }}
+        />
+      )}
       {timeline && !!all.length && !origin && (
         <div className="networkTotals" title={t('network.timelineHint')}>
           <span>
@@ -1195,12 +1360,23 @@ export function NetworkPanel({ active, blocked = false }: { active: boolean; blo
           <div>
             <time>{new Date(selected.startMs).toLocaleTimeString()}</time>
             <span>{selected.type}</span>
+            {!frozen && selected.navigation !== undefined && scope !== selected.navigation && (
+              <button
+                className="networkLoadPin"
+                type="button"
+                title={t('netLoad.hint')}
+                onClick={() => changeScope(selected.navigation!, true)}
+              >
+                {t('netLoad.pin')} #{selected.navigation}
+              </button>
+            )}
             <span>{selected.status ?? t(`network.${selected.state}` as const)}</span>
             {selected.error && <span>{selected.error}</span>}
             <span>
               {t('network.start')} +{elapsed(selected.offsetMs)}
             </span>
             <span>{elapsed(selected.durationMs)}</span>
+            <ActivityLink source="network" id={selected.id} at={selected.startMs} />
             {selected.cached && <span>{t('network.cache')}</span>}
             {selected.profile && (
               <span className="networkRecordedProfile">
@@ -1218,6 +1394,7 @@ export function NetworkPanel({ active, blocked = false }: { active: boolean; blo
               onClick={() => showSeries(selected, series)}
             >
               {t('network.samePath')} {series.members.length}
+              {crossNavigation && <span className="networkCross"> · {t('netLoad.cross')}</span>}
               {series.failed > 0 && (
                 <>
                   {' '}

@@ -1,5 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
-import { addressKey, canBookmark, MAX_BOOKMARK_NAME, type AddressEdit } from '@shared/addresses'
+import {
+  addressKey,
+  canBookmark,
+  withoutLoginParameters,
+  MAX_BOOKMARK_NAME,
+  type AddressEdit
+} from '@shared/addresses'
 import { MAX_URL_LENGTH } from '@shared/settings'
 import { displayUrl } from '@shared/url'
 import { invoke } from '@/lib/bridge'
@@ -20,6 +26,8 @@ export function BookmarkModal({ target, visible }: { target: string; visible: bo
     original?.name ?? new URL(target).host.slice(0, MAX_BOOKMARK_NAME)
   )
   const [url, setUrl] = useState(original?.url ?? target)
+  const cleaned = withoutLoginParameters(url)
+  const loginLink = cleaned !== url
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const close = useApp((s) => s.finishBookmark)
@@ -92,12 +100,12 @@ export function BookmarkModal({ target, visible }: { target: string; visible: bo
             {t('common.cancel')}
           </button>
           <button
-            className="btn primary"
+            className={loginLink ? 'btn' : 'btn primary'}
             type="button"
             disabled={busy || !name.trim() || !url.trim()}
             onClick={save}
           >
-            {t('address.save')}
+            {t(loginLink ? 'address.saveAnyway' : 'address.save')}
           </button>
         </>
       }
@@ -109,9 +117,16 @@ export function BookmarkModal({ target, visible }: { target: string; visible: bo
         onSelect={(e) => rememberSelection(e.target)}
         onInput={(e) => rememberSelection(e.target)}
         onKeyDown={(e) => {
-          if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) {
+          if (
+            e.target instanceof HTMLInputElement &&
+            e.key === 'Enter' &&
+            !e.nativeEvent.isComposing &&
+            e.nativeEvent.keyCode !== 229
+          ) {
             e.preventDefault()
-            save()
+            if (loginLink)
+              fields.current?.querySelector<HTMLButtonElement>('.addressPrivacy button')?.focus()
+            else save()
           }
         }}
       >
@@ -141,7 +156,25 @@ export function BookmarkModal({ target, visible }: { target: string; visible: bo
             }}
           />
         </label>
-        <div>{t('address.hint')}</div>
+        {loginLink ? (
+          <div className="addressPrivacy" role="status">
+            <span>{t('address.loginBookmark')}</span>
+            <button
+              type="button"
+              className="linkBtn"
+              disabled={busy}
+              onClick={() => {
+                setError('')
+                setUrl(cleaned)
+                fields.current?.querySelector<HTMLInputElement>('#bookmark-url')?.focus()
+              }}
+            >
+              {t('address.stripLogin')}
+            </button>
+          </div>
+        ) : (
+          <div>{t('address.hint')}</div>
+        )}
         {error && (
           <div className="addressError" role="alert">
             {error}

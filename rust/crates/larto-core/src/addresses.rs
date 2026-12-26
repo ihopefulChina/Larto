@@ -40,6 +40,53 @@ pub fn can_remember(value: &str) -> bool {
     })
 }
 
+// Match names only, without serializing the URL again. A normal business
+// code is common, so treat it as OAuth only when paired with a state field
+// in the same query or fragment, including hash-router query strings.
+fn has_login_fields(raw: &str) -> bool {
+    if !raw.contains('=') {
+        return false;
+    }
+    raw.split('#').enumerate().any(|(index, section)| {
+        let fields = match section.split_once('?') {
+            Some((before, _))
+                if index != 0
+                    && !before.starts_with('/')
+                    && !before.starts_with("!/")
+                    && before.contains('=') =>
+            {
+                section
+            }
+            Some((_, fields)) => fields,
+            None if index != 0 => section,
+            None => return false,
+        };
+        let (mut code, mut state) = (false, false);
+        for (name, value) in url::form_urlencoded::parse(fields.as_bytes()) {
+            let name = name.to_ascii_lowercase().replace(['-', '_'], "");
+            match name.as_str() {
+                "state" => state = true,
+                _ if value.is_empty() => continue,
+                "code" => code = true,
+                "token" | "accesstoken" | "refreshtoken" | "idtoken" | "appaccesstoken"
+                | "tenantaccesstoken" | "useraccesstoken" | "authcode" | "authorizationcode"
+                | "clientsecret" | "appsecret" | "apikey" | "session" | "sessionid"
+                | "sessionlist" | "password" => return true,
+                _ => {}
+            }
+        }
+        code && state
+    })
+}
+
+pub fn can_record_history(raw: &str) -> bool {
+    can_remember(raw) && !has_login_fields(raw)
+}
+
+pub fn can_restore(raw: &str) -> bool {
+    can_record_history(raw) && crate::url::guest_hash_mode(raw).is_none()
+}
+
 /// Recent addresses are newest first. Deduplicate before applying the limit
 /// so an alternate spelling never evicts an unrelated page. Keep the submitted
 /// text, including query and fragment, for navigation and editing.
@@ -55,7 +102,7 @@ pub fn normalize_history(history: &mut Vec<String>) {
         seen.len() < MAX_URL_HISTORY
             && !raw.is_empty()
             && raw.encode_utf16().count() <= MAX_URL_LENGTH
-            && can_remember(raw)
+            && can_record_history(raw)
             && seen.insert(key(raw))
     });
 }
@@ -134,8 +181,8 @@ pub fn edit(request: Edit) -> Result<Value, &'static str> {
                 || url.encode_utf16().count() > MAX_URL_LENGTH
                 || url_history.len() > MAX_URL_HISTORY
                 || !can_remember(&url)
-                || !can_remember(&last_url)
-                || url_history.iter().any(|item| !can_remember(item))
+                || !can_restore(&last_url)
+                || url_history.iter().any(|item| !can_record_history(item))
             {
                 return Err("invalid address");
             }
@@ -193,6 +240,41 @@ pub fn edit(request: Edit) -> Result<Value, &'static str> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn one_shot_login_values_never_become_recent_or_restart_targets() {
+        let base = "https://example.test/web";
+        for suffix in [
+            "?code=one&state=two",
+            "#/tab?state=&page=1&CODE=one",
+            "#/detail#ACCESS%5fToken=private",
+            "?sessionId=&sessionId=again",
+            "#auth-code=one",
+            "#access_token=abc?next",
+            "#/orders;id=42?access_token=private",
+            "#!/orders;id=42?code=sample&state=x",
+            "?%63lient_secret=private",
+            "?x=a+b#refreshToken=one",
+        ] {
+            let url = format!("{base}{suffix}");
+            assert!(!super::can_record_history(&url));
+            assert!(!super::can_restore(&url));
+        }
+        for suffix in [
+            "?code=SKU",
+            "?state=pending",
+            "?token=",
+            "#/route?filter=token",
+            "?code=A#state=B",
+        ] {
+            assert!(super::can_restore(&format!("{base}{suffix}")));
+        }
+        for suffix in ["#mode=account", "#mode=debug", "#mode=debug&x=1"] {
+            let url = format!("{base}{suffix}");
+            assert!(super::can_record_history(&url));
+            assert!(!super::can_restore(&url));
+        }
+    }
+
     #[test]
     fn old_mcp_targets_are_selectable_but_do_not_reopen_implicitly() {
         let mut history = vec![

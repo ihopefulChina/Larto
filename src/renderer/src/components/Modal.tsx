@@ -50,7 +50,7 @@ export function Modal({
     const prev = document.activeElement instanceof HTMLElement ? document.activeElement : null
     const items = () =>
       [...root.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(
-        (el) => !el.hasAttribute('aria-hidden')
+        (el) => !el.hasAttribute('aria-hidden') && !el.closest('[hidden]')
       )
     const starter =
       root.querySelector<HTMLElement>('[autofocus]') ??

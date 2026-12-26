@@ -7,7 +7,9 @@ import type { AccountService } from './account'
 import type { SettingsStore } from './store'
 import { getLanIp } from './jsapi-backend'
 import { previewLan } from './preview-lan'
-import { HttpError } from './http'
+import { HttpError, ProxyNotReadyError } from './http'
+import { authNetworkIssue } from './auth-network'
+import type { AuthNetwork } from '@shared/jsapi-diagnostics'
 import { PreviewRejected, pushPcPreview } from './openapi'
 import type { RustSidecarClient } from './rust-sidecar'
 
@@ -131,8 +133,53 @@ export function matchesPcTarget(
   )
 }
 
+type Failure = AuthNetwork | 'proxySetup' | 'rejected' | 'unknown'
+type Feedback = Pick<Extract<PcPreviewResult, { ok: false }>, 'hint' | 'httpStatus'> & {
+  reason: 'unconfirmed' | 'rejected'
+}
+
+function pcFailure(error: unknown): Failure {
+  if (error instanceof ProxyNotReadyError) return 'proxySetup'
+  if (error instanceof PreviewRejected) return 'rejected'
+  if (error instanceof HttpError && error.status === 401) return 401
+  return authNetworkIssue(error) ?? 'unknown'
+}
+
+// A timeout or server error does not establish whether the PUT arrived.
+function localFeedback(issue: Failure): Feedback {
+  if (issue === 'proxySetup') return { reason: 'rejected', hint: issue }
+  if (issue === 'rejected') return { reason: 'rejected' }
+  if (issue === 'unknown') return { reason: 'unconfirmed' }
+  if (typeof issue !== 'number') return { reason: 'unconfirmed', hint: issue }
+  const feedback: Feedback = {
+    reason: issue === 408 || issue >= 500 ? 'unconfirmed' : 'rejected',
+    httpStatus: issue
+  }
+  if (issue === 401) feedback.hint = 'account'
+  else if (issue === 403) feedback.hint = 'forbidden'
+  else if (issue === 407) feedback.hint = 'proxy'
+  else if (issue === 408) feedback.hint = 'timeout'
+  else if (issue === 429) feedback.hint = 'rateLimit'
+  else if (issue >= 500) feedback.hint = 'server'
+  return feedback
+}
+
+export async function previewFailureFeedback(error: unknown, client?: PreviewClient) {
+  const issue = pcFailure(error)
+  const fallback = localFeedback(issue)
+  if (client) {
+    try {
+      const plan = await client.request<Feedback>('preview.pc_failure', { issue })
+      if (isDeepStrictEqual(plan, fallback)) return plan
+    } catch {
+      // Only the advice is replayable. Never retry the PUT or expose raw errors.
+    }
+  }
+  return fallback
+}
+
 export async function pushPcPreviewAndOpen(
-  deps: { account: AccountService; settings: SettingsStore },
+  deps: { account: AccountService; settings: SettingsStore; rustSidecar?: PreviewClient },
   req: Pick<IpcArgs<'preview:pushPc'>[0], 'url' | 'appId'>,
   currentPage: () => boolean
 ): Promise<PcPreviewResult> {
@@ -153,14 +200,14 @@ export async function pushPcPreviewAndOpen(
   } catch (err) {
     if (!isCurrent()) return { ok: false, reason: 'changed' }
     if (err instanceof HttpError && err.status === 401) {
+      // Only the account service can establish expiry. Its state change retires
+      // this target and gives the dialog a sign-in action. A PUT alone cannot.
       await deps.account.refresh().catch(() => undefined)
-      return {
-        ok: false,
-        reason: isCurrent() || !deps.account.getSession() ? 'signedOut' : 'changed'
-      }
+      if (!isCurrent()) return { ok: false, reason: 'changed' }
     }
-    // No transport exception or remote message is safe to show as UI copy.
-    return { ok: false, reason: err instanceof PreviewRejected ? 'rejected' : 'unconfirmed' }
+    const feedback = await previewFailureFeedback(err, deps.rustSidecar)
+    if (!isCurrent()) return { ok: false, reason: 'changed' }
+    return { ok: false, ...feedback }
   }
   if (!isCurrent()) return { ok: false, reason: 'changed' }
   return launchPreviewClient()

@@ -10,6 +10,8 @@ use serde_json::{json, Map, Value};
 use std::path::Path;
 
 mod account;
+mod mock_probe;
+pub use mock_probe::run_filter_worker;
 mod preview_check;
 mod saved_files;
 mod storage;
@@ -363,6 +365,16 @@ fn dispatch_method(
             }
             Ok(http::login_routes())
         }
+        "preview.pc_failure" => {
+            let input = params_object(params)?;
+            let failure = input
+                .get("issue")
+                .filter(|v| input.len() == 1 && (v.is_string() || v.is_u64()))
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .and_then(preview::pc_failure)
+                .ok_or_else(|| DispatchError::invalid_params("invalid preview failure"))?;
+            Ok(json!(failure))
+        }
         "preview.lan_plan" => {
             let map = params_object(params)?;
             let rows: Vec<(u16, bool)> = map
@@ -400,7 +412,7 @@ fn dispatch_method(
             .map_err(DispatchError::invalid_params)?;
             Ok(serde_json::to_value(request).expect("request plan is serializable"))
         }
-        "settings.load" | "settings.save" | "logs.append" => {
+        "settings.load" | "settings.save" | "settings.save_checked" | "logs.append" => {
             storage::dispatch(profile, method, params_object(params)?)
         }
         "settings.defaults" => {
@@ -508,6 +520,20 @@ fn dispatch_method(
                 serde_json::from_value(params.clone()).map_err(|_| invalid())?;
             Ok(json!(request.analyze().ok_or_else(invalid)?))
         }
+        "activity.timeline" => {
+            params_object(params)?;
+            let invalid = || DispatchError::invalid_params("invalid activity timeline");
+            let snapshot: larto_core::activity::Snapshot =
+                serde_json::from_value(params.clone()).map_err(|_| invalid())?;
+            Ok(json!(snapshot.analyze().ok_or_else(invalid)?))
+        }
+        "network.selection" => {
+            params_object(params)?;
+            let invalid = || DispatchError::invalid_params("invalid network selection");
+            let selection: larto_core::network::selection::Selection =
+                serde_json::from_value(params.clone()).map_err(|_| invalid())?;
+            Ok(json!(selection.analyze().ok_or_else(invalid)?))
+        }
         "network.origins" => {
             params_object(params)?;
             let invalid = || DispatchError::invalid_params("invalid network origin groups");
@@ -574,6 +600,13 @@ fn dispatch_method(
                 serde_json::from_value(params.clone()).map_err(|_| invalid())?;
             Ok(json!(request.analyze().ok_or_else(invalid)?))
         }
+        "jsapi.mock_batch" => {
+            params_object(params)?;
+            let invalid = || DispatchError::invalid_params("invalid mock batch identifiers");
+            let batch: jsapi::MockBatch =
+                serde_json::from_value(params.clone()).map_err(|_| invalid())?;
+            Ok(json!(batch.plan().ok_or_else(invalid)?))
+        }
         "jsapi.mock_edit" => {
             params_object(params)?;
             let invalid = || DispatchError::invalid_params("invalid mock edit headers");
@@ -600,12 +633,12 @@ fn dispatch_method(
                 .get("params")
                 .and_then(Value::as_object)
                 .ok_or_else(|| DispatchError::invalid_params("params.params must be an object"))?;
-            let hit = mock_rules::match_mock_rule_for_origin(
+            let rows = mock_rules::candidates(
                 &rules,
                 method,
-                call_params,
                 params.get("origin").and_then(Value::as_str),
             );
+            let hit = mock_probe::select(&rows, call_params)?.map(mock_rules::hit);
             serde_json::to_value(hit)
                 .map_err(|error| DispatchError::invalid_params(error.to_string()))
         }
@@ -1332,6 +1365,31 @@ mod tests {
     }
 
     #[test]
+    fn login_history_filters_legacy_urls_and_does_not_repeat_identity_actions() {
+        let ordinary = "https://dev.test/?code=sku&x=a+b#route";
+        let account = "https://dev.test/#mode=account";
+        let raw = json!({"urlHistory":[
+            "opdev://open?url=https%3A%2F%2Fdev.test%2F%3Fcode%3Dprivate%26state%3Dx",
+            "https://dev.test/#/detail?access_token=private", ordinary],
+            "lastUrl":"https://dev.test/?auth_code=private"});
+        let clean = call("settings.normalize", json!({"settings":raw}));
+        assert_eq!(clean["result"]["urlHistory"], json!([ordinary]));
+        assert_eq!(clean["result"]["lastUrl"], "");
+        let rejected = call(
+            "settings.push_history",
+            json!({"settings":raw,"url":"https://dev.test/#access_token=private"}),
+        );
+        assert_eq!(rejected["error"]["code"], -32602);
+        assert!(!rejected.to_string().contains("private"));
+        let pushed = call(
+            "settings.push_history",
+            json!({"settings":raw,"url":account}),
+        );
+        assert_eq!(pushed["result"]["urlHistory"], json!([account, ordinary]));
+        assert_eq!(pushed["result"]["lastUrl"], "");
+    }
+
+    #[test]
     fn history_normalization_and_push_share_canonical_identity() {
         let raw = json!({"urlHistory":[null,{}, "https://dev.test", "https://DEV.TEST:443/", "https://dev.test/#tab", "https://user:private@dev.test"]});
         let cleaned = call("settings.normalize", json!({"settings":raw}));
@@ -1459,6 +1517,24 @@ mod tests {
             json!({"mode":"viewport","size":{"width":1,"height":1,"data":"unexpected"}}),
         ] {
             assert_eq!(call(params)["error"]["code"], -32602);
+        }
+    }
+
+    #[test]
+    fn jsapi_mock_batch_only_accepts_consistent_pairs() {
+        for params in [
+            json!({"saved":[],"draft":[[1,1]],"sample":"private"}),
+            json!({"saved":[],"draft":[[1,1,2]]}),
+            json!({"saved":[],"draft":[[1,0]]}),
+            json!({"saved":[[2,1]],"draft":[[1,1]]}),
+            json!({"saved":[],"draft":[{"apiName":"scanCode"}]}),
+        ] {
+            let value = response(
+                &handle_line(&request(1, "jsapi.mock_batch", params))
+                    .unwrap()
+                    .unwrap(),
+            );
+            assert_eq!(value["error"]["code"], -32602);
         }
     }
 
@@ -2074,6 +2150,62 @@ mod tests {
                 .unwrap();
             assert_eq!(response(&output)["error"]["code"], -32602);
             assert!(!output.contains("private"));
+        }
+    }
+
+    #[test]
+    fn pc_preview_failure_does_not_infer_logout_or_confirm_delivery() {
+        for (status, reason, hint) in [
+            (401, "rejected", "account"),
+            (403, "rejected", "forbidden"),
+            (407, "rejected", "proxy"),
+            (408, "unconfirmed", "timeout"),
+            (429, "rejected", "rateLimit"),
+            (500, "unconfirmed", "server"),
+            (599, "unconfirmed", "server"),
+        ] {
+            assert_eq!(
+                call("preview.pc_failure", json!({"issue":status}))["result"],
+                json!({"reason":reason,"hint":hint,"httpStatus":status})
+            );
+        }
+        for issue in [
+            "offline",
+            "dns",
+            "proxy",
+            "timeout",
+            "certificate",
+            "connection",
+            "blocked",
+        ] {
+            assert_eq!(
+                call("preview.pc_failure", json!({"issue":issue}))["result"],
+                json!({"reason":"unconfirmed","hint":issue})
+            );
+        }
+        assert_eq!(
+            call("preview.pc_failure", json!({"issue":"proxySetup"}))["result"],
+            json!({"reason":"rejected","hint":"proxySetup"})
+        );
+    }
+
+    #[test]
+    fn pc_preview_failure_accepts_no_private_or_arbitrary_input() {
+        for invalid in [
+            json!({}),
+            json!({"issue":399}),
+            json!({"issue":600}),
+            json!({"issue":401.5}),
+            json!({"issue":"401"}),
+            json!({"issue":"private-value"}),
+            json!({"issue":{"offline":"private-value"}}),
+            json!({"issue":{"offline":null}}),
+            json!({"issue":401,"url":"private-value"}),
+            json!({"issue":"proxy","cookie":"private-value"}),
+        ] {
+            let reply = call("preview.pc_failure", invalid);
+            assert_eq!(reply["error"]["code"], -32602);
+            assert!(!reply.to_string().contains("private-value"));
         }
     }
 

@@ -213,7 +213,7 @@ impl Settings {
             return Err("MCP port must be between 1024 and 65535".into());
         }
         crate::addresses::normalize_history(&mut self.url_history);
-        if !crate::addresses::can_remember(&self.last_url) {
+        if !crate::addresses::can_restore(&self.last_url) {
             self.last_url.clear();
         }
         if let Some(location) = &self.mock_location {
@@ -241,12 +241,16 @@ impl Settings {
         if input.is_empty() || input.encode_utf16().count() > MAX_URL_LENGTH {
             return Err("invalid history URL");
         }
-        if !crate::addresses::can_remember(input) {
+        if !crate::addresses::can_record_history(input) {
             return Err("address contains credentials");
         }
         self.url_history.insert(0, input.to_owned());
         crate::addresses::normalize_history(&mut self.url_history);
-        self.last_url = input.to_owned();
+        self.last_url = if crate::addresses::can_restore(input) {
+            input.to_owned()
+        } else {
+            String::new()
+        };
         Ok(())
     }
 

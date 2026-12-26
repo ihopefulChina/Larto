@@ -12,14 +12,20 @@ import type { AccelerometerProfile } from '@shared/accelerometer'
 import type { CompassProfile } from '@shared/compass'
 import { isDeepStrictEqual } from 'node:util'
 import { app, clipboard, ipcMain, session, shell, type IpcMainInvokeEvent } from 'electron'
-import { GUEST_PARTITION, IMAGE_PARTITION, REMOTE_DEBUGGING_PORT } from '@shared/constants'
+import {
+  GUEST_PARTITION,
+  IMAGE_PARTITION,
+  REMOTE_DEBUGGING_PORT,
+  URL_SCHEME
+} from '@shared/constants'
 import { imageUrl } from '@shared/image-preview'
 import { translate } from '@shared/i18n'
 import { decodeScan } from './scan'
 import { ClearFailure, storageUsage } from './site-data'
 import { STORAGE_AUTHORIZE, STORAGE_REPLY, type GuestStorageReply } from '@shared/web-storage'
 import { storageAccess } from './web-storage'
-import { analyzeOrigins } from './network-origins'
+import { analyzeActivity } from './activity'
+import { analyzeOrigins, analyzeSelection } from './network-origins'
 import { isPrivateDiagnosticHost, navigationIssue } from './network-log'
 import { pageTiming } from './page-timing'
 import { PageCapture } from './page-capture'
@@ -39,6 +45,7 @@ import {
 import {
   isMockOrigin,
   parseMockRules,
+  validMockFilters,
   planMockRoutes,
   type MockRoute,
   type MockRule
@@ -61,6 +68,7 @@ import {
   loadMockPlan,
   readJsapiReport,
   readExitPlan,
+  readMockBatch,
   readMockEditPlan
 } from './jsapi-routes'
 import type { UpdatePolicy } from '@shared/location'
@@ -237,6 +245,8 @@ export function registerIpc(deps: IpcDeps): void {
         active: deps.remoteDebuggingActive,
         port: REMOTE_DEBUGGING_PORT
       }),
+      settingsMemoryOnly: deps.settings.memoryOnly,
+      settingsIssue: deps.settings.issue,
       shortcuts: deps.shortcuts
     }
   })
@@ -252,14 +262,21 @@ export function registerIpc(deps: IpcDeps): void {
   let restarting = false
   handle('app:relaunch', (_event, expectedStage) => {
     // A delayed confirmation must not quit an already recovered workspace.
-    if (
-      restarting ||
-      (expectedStage !== undefined && (expectedStage !== stage || guestManager.contents))
-    )
+    if (restarting) return
+    const recovery = expectedStage === 'settings'
+    if (recovery) {
+      if (!deps.settings.canRestart()) throw new Error('settings check expired')
+    } else if (expectedStage !== undefined && (expectedStage !== stage || guestManager.contents))
       return
     restarting = true
     try {
-      app.relaunch()
+      if (recovery)
+        app.relaunch({
+          args: process.argv
+            .slice(1)
+            .filter((arg) => !arg.toLowerCase().startsWith(URL_SCHEME + ':'))
+        })
+      else app.relaunch()
     } catch {
       restarting = false
       throw new Error('could not restart')
@@ -269,6 +286,15 @@ export function registerIpc(deps: IpcDeps): void {
   handle('app:copyText', (_e, text) => clipboard.writeText(text))
 
   handle('settings:get', () => deps.settings.get())
+  handle('settings:checkFile', () => {
+    if (!deps.settings.memoryOnly) throw new Error('No settings recovery in progress')
+    return deps.settings.checkFile()
+  })
+  handle('settings:openFolder', async () => {
+    if (!deps.settings.memoryOnly) throw new Error('No settings recovery in progress')
+    const failure = await shell.openPath(app.getPath('userData')).catch(() => 'unavailable')
+    if (failure) throw new Error('Could not open settings folder')
+  })
   handle('settings:set', async (_e, patch) => {
     // The proxy may contain a pasted credential. Reject before any RPC, log or write.
     if (Object.hasOwn(patch, 'proxy')) {
@@ -295,6 +321,11 @@ export function registerIpc(deps: IpcDeps): void {
       )
     )
       throw new Error('Invalid mock rule origin')
+    if (
+      Array.isArray(patch.mockRules) &&
+      patch.mockRules.some((rule) => !validMockFilters(rule?.paramRules))
+    )
+      throw new Error('Invalid mock conditions')
     const rules = patch.mockRules === undefined ? undefined : parseMockRules(patch.mockRules)
     // Normalize only changed preferences. Rust JSON maps sort keys, whereas
     // Object.keys() in the guest observes the order in a rule's response.
@@ -561,7 +592,6 @@ export function registerIpc(deps: IpcDeps): void {
     }
   })
   handle('jsapi:consentDecision', (_e, req) => consentBroker.decide(req.id, req.accept))
-  let previewRevision = 0
   handle('jsapi:cancelPending', (event, documentId) =>
     guestManager.closeDocument(event.sender, documentId)
   )
@@ -705,17 +735,9 @@ export function registerIpc(deps: IpcDeps): void {
   let lanCheckPending = false
   handle('preview:checkLan', async (event, req) => {
     if (lanCheckPending) return { state: 'busy' } as const
-    const guest = guestManager.contents
-    const revision = previewRevision
+    const samePage = guestManager.previewGuard(req.url)
     const current = () =>
-      !!guest &&
-      guest === guestManager.contents &&
-      revision === previewRevision &&
-      !guest.isDestroyed() &&
-      !guestManager.pageClosed &&
-      !guest.isLoadingMainFrame() &&
-      guest.getURL() === req.url &&
-      guestManager.isCurrentDocument(event.sender, req.webContentsId, req.documentId)
+      samePage() && guestManager.isCurrentDocument(event.sender, req.webContentsId, req.documentId)
     lanCheckPending = true
     try {
       return await checkPreviewLan(req, current, deps.rustSidecar ? previewChecker : undefined)
@@ -728,17 +750,12 @@ export function registerIpc(deps: IpcDeps): void {
     if (pcPreviewPending) return { ok: false, reason: 'busy' } as const
     if (deps.account.getState().status !== 'signedIn')
       return { ok: false, reason: 'signedOut' } as const
-    const guest = guestManager.contents
-    const revision = previewRevision
+    const samePage = guestManager.previewGuard(req.url)
     const current = () => {
       const state = deps.account.getState()
       if (
         state.status !== 'signedIn' ||
-        revision !== previewRevision ||
-        !guest ||
-        guest !== guestManager.contents ||
-        guest.isDestroyed() ||
-        guest.getURL() !== req.url ||
+        !samePage() ||
         deps.settings.get().env !== state.account.env
       )
         return false
@@ -781,7 +798,7 @@ export function registerIpc(deps: IpcDeps): void {
         win,
         origin,
         scope: fileScope(origin, env, identity),
-        memoryOnly: guestDebugIdentity,
+        memoryOnly: guestDebugIdentity || deps.settings.isolated,
         platform: guestManager.currentDevice.platform,
         lang: deps.getLang()
       }
@@ -835,7 +852,6 @@ export function registerIpc(deps: IpcDeps): void {
   )
   handle('capture:copy', (_e, id) => capture.copy(id))
   guestManager.on('documentEnded', (committed) => {
-    previewRevision++
     preview.close()
     capture.expire()
     files.reset(committed)
@@ -846,7 +862,6 @@ export function registerIpc(deps: IpcDeps): void {
     getMainWindow()?.webContents.send('jsapi:logCleared', revision)
   }
   guestManager.on('identityChanged', () => {
-    previewRevision++
     preview.close()
     clearJsapiLog()
     getMainWindow()?.webContents.send('guest:identityChanged')
@@ -861,6 +876,10 @@ export function registerIpc(deps: IpcDeps): void {
     clearJsapiLog()
     capture.expire()
     images.clear()
+    if (deps.settings.isolated) {
+      files.identityChanged()
+      return Promise.resolve()
+    }
     return files.clearAll()
   }
   handle('image:load', (_e, req) =>
@@ -878,6 +897,7 @@ export function registerIpc(deps: IpcDeps): void {
   handle('jsapi:feedback', () => deps.feedback)
   handle('jsapi:mockPlan', () => plan)
   handle('jsapi:mockTargets', targets)
+  handle('jsapi:mockBatch', (_event, batch) => readMockBatch(batch, deps.rustSidecar))
   handle('jsapi:mockEditPlan', (_e, edit) =>
     readMockEditPlan(deps.settings.get().mockRules, edit, deps.rustSidecar)
   )
@@ -928,6 +948,8 @@ export function registerIpc(deps: IpcDeps): void {
   handle('network:poll', (_event, since) => guestManager.network.poll(since, deps.rustSidecar))
   handle('location:status', () => guestManager.location.status)
   handle('network:origins', (_event, groups) => analyzeOrigins(groups, deps.rustSidecar))
+  handle('activity:timeline', (_event, events) => analyzeActivity(events, deps.rustSidecar))
+  handle('network:selection', (_event, rows) => analyzeSelection(rows, deps.rustSidecar))
   handle('network:mark', () => guestManager.network.setBaseline(deps.rustSidecar))
   handle('network:unmark', (_event, id) => guestManager.network.discardBaseline(id))
   handle('network:compare', (_event, id) => guestManager.network.compare(id, deps.rustSidecar))

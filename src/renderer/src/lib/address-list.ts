@@ -6,6 +6,7 @@ export interface AddressRow {
   name: string
   protocol: string
   variant?: string
+  recent: boolean
   host: string
   path: string
 }
@@ -27,7 +28,7 @@ function describe(raw: string) {
   const path = url.pathname === '/' ? '' : decoded(url.pathname)
   // A hash router may append its own query or a second fragment.
   const hash = url.hash.startsWith('#/')
-    ? '#' + url.hash.slice(1).replace(/([?#]|%3f|%23).*$/i, '$1…')
+    ? '#' + decoded(url.hash.slice(1).replace(/([?#]|%3f|%23).*$/i, '$1…'))
     : url.href.includes('#')
       ? '#…'
       : ''
@@ -38,17 +39,20 @@ function describe(raw: string) {
 export function listAddresses(
   bookmarks: Bookmark[],
   history: string[],
-  query: string
+  query: string,
+  lastUrl = ''
 ): AddressRow[] {
   const rows: AddressRow[] = []
   const seen = new Set<string>()
+  const recent = new Set(history.map(addressKey))
+  if (lastUrl) recent.add(addressKey(lastUrl))
   const labels = new Map<string, AddressRow[]>()
   function add(url: string, name = '') {
     if (!canRemember(url)) return
     const key = addressKey(url)
     if (seen.has(key)) return
     seen.add(key)
-    const row = { key, url, name, ...describe(url) }
+    const row = { key, url, name, recent: recent.has(key), ...describe(url) }
     rows.push(row)
     const label = JSON.stringify([name, row.protocol, row.host, row.path])
     const group = labels.get(label)
@@ -66,8 +70,8 @@ export function listAddresses(
   }
   const search = query.trim().toLowerCase()
   return search
-    ? rows.filter(({ name, url }) =>
-        [name, url, decoded(url)].some((value) => value.toLowerCase().includes(search))
+    ? rows.filter(({ name, url, host, path }) =>
+        [name, host, path, url, decoded(url)].some((value) => value.toLowerCase().includes(search))
       )
     : rows
 }

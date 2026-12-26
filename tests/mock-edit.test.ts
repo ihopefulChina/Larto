@@ -45,7 +45,8 @@ it('inserts a condition before the default and preserves the position of an edit
     hides: []
   })
   const edit = { ...proposal.draft, filtered: false }
-  expect(planMockEdit(rules, { index: 1, draft: edit }).hides).toEqual([3, 4])
+  // Row 4 was already unreachable under row 2's identical condition.
+  expect(planMockEdit(rules, { index: 1, draft: edit }).hides).toEqual([4])
   expect(planMockEdit(rules, { index: 4, draft: edit }).hides).toEqual([])
   expect(planMockEdit(rules, { index: null, draft: edit }).hides).toEqual([4])
   expect(planMockEdit(rules, { index: 0, draft: { ...edit, enable: false } }).hides).toEqual([])
@@ -59,7 +60,10 @@ it('does not transmit samples, payloads, names or regular expressions in edit pl
   const request = vi.fn().mockResolvedValue(plan)
   expect(await readMockEditPlan(rules, proposal, { request })).toEqual({ ...plan, source: 'Rust' })
   expect(request).toHaveBeenCalledExactlyOnceWith('jsapi.mock_edit', {
-    rules: rules.map(mockHeader),
+    rules: rules.map((r, i) => ({
+      ...mockHeader(r),
+      ...(i === 1 || i === 3 ? { condition: 2 } : {})
+    })),
     ...proposal
   })
   expect(JSON.stringify(request.mock.calls)).not.toMatch(/private|store|nghai/)

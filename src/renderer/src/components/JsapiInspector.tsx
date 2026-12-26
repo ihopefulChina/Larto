@@ -20,6 +20,7 @@ import {
 } from '@shared/jsapi-diagnostics'
 import { jsapiTrace, onlyEventCountsChanged, traceObservations, type TraceRow } from '@/jsapi/trace'
 import { loginProgress } from '@/lib/login-progress'
+import { ActivityLink } from './ActivityPanel'
 import { invoke, on } from '@/lib/bridge'
 import { showLoginWindow, useApp, useT } from '@/store/app'
 import { openPermissions } from './modals/SitePermissionsModal'
@@ -38,7 +39,13 @@ import { FolderIcon, TrashIcon } from './icons'
 import { beginRule, useMockDraft } from '@/store/mock-editor'
 import { canCreateRule, editableRuleIndex } from '@/jsapi/mock-editor'
 
-import { traceView, type TraceContext, type CatalogFocus } from '@/jsapi/trace-view'
+import {
+  traceView,
+  simulated,
+  traceStatus,
+  type TraceContext,
+  type CatalogFocus
+} from '@/jsapi/trace-view'
 
 interface Snapshot {
   cursor: number
@@ -214,7 +221,7 @@ export function JsapiInspector({ active }: { active: boolean }) {
   const [query, setQuery] = useState('')
   const [origin, setOrigin] = useState<CatalogFocus>()
   const [context, setContext] = useState<TraceContext>()
-  const [filter, setFilter] = useState<TraceFilter>('all')
+  const [filter, setFilter] = useState<TraceFilter | 'callbacks'>('all')
   const restoreSelection = useRef<number | undefined>(undefined)
   const reading = useRef<{ id: number; offset: number } | undefined>(undefined)
   const focusRow = useRef(false)
@@ -260,6 +267,7 @@ export function JsapiInspector({ active }: { active: boolean }) {
     () =>
       jsapiTrace.onReset((retained) => {
         if (!retained.length) {
+          setFilter((value) => (value === 'callbacks' ? 'all' : value))
           reading.current = undefined
           pinnedNetwork.current = undefined
           setSnapshot(undefined)
@@ -337,7 +345,7 @@ export function JsapiInspector({ active }: { active: boolean }) {
   useEffect(() => {
     if (!active || !frozen || !chosen || editable == null) return
     const check = () => {
-      if (!jsapiTrace.read().includes(chosen)) setRetired(chosen.id)
+      if (!jsapiTrace.isCurrent(chosen.id)) setRetired(chosen.id)
     }
     check()
     const timer = setInterval(check, 250)
@@ -354,7 +362,12 @@ export function JsapiInspector({ active }: { active: boolean }) {
       setOrigin(undefined)
       setQuery('')
     }
-    if (filter !== 'all' && !report?.byFilter[filter].includes(rows.indexOf(row))) setFilter('all')
+    if (
+      filter === 'callbacks'
+        ? !row.callbackIssue
+        : filter !== 'all' && !report?.byFilter[filter].includes(rows.indexOf(row))
+    )
+      setFilter('all')
   }
   function returnToResults() {
     focusRow.current = true
@@ -382,7 +395,7 @@ export function JsapiInspector({ active }: { active: boolean }) {
       () => undefined
     )
     if (!snapshot || !button.isConnected) return
-    if (!jsapiTrace.read().includes(row)) {
+    if (!jsapiTrace.isCurrent(row.id)) {
       setRetired(row.id)
       useApp.getState().showToast(t('trace.expired'))
       return
@@ -404,6 +417,7 @@ export function JsapiInspector({ active }: { active: boolean }) {
   }
   const index = chosen ? rows.indexOf(chosen) : -1
   const hint = report?.hints[index]
+  const callbackNote = report?.callbackNotes?.find(([position]) => position === index)?.[1]
   const fileQuota = hint === 'tempQuota' ? 'temporary' : hint === 'savedQuota' ? 'saved' : undefined
   const updates =
     chosen &&
@@ -487,13 +501,7 @@ export function JsapiInspector({ active }: { active: boolean }) {
     return t(`trace.route.${row.route}` as const) + (row.ruleNumber ? ' #' + row.ruleNumber : '')
   }
   const elapsed = (row: TraceRow) => (row.durationMs === null ? '—' : duration(row.durationMs))
-  const simulated = (row: TraceRow) => !!row.access && row.route === 'fixed' && row.state === 'ok'
-  const status = (row: TraceRow) =>
-    simulated(row)
-      ? t('access.mocked')
-      : row.event && row.state === 'ok'
-        ? t('trace.sent')
-        : t(`trace.state.${row.state}` as const)
+  const status = (row: TraceRow) => t(traceStatus(row))
   const check = chosen?.authCheck
   const notes = report?.authNotes?.filter(([row]) => row === index) ?? []
   const fieldSummary =
@@ -651,6 +659,16 @@ export function JsapiInspector({ active }: { active: boolean }) {
                 {t(`trace.${f}` as const)} <span>{groups[f].length}</span>
               </button>
             ))}
+            {(report?.callbackNotes?.length || filter === 'callbacks') && (
+              <button
+                type="button"
+                data-filter="callbacks"
+                aria-pressed={filter === 'callbacks'}
+                onClick={() => setFilter('callbacks')}
+              >
+                {t('trace.callbacks')} <span>{groups.callbacks.length}</span>
+              </button>
+            )}
             <button
               type="button"
               className="configStatus"
@@ -718,6 +736,15 @@ export function JsapiInspector({ active }: { active: boolean }) {
           >
             <span>{timestamp(row.time, !!context)}</span>
             <code title={row.method}>
+              {row.callbackIssue && (
+                <b
+                  className="traceCallbackFlag"
+                  title={t('trace.callbacks')}
+                  aria-label={t('trace.callbacks')}
+                >
+                  !
+                </b>
+              )}
               {row.event && row.event.count > 1 && <b className="eventCount">×{row.event.count}</b>}
               {row.method}
             </code>
@@ -772,6 +799,7 @@ export function JsapiInspector({ active }: { active: boolean }) {
                 {t(check ? 'trace.authOrder' : chosen.access ? 'access.review' : 'trace.context')} →
               </button>
             )}
+            <ActivityLink source="jsapi" id={chosen.id} at={chosen.time} />
           </div>
           <p>
             {[
@@ -783,6 +811,12 @@ export function JsapiInspector({ active }: { active: boolean }) {
               .filter(Boolean)
               .join(' · ')}
           </p>
+          {callbackNote && (
+            <p className="traceCallback" data-callback={callbackNote}>
+              <strong>{t('trace.callbackTitle')}</strong>{' '}
+              {t(`trace.callback.${callbackNote}` as const)}
+            </p>
+          )}
           {chosen.event ? (
             <>
               <p data-event={chosen.event.name}>

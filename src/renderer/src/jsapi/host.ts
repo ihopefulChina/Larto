@@ -375,6 +375,11 @@ export function attachJsapiHost(webview: WebviewTag): () => void {
       useSimulator.getState().setNavBar({ title: msg.title })
       return
     }
+    if (msg.kind === 'callbackIssue') {
+      if (documentId && msg.documentId === documentId && !useSimulator.getState().closed)
+        jsapiTrace.callback(msg.id, msg.issue)
+      return
+    }
     if (
       msg.kind === 'ruleHit' &&
       documentId &&
@@ -508,7 +513,8 @@ async function handleInvoke(
         vibration,
         contactAtCall(method, msg.contact, platform) ??
           accessAtCall(method, msg.accessInput, platform),
-        msg.signChange
+        msg.signChange,
+        msg.id
       )
   let result: Result
   try {

@@ -682,6 +682,27 @@ input {
   background: color-mix(in srgb, var(--accent) 12%, var(--bg-popover));
   box-shadow: inset 2px 0 var(--accent);
 }
+.historyOnce {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  gap: 8px;
+  padding: 10px 12px;
+  color: var(--command);
+  font-size: 12px;
+  text-align: start;
+  white-space: normal;
+}
+.historyOnce:hover,
+.historyOnce:focus-visible {
+  background: var(--command-bg);
+}
+.historyOnce kbd {
+  flex: none;
+  color: var(--fg-secondary);
+  font: 11px var(--mono);
+}
 .history-empty {
   padding: 20px 12px;
   color: var(--fg-tertiary);
@@ -2349,6 +2370,29 @@ body.ide-resizing * {
   font-size: 13px;
   line-height: 1.6;
 }
+.addressPrivacy {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 9px 12px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--fg);
+  background: color-mix(in srgb, var(--warn) 12%, var(--bg-card));
+  border-radius: var(--radius-sm);
+  white-space: normal;
+}
+.addressPrivacy .linkBtn {
+  color: var(--command);
+  font-weight: 500;
+}
+.history .addressPrivacy {
+  margin: 8px 10px;
+}
+.previewAddress .addressPrivacy {
+  margin-top: 6px;
+}
 .bookmarkFields {
   display: grid;
   gap: 14px;
@@ -2565,6 +2609,19 @@ body.ide-resizing * {
   color: var(--fg);
   background: color-mix(in srgb, var(--warn) 12%, var(--bg-card));
   overflow-wrap: anywhere;
+}
+.previewDelivery {
+  display: grid;
+  gap: 4px;
+  text-align: left;
+  padding: 10px 12px;
+}
+.previewDelivery strong {
+  font: 600 12px/1.4 var(--mono);
+}
+.previewDelivery .linkBtn {
+  justify-self: start;
+  color: var(--command);
 }
 .previewAccount {
   display: flex;
@@ -2830,21 +2887,88 @@ body.ide-resizing * {
 .field textarea.mockRulesEditor[aria-invalid='true'] {
   border-color: var(--danger);
 }
+.mockBatchMode,
+.mockBatchReport > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  align-items: center;
+}
+.mockBatchMode,
+.mockBatchReport {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--fg-secondary);
+}
+.mockBatchReport {
+  padding: 9px 12px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  font-variant-numeric: tabular-nums;
+}
+.mockBatchReport strong {
+  color: var(--fg);
+}
+.mockBatchReport details {
+  margin-top: 4px;
+}
+.mockBatchReport summary {
+  cursor: pointer;
+  color: var(--command);
+}
+.mockBatchReport ol {
+  padding: 0;
+  list-style: none;
+  max-height: 105px;
+  overflow: auto;
+  margin: 6px 0 0;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.mockBatchReport p {
+  margin: 5px 0 0;
+}
+.mockBatchReport .mockLoss,
+#mock-batch [role='alert'] {
+  color: color-mix(in srgb, var(--danger) 76%, var(--fg));
+}
+#mock-batch .mockEditorActions {
+  align-items: center;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+#mock-batch .mockEditorActions span {
+  margin-right: auto;
+}
+#mock-batch .mockRulesEditor {
+  min-height: 130px;
+  height: 172px;
+}
+#mock-batch > label:first-child {
+  max-width: none;
+}
 .mockEditorActions {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
 }
 .mockEdit,
+.mockDuplicate,
+.mockPrefer,
 #add-mock-rule {
   color: var(--command);
   font-size: 12px;
   flex: none;
 }
-.mockEdit:hover:enabled {
+.mockEdit:hover:enabled,
+.mockDuplicate:hover:enabled,
+.mockPrefer:hover:enabled {
   text-decoration: underline;
 }
-.mockEdit:disabled {
+.mockEdit:disabled,
+.mockDuplicate:disabled,
+.mockPrefer:disabled {
   opacity: 0.5;
 }
 #toggle-mock-json {
@@ -2983,16 +3107,48 @@ body.ide-resizing * {
 .mockScope select {
   flex: 1;
 }
-.mockTestOrigin {
-  display: inline-block;
-  max-width: 55%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  vertical-align: middle;
+.mockProbe > select {
+  max-width: 100%;
+  font-size: 12px;
+}
+.mockSteps {
+  font-size: 12px;
+  line-height: 1.5;
   color: var(--fg-secondary);
-  margin-left: 8px;
-  font-size: 11px;
+}
+.mockSteps summary {
+  cursor: pointer;
+  width: fit-content;
+}
+.mockSteps ol {
+  margin: 5px 0;
+  padding: 0;
+  max-height: 164px;
+  overflow: auto;
+  background: var(--bg-input);
+  border-radius: 6px;
+  user-select: text;
+}
+.mockSteps li {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: 8px;
+  padding: 5px 8px;
+  overflow-wrap: anywhere;
+}
+.mockSteps li + li {
+  border-top: 1px solid var(--border);
+}
+.mockSteps [data-step='hit'] {
+  background-color: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: var(--fg);
+}
+.mockSteps strong,
+.mockProbe strong {
+  color: color-mix(in srgb, var(--accent) 72%, var(--fg));
+}
+.mockListener button {
+  flex-shrink: 0;
 }
 .mockMethod .mockSite {
   color: color-mix(in srgb, var(--accent) 50%, var(--fg));
@@ -3041,6 +3197,30 @@ body.ide-resizing * {
 .mockOrder [data-kind='shadowed'] .mockState {
   color: color-mix(in srgb, var(--warn) 72%, var(--fg));
 }
+.mockState {
+  text-align: right;
+  line-height: 1.45;
+  flex: none;
+}
+.mockOutcome,
+.mockReplace {
+  display: block;
+  color: var(--fg-secondary);
+}
+.mockOutcome[data-result='fail'] {
+  color: color-mix(in srgb, var(--danger) 76%, var(--fg));
+}
+.mockReplace {
+  margin-top: 4px;
+}
+.mockPrefer {
+  padding: 4px 6px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--command) 10%, transparent);
+}
+.mockDuplicate {
+  color: var(--fg-secondary);
+}
 .mockMove {
   display: grid;
   place-items: center;
@@ -3073,7 +3253,7 @@ body.ide-resizing * {
   color: var(--fg-secondary);
   user-select: text;
 }
-.mockProbe output[data-kind='badSample'] {
+.mockProbe output[data-invalid='true'] {
   color: var(--danger);
 }
 .mockProbe pre {
@@ -3205,6 +3385,41 @@ body.ide-resizing * {
   display: flex;
   flex-direction: column;
   gap: 18px;
+}
+.settingsRecovery {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px 16px;
+  padding: 5px 14px;
+  border-bottom: 1px solid color-mix(in srgb, var(--warn) 36%, var(--border));
+  background: color-mix(in srgb, var(--warn) 12%, var(--bg-card));
+  font-size: 12px;
+  line-height: 1.45;
+  flex-wrap: wrap;
+}
+.settingsRecovery > span {
+  flex: 1 1 320px;
+  overflow-wrap: anywhere;
+}
+.recoveryActions {
+  display: flex;
+  gap: 8px;
+}
+.recoveryActions .btn:last-child {
+  min-width: 7em;
+}
+.settingsRecovery code {
+  width: 100%;
+  overflow-wrap: anywhere;
+  max-height: 56px;
+  overflow: auto;
+  user-select: text;
+}
+.settingsRecovery .btn {
+  flex: none;
+  font-size: 12px;
+  padding: 4px 9px;
 }
 .settingsStorageWarning {
   display: flex;

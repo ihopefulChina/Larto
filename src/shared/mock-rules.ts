@@ -40,15 +40,33 @@ export interface MockHit {
   ok: boolean
 }
 
-function paramMatches(rule: MockParamRule, params: Record<string, unknown>): boolean {
-  // Legacy empty filters are unconditional in both startup plans and the editor.
-  // JSON objects can shadow toString and fail conversion even for an empty pattern.
-  if (rule.regExp === '') return true
+type FilterFailure = 'missing' | 'mismatch' | 'invalidPattern' | 'unconvertible'
+export type MockStep = {
+  index: number
+} & (
+  | { state: 'disabled' | 'otherSite' | 'hit' | 'notReached' }
+  | { state: FilterFailure; filter: number }
+)
+
+function filterFailure(
+  rule: MockParamRule,
+  params: Record<string, unknown>
+): FilterFailure | undefined {
+  // Legacy empty filters are unconditional, even for objects shadowing toString.
+  if (rule.regExp === '') return
   const value = Object.hasOwn(params, rule.name) ? params[rule.name] : undefined
+  let expression: RegExp
   try {
-    return new RegExp(rule.regExp).test(value === undefined ? '' : String(value))
+    expression = new RegExp(rule.regExp)
   } catch {
-    return false
+    return 'invalidPattern'
+  }
+  try {
+    if (!expression.test(value === undefined ? '' : String(value))) {
+      return value === undefined ? 'missing' : 'mismatch'
+    }
+  } catch {
+    return 'unconvertible'
   }
 }
 
@@ -84,6 +102,8 @@ export interface MockHeader {
   apiName: string
   enable: boolean
   filtered: boolean
+  /** First matching row (one-based) in this snapshot. Never a persistent rule ID. */
+  condition?: number | undefined
 }
 
 export interface MockEdit {
@@ -97,7 +117,9 @@ export interface MockEditPlan {
   hides: number[]
 }
 
-export function mockHeader({ apiName, enable, paramRules, origin }: MockRule): MockHeader {
+type MockSelector = Pick<MockRule, 'apiName' | 'enable' | 'paramRules' | 'origin'>
+
+export function mockHeader({ apiName, enable, paramRules, origin }: MockSelector): MockHeader {
   // An empty JS expression also matches missing parameters.
   return {
     apiName,
@@ -107,19 +129,72 @@ export function mockHeader({ apiName, enable, paramRules, origin }: MockRule): M
   }
 }
 
+// Predicates are ANDed. Order, duplicate clauses and legacy empty filters
+// cannot affect coverage. Never guess whether two different regexes overlap.
+function conditionKey(filters: MockParamRule[]) {
+  const parts = filters
+    .filter((p) => p.regExp !== '')
+    .map((p) => JSON.stringify([p.name, p.regExp]))
+  return JSON.stringify([...new Set(parts)].sort())
+}
+
+export function mockHeaders(rules: readonly MockRule[]): MockHeader[] {
+  const groups = new Map<string, number>()
+  return rules.map((rule, i) => {
+    const header = mockHeader(rule)
+    if (header.filtered) {
+      const key = conditionKey(rule.paramRules)
+      header.condition = groups.get(key) ?? i + 1
+      groups.set(key, header.condition)
+    }
+    return header
+  })
+}
+
+export function mockDraftHeader(rules: readonly MockRule[], rule: MockSelector): MockHeader {
+  const header = mockHeader(rule)
+  if (header.filtered) {
+    const key = conditionKey(rule.paramRules)
+    const at = rules.findIndex((r) => conditionKey(r.paramRules) === key)
+    if (at >= 0) header.condition = at + 1
+  }
+  return header
+}
+
+/** Swap two enabled responses only when the exact same requests select them.
+ * A global rule and a site rule must never trade places with this shortcut. */
+export function canPreferCase(rule: MockRule, first: MockRule) {
+  return (
+    rule.enable &&
+    first.enable &&
+    rule.apiName === first.apiName &&
+    rule.origin === first.origin &&
+    conditionKey(rule.paramRules) === conditionKey(first.paramRules)
+  )
+}
+
+export function preferMockCase(rules: readonly MockRule[], index: number) {
+  const route = planMockRoutes(rules)[index]
+  if (route?.kind !== 'shadowed' || !canPreferCase(rules[index]!, rules[route.by]!)) return
+  const next = rules.slice()
+  next[route.by] = rules[index]!
+  next[index] = rules[route.by]!
+  return next
+}
+
 /** Warnings refer to the row numbers before editing. Do not count rules
  * already blocked by a previous default as newly hidden. */
 export function planMockEdit(rules: readonly MockRule[], edit: MockEdit): MockEditPlan {
   const { draft, index } = edit
-  const headers = rules.map(mockHeader)
-  const firstDefault = headers.findIndex(
+  const headers = mockHeaders(rules)
+  const firstBlocker = headers.findIndex(
     (r) =>
       r.enable &&
-      !r.filtered &&
+      (!r.filtered || (draft.condition !== undefined && r.condition === draft.condition)) &&
       r.apiName === draft.apiName &&
       (r.origin === undefined || r.origin === draft.origin)
   )
-  const at = index ?? (firstDefault === -1 ? rules.length : firstDefault)
+  const at = index ?? (firstBlocker === -1 ? rules.length : firstBlocker)
   const previous = planHeaders(headers)
   headers.splice(at, index === null ? 0 : 1, draft)
   const next = planHeaders(headers)
@@ -134,21 +209,28 @@ export function planMockEdit(rules: readonly MockRule[], edit: MockEdit): MockEd
 }
 
 export function planMockRoutes(rules: readonly MockRule[]): MockRoute[] {
-  return planHeaders(rules.map(mockHeader))
+  return planHeaders(mockHeaders(rules))
 }
 
 /** A site default cannot hide an all-sites rule or a different site's default. */
 function planHeaders(headers: readonly MockHeader[]): MockRoute[] {
-  const defaults = new Map<string, Map<string | undefined, number>>()
-  return headers.map(({ apiName, enable, filtered, origin }, i): MockRoute => {
+  const first = new Map<string, Map<string | undefined, Map<number, number>>>()
+  return headers.map(({ apiName, enable, filtered, origin, condition }, i): MockRoute => {
     if (requiresRealAuth(apiName) || isMockSyncMethod(apiName)) return { kind: 'reserved' }
     if (!enable) return { kind: 'disabled' }
-    const sites = defaults.get(apiName)
-    const by = sites?.get(origin) ?? sites?.get(undefined)
-    if (by !== undefined) return { kind: 'shadowed', by }
-    if (!filtered) {
-      if (sites) sites.set(origin, i)
-      else defaults.set(apiName, new Map([[origin, i]]))
+    const sites = first.get(apiName) ?? new Map<string | undefined, Map<number, number>>()
+    const group = filtered ? condition : 0
+    const at = (site?: string) => {
+      const rows = sites.get(site)
+      return Math.min(rows?.get(0) ?? Infinity, group ? (rows?.get(group) ?? Infinity) : Infinity)
+    }
+    const by = Math.min(at(origin), at())
+    if (by < i) return { kind: 'shadowed', by }
+    if (group !== undefined) {
+      const rows = sites.get(origin) ?? new Map<number, number>()
+      rows.set(group, i)
+      sites.set(origin, rows)
+      first.set(apiName, sites)
     }
     return { kind: 'candidate' }
   })
@@ -159,13 +241,31 @@ export function matchMockRule(
   rules: readonly MockRule[],
   method: string,
   params: Record<string, unknown>,
-  origin?: string
+  origin?: string,
+  // Only the local editor asks for a trace. Never evaluate a skipped filter.
+  trace?: MockStep[]
 ): MockHit | null {
   if (requiresRealAuth(method) || isMockSyncMethod(method)) return null
-  for (const rule of rules) {
-    if (!rule.enable || rule.apiName !== method) continue
-    if (rule.origin !== undefined && rule.origin !== origin) continue
-    if (!rule.paramRules.every((p) => paramMatches(p, params))) continue
+  rulesLoop: for (let index = 0; index < rules.length; index++) {
+    const rule = rules[index]!
+    if (rule.apiName !== method) continue
+    if (!rule.enable || (rule.origin !== undefined && rule.origin !== origin)) {
+      trace?.push({ index, state: !rule.enable ? 'disabled' : 'otherSite' })
+      continue
+    }
+    for (let filter = 0; filter < rule.paramRules.length; filter++) {
+      const state = filterFailure(rule.paramRules[filter]!, params)
+      if (state) {
+        trace?.push({ index, state, filter })
+        continue rulesLoop
+      }
+    }
+    if (trace) {
+      trace.push({ index, state: 'hit' })
+      for (let i = index + 1; i < rules.length; i++) {
+        if (rules[i]!.apiName === method) trace.push({ index: i, state: 'notReached' })
+      }
+    }
     const json = rule.response.data[0]?.json ?? {}
     const ok = rule.response.status !== 'fail'
     return {
@@ -177,11 +277,23 @@ export function matchMockRule(
   return null
 }
 
-/**
- * Tolerant normaliser for rules coming from the settings editor: keeps the
- * official shape, drops malformed entries, fixes defaults. Returns a
- * structural-clone-safe array (plain objects only).
- */
+// A missing filter list is a legacy default. A damaged list cannot be
+// repaired by dropping the broken clauses: that would broaden its match.
+export function validMockFilters(value: unknown): value is MockParamRule[] | undefined {
+  return (
+    value === undefined ||
+    (Array.isArray(value) &&
+      value.every(
+        (p) =>
+          p !== null &&
+          typeof p === 'object' &&
+          typeof p.name === 'string' &&
+          typeof p.regExp === 'string'
+      ))
+  )
+}
+
+/** Normalize one rule at a time. Preserve valid neighbors and the official shape. */
 export function parseMockRules(value: unknown): MockRule[] {
   if (!Array.isArray(value)) return []
   const out: MockRule[] = []
@@ -193,17 +305,10 @@ export function parseMockRules(value: unknown): MockRule[] {
     if (Object.hasOwn(r, 'origin') && !isMockOrigin(origin)) continue
     const apiName = typeof r['apiName'] === 'string' ? r['apiName'].trim() : ''
     if (!apiName || requiresRealAuth(apiName)) continue
-    const paramRules: MockParamRule[] = Array.isArray(r['paramRules'])
-      ? r['paramRules']
-          .map((p) => {
-            const pr = (p ?? {}) as Record<string, unknown>
-            return {
-              name: typeof pr['name'] === 'string' ? pr['name'] : '',
-              regExp: typeof pr['regExp'] === 'string' ? pr['regExp'] : ''
-            }
-          })
-          .filter((p) => p.name || p.regExp)
-      : []
+    if (!validMockFilters(r.paramRules)) continue
+    const paramRules = (r.paramRules ?? [])
+      .filter((p) => p.name || p.regExp)
+      .map(({ name, regExp }) => ({ name, regExp }))
     const rawResponse = (r['response'] ?? {}) as Record<string, unknown>
     const status = rawResponse['status'] === 'fail' ? 'fail' : 'success'
     const data: MockResponse['data'] = Array.isArray(rawResponse['data'])

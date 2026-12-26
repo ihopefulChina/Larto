@@ -318,6 +318,14 @@ async function run() {
   const bare = base.slice('http://'.length) + '/orders'
   assert.deepEqual(await tool('navigate', { url: bare }), { ok: true, url: 'http://' + bare })
   await loaded('http://' + bare)
+  const callback = base + '/orders#/account?code=local-marker&state=test'
+  const callbackLink = 'opdev://open?url=' + encodeURIComponent(callback)
+  await until(async () => (await settings()).lastUrl === 'http://' + bare, 'MCP recent address')
+  const remembered = (await settings()).urlHistory
+  assert.deepEqual(await tool('navigate', { url: callbackLink }), { ok: true, url: callback })
+  await loaded(callback)
+  assert.deepEqual((await settings()).urlHistory, remembered)
+  assert.equal((await settings()).lastUrl, 'http://' + bare)
   console.log('mcp-address-verified')
 
   const restricted = 'http://127.0.0.1:6000/demo?private=one#tab'

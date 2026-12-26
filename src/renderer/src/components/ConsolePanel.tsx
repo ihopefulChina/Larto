@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ConsoleLevel, ConsoleLine, ConsoleReport, ConsoleStatus } from '@shared/page-console'
+import { ActivityLink } from './ActivityPanel'
 import { invoke, on } from '@/lib/bridge'
 import { mergeConsoleChanges } from '@shared/page-console'
 import { useApp, useT } from '@/store/app'
@@ -459,6 +460,7 @@ export function ConsolePanel({
             <button type="button" onClick={() => void copy(focus.row)}>
               {t('console.copy')}
             </button>
+            <ActivityLink source="console" id={focus.row.id} at={focus.row.ts} />
           </div>
           {!context && (focus.occurrences.length > 1 || query.trim() || filter !== 'all') && (
             <div className="consoleNavigation">

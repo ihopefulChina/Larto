@@ -722,6 +722,57 @@ it('retains the location override on network rollback failure and recovers a los
   }
 })
 
+it('retires pending PC and LAN previews across same-document round trips and identity changes', async () => {
+  const host = {} as WebContents
+  const page = 'https://example.org/preview'
+  let url = page
+  let loading = false
+  const guest = Object.assign(new EventEmitter(), {
+    id: 719,
+    hostWebContents: host,
+    isDestroyed: () => false,
+    isLoadingMainFrame: () => loading,
+    isLoading: () => loading,
+    getType: () => 'webview',
+    getTitle: () => '',
+    getURL: () => url,
+    navigationHistory: { getActiveIndex: () => 0, canGoBack: () => false },
+    debugger: Object.assign(new EventEmitter(), {
+      isAttached: () => true,
+      sendCommand: vi.fn(async () => undefined)
+    })
+  })
+  fromId.mockReturnValue(guest)
+  await guestManager.attach(guest.id)
+  try {
+    guest.emit('did-navigate', {}, page)
+    guestManager.registerDocument('preview')
+    const pending = guestManager.previewGuard(page)
+    guest.emit('did-navigate-in-page', {}, page + '#child', false)
+    guest.emit('did-navigate-in-page', {}, page, true)
+    expect(pending()).toBe(true)
+    url = page + '#different'
+    guest.emit('did-navigate-in-page', {}, url, true)
+    url = page
+    guest.emit('did-navigate-in-page', {}, url, true)
+    expect(guestManager.isCurrentDocument(host, guest.id, 'preview')).toBe(true)
+    expect(pending()).toBe(false)
+    const retry = guestManager.previewGuard(page)
+    expect(retry()).toBe(true)
+    guestManager.identityChanged()
+    expect(retry()).toBe(false)
+    const fresh = guestManager.previewGuard(page)
+    loading = true
+    expect(fresh()).toBe(false)
+    loading = false
+    guestManager.closeDocument(host, 'preview')
+    expect(fresh()).toBe(false)
+    expect(guestManager.previewGuard(page)()).toBe(false)
+  } finally {
+    guest.emit('destroyed')
+  }
+})
+
 it('cancels a queued reload when a closed page changes its address before dispatch', async () => {
   const host = {} as WebContents
   const guest = Object.assign(new EventEmitter(), {

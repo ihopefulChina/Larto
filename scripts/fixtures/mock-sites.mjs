@@ -77,6 +77,15 @@ export async function verifyMockSites({ guest, shell, page, until }) {
       () => shell("document.querySelector('.ruleEditor output')?.textContent.includes('#2')"),
       'draft origin and row'
     )
+    await select('rule-test-origin', b)
+    await until(() => shell("!document.querySelector('.ruleEditor output')"), 'retire draft result')
+    await click('.ruleEditor .mockProbe button')
+    await until(
+      () =>
+        shell("!!document.querySelector('.ruleEditor [data-step=notReached][data-draft=true]')"),
+      'earlier rule wins on B'
+    )
+    assert.equal(await shell("document.querySelector('#rule-origin').value"), a)
     await click('#rule-save')
     await until(async () => (await read())[1]?.origin === a, 'save pinned site')
     await until(
@@ -98,6 +107,13 @@ export async function verifyMockSites({ guest, shell, page, until }) {
     )
     const saved = await read()
     await save([saved[1]])
+    await until(
+      () =>
+        shell(
+          "document.querySelectorAll('.mockOrder li').length===1 && !document.querySelector('.mockSteps') && !!document.querySelector('webview')"
+        ),
+      'retire old row numbers before rendering the shorter list'
+    )
     await until(async () => (await page(call)) === 'live', 'empty hot update on B')
     await guest.loadURL(a + '/again')
     assert.equal(await page('window.first'), 'Service A')

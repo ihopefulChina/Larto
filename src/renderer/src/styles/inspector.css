@@ -314,6 +314,32 @@
 .tracePanel .traceEventLink:hover {
   text-decoration: underline;
 }
+.traceCallbackFlag {
+  display: inline-block;
+  width: 14px;
+  line-height: 14px;
+  border-radius: 50%;
+  text-align: center;
+  font-weight: 700;
+  color: var(--trace-waiting);
+  background: color-mix(in srgb, currentColor 14%, transparent);
+  margin-right: 6px;
+}
+.traceFilters [data-filter='callbacks']:not([aria-pressed='true']) {
+  color: var(--trace-waiting);
+}
+.traceDetail p.traceCallback {
+  padding: 7px 9px;
+  color: var(--fg);
+  border-left: 3px solid var(--trace-waiting);
+  background: color-mix(in srgb, var(--trace-waiting) 8%, transparent);
+  border-radius: 2px;
+  overflow-wrap: anywhere;
+}
+.traceCallback strong {
+  color: var(--trace-waiting);
+  margin-right: 4px;
+}
 .traceLine .eventCount {
   color: var(--command);
   font-variant-numeric: tabular-nums;

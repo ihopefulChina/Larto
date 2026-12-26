@@ -16,9 +16,28 @@ pub(super) fn dispatch(
     let dir = profile_dir(profile)?;
     let result = match method {
         "settings.load" if params.is_empty() => {
-            load(dir, "settings.json").map(|contents| json!({ "contents": contents }))
+            let path = dir.join("settings.json");
+            match fs::symlink_metadata(&path) {
+                Ok(meta) if meta.is_file() => {
+                    fs::read_to_string(path).map(|contents| json!({"contents":contents}))
+                }
+                Ok(_) => Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "settings is not a regular file",
+                )),
+                Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(json!({"contents":null})),
+                Err(err) => Err(err),
+            }
         }
-        "settings.save" if params.len() == 1 => {
+        "settings.save" | "settings.save_checked" => {
+            let expected = match (method, params.len(), params.get("expected")) {
+                ("settings.save", 1, None) => None,
+                ("settings.save_checked", 2, Some(Value::Null)) => Some(None),
+                ("settings.save_checked", 2, Some(Value::String(text))) => {
+                    Some(Some(text.as_bytes()))
+                }
+                _ => return Err(DispatchError::invalid_params("invalid settings revision")),
+            };
             let contents = required_string(params, "contents")?;
             if !matches!(
                 serde_json::from_str::<Value>(contents),
@@ -28,7 +47,28 @@ pub(super) fn dispatch(
                     "expected a settings JSON object",
                 ));
             }
-            save(dir, "settings.json", contents).map(|()| json!({ "ok": true }))
+            write_checked(dir, "settings.json", contents, |path| {
+                let Some(expected) = expected else {
+                    return Ok(true);
+                };
+                match fs::symlink_metadata(path) {
+                    Ok(meta) if meta.file_type().is_symlink() => Ok(false),
+                    Ok(meta) if !meta.is_file() => Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "settings is not a regular file",
+                    )),
+                    Ok(_) => fs::read(path).map(|current| Some(current.as_slice()) == expected),
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(expected.is_none()),
+                    Err(err) => Err(err),
+                }
+            })
+            .map(|written| {
+                if written {
+                    json!({"ok":true})
+                } else {
+                    json!({"changed":true})
+                }
+            })
         }
         "logs.append" if params.len() == 1 => {
             let line = required_string(params, "line")?;
@@ -69,6 +109,15 @@ pub(super) fn load(dir: &Path, name: &str) -> io::Result<Option<String>> {
 }
 
 pub(super) fn save(dir: &Path, name: &str, contents: &str) -> io::Result<()> {
+    write_checked(dir, name, contents, |_| Ok(true)).map(|_| ())
+}
+
+fn write_checked(
+    dir: &Path,
+    name: &str,
+    contents: &str,
+    unchanged: impl FnOnce(&Path) -> io::Result<bool>,
+) -> io::Result<bool> {
     fs::create_dir_all(dir)?;
     let tmp = dir.join(format!("{name}.{}.tmp", std::process::id()));
     let mut options = OpenOptions::new();
@@ -83,8 +132,16 @@ pub(super) fn save(dir: &Path, name: &str, contents: &str) -> io::Result<()> {
         .write_all(contents.as_bytes())
         .and_then(|()| file.sync_all());
     drop(file);
-    let result = result.and_then(|()| fs::rename(&tmp, dir.join(name)));
-    if result.is_err() {
+    // Compare after syncing the candidate to minimize the interval before rename.
+    let path = dir.join(name);
+    let result = result.and_then(|()| {
+        if !unchanged(&path)? {
+            return Ok(false);
+        }
+        fs::rename(&tmp, &path)?;
+        Ok(true)
+    });
+    if !matches!(result, Ok(true)) {
         let _ = fs::remove_file(&tmp);
     }
     result
@@ -494,6 +551,54 @@ mod tests {
             true
         );
         assert_eq!(fs::read_to_string(other).unwrap(), contents);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn settings_does_not_follow_links_or_treat_a_dangling_link_as_missing() {
+        let dir = Profile::new();
+        let target = dir.0.join("other");
+        std::os::unix::fs::symlink(&target, dir.0.join("settings.json")).unwrap();
+        assert_eq!(dir.rpc("settings.load", json!({}))["error"]["code"], -32002);
+        fs::write(&target, "{}").unwrap();
+        assert_eq!(dir.rpc("settings.load", json!({}))["error"]["code"], -32002);
+        assert_eq!(
+            dir.rpc(
+                "settings.save_checked",
+                json!({"contents":"{ }","expected":"{}"})
+            )["result"]["changed"],
+            true
+        );
+        assert_eq!(fs::read_to_string(target).unwrap(), "{}");
+    }
+
+    #[test]
+    fn settings_checked_write_keeps_new_or_changed_documents() {
+        let dir = Profile::new();
+        let path = dir.0.join("settings.json");
+        let save = |expected: Value| {
+            dir.rpc(
+                "settings.save_checked",
+                json!({"contents":"{}","expected":expected}),
+            )
+        };
+        assert_eq!(save(Value::Null)["result"], json!({"ok":true}));
+        assert_eq!(save(Value::Null)["result"], json!({"changed":true}));
+        for changed in ["{", "{ }", "\u{feff}{}", "{\"version\":2}"] {
+            fs::write(&path, changed).unwrap();
+            assert_eq!(save(json!("{}"))["result"], json!({"changed":true}));
+            assert_eq!(fs::read_to_string(&path).unwrap(), changed);
+            assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
+        }
+        assert_eq!(save(json!("{\"version\":2}"))["result"], json!({"ok":true}));
+        fs::remove_file(&path).unwrap();
+        assert_eq!(save(json!("{}"))["result"], json!({"changed":true}));
+        assert_eq!(save(json!(true))["error"]["code"], -32602);
+        assert_eq!(
+            dir.rpc("settings.save_checked", json!({"contents":"{}"}))["error"]["code"],
+            -32602
+        );
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
     }
 
     #[test]

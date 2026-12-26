@@ -3,6 +3,7 @@ import { EventEmitter } from 'node:events'
 import {
   closeSync,
   fsyncSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -15,6 +16,8 @@ import { isDeepStrictEqual } from 'node:util'
 import {
   addressKey,
   canRemember,
+  canRecordHistory,
+  startupAddress,
   normalizeHistory,
   planAddressEdit,
   type AddressEdit,
@@ -33,10 +36,32 @@ import {
 } from '@shared/settings'
 import { SettingsSchema } from './settings-schema'
 import { createLogger } from './logger'
-import type { RustSettingsFile, RustSidecarClient } from './rust-sidecar'
+import { SettingsFileChanged, type RustSettingsFile, type RustSidecarClient } from './rust-sidecar'
+import type { SettingsCheck, SettingsIssue } from '@shared/ipc'
 
 const log = createLogger('store')
 type SettingsFile = Pick<RustSettingsFile, 'load' | 'save'>
+
+// During explicit recovery the schema may add defaults, but not silently lose a
+// user value. Use an iterative walk because a Mock response can be deeply nested.
+function retainsSettings(original: unknown, normalized: unknown): boolean {
+  const pending: [unknown, unknown][] = [[original, normalized]]
+  while (pending.length) {
+    const [before, after] = pending.pop()!
+    if (typeof before === 'number' && !Number.isFinite(before)) return false
+    if (!before || typeof before !== 'object') {
+      if (before !== after) return false
+      continue
+    }
+    if (!after || typeof after !== 'object' || Array.isArray(before) !== Array.isArray(after))
+      return false
+    for (const [key, value] of Object.entries(before)) {
+      if (!Object.hasOwn(after, key)) return false
+      pending.push([value, (after as Record<string, unknown>)[key]])
+    }
+  }
+  return true
+}
 
 /**
  * Minimal JSON file store with atomic writes and schema validation.
@@ -45,6 +70,15 @@ type SettingsFile = Pick<RustSettingsFile, 'load' | 'save'>
 export class JsonStore<T> {
   private value: T
   readonly discardedKeys = new Set<string>()
+  private baseline: string | null = null
+  private issue: SettingsIssue | null = null
+  private checked: string | undefined
+  get memoryOnly() {
+    return this.issue !== null
+  }
+  get problem() {
+    return this.issue
+  }
 
   constructor(
     private readonly file: string,
@@ -55,15 +89,74 @@ export class JsonStore<T> {
     this.value = this.read()
   }
 
-  private read(): T {
-    let raw: unknown = {}
+  private inspect():
+    | { status: 'ready'; text: string; raw: object }
+    | { status: Exclude<SettingsCheck, 'ready' | 'incompatible'> } {
+    let text: string
     try {
+      // An older sidecar can mistake a dangling link for a fresh installation.
+      const stat = lstatSync(this.file, { throwIfNoEntry: false })
+      if (stat && !stat.isFile()) return { status: 'unavailable' }
       const contents = this.settingsFile?.load()
-      if (contents !== null) raw = JSON.parse(contents ?? readFileSync(this.file, 'utf8'))
+      if (contents === null) return { status: stat ? 'unavailable' : 'missing' }
+      text =
+        contents ??
+        new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(readFileSync(this.file))
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT')
-        log.warn(`unreadable ${this.file}`, (err as NodeJS.ErrnoException).code ?? 'invalid JSON')
+      const code = (err as NodeJS.ErrnoException).code
+      return {
+        status:
+          code === 'ENOENT'
+            ? 'missing'
+            : code === 'ERR_ENCODING_INVALID_ENCODED_DATA'
+              ? 'invalid'
+              : 'unavailable'
+      }
     }
+    try {
+      const raw: unknown = JSON.parse(text.replace(/^\uFEFF/, ''))
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { status: 'invalid' }
+      if ('version' in raw && raw.version !== 1) return { status: 'version' }
+      return { status: 'ready', text, raw }
+    } catch {
+      return { status: 'invalid' }
+    }
+  }
+
+  // A recovery check never changes the running session or authorizes a write.
+  checkFile(): SettingsCheck {
+    this.checked = undefined
+    const result = this.inspect()
+    if (result.status !== 'ready') return result.status
+    const parsed = this.schema.safeParse(result.raw)
+    if (!parsed.success) return 'invalid'
+    // On disk site-scoped Mock rules have a wrapper for older desktop readers.
+    if (
+      !retainsSettings(result.raw, this.forDisk(parsed.data)) &&
+      !retainsSettings(result.raw, parsed.data)
+    )
+      return 'incompatible'
+    this.checked = result.text
+    return 'ready'
+  }
+
+  canRestart(): boolean {
+    if (!this.memoryOnly || this.checked === undefined) return false
+    const result = this.inspect()
+    return result.status === 'ready' && result.text === this.checked
+  }
+
+  private read(): T {
+    const inspected = this.inspect()
+    if (inspected.status !== 'ready') {
+      if (inspected.status !== 'missing') {
+        this.issue = inspected.status
+        log.warn('settings recovery', this.issue)
+      }
+      return this.schema.parse({})
+    }
+    const { raw, text } = inspected
+    this.baseline = text
     let result = this.schema.safeParse(raw)
     if (result.success) return result.data
     log.warn(
@@ -87,6 +180,7 @@ export class JsonStore<T> {
       }
       if (result.success) return result.data
     }
+    this.issue = 'invalid'
     return this.schema.parse({})
   }
 
@@ -96,14 +190,25 @@ export class JsonStore<T> {
 
   set(next: T): void {
     const validated = this.schema.parse(next)
-    const contents = JSON.stringify(this.forDisk(validated), null, 2)
-    if (!this.settingsFile?.save(contents)) writeProfileJson(this.file, contents)
+    if (!this.memoryOnly) {
+      const contents = JSON.stringify(this.forDisk(validated), null, 2)
+      try {
+        if (!this.settingsFile?.save(contents, this.baseline))
+          writeProfileJson(this.file, contents, this.baseline)
+        this.baseline = contents
+      } catch (err) {
+        if (!(err instanceof SettingsFileChanged)) throw err
+        this.issue = 'changed'
+        this.baseline = null
+        log.warn('settings changed on disk, further edits stay in memory')
+      }
+    }
     this.value = validated
   }
 }
 
 /** Same-directory replacement, with no interval in which a partial file can be read. */
-export function writeProfileJson(file: string, contents: string): void {
+export function writeProfileJson(file: string, contents: string, expected?: string | null): void {
   mkdirSync(dirname(file), { recursive: true })
   const tmp = `${file}.${randomUUID()}.tmp`
   const fd = openSync(tmp, 'wx', 0o600)
@@ -113,6 +218,18 @@ export function writeProfileJson(file: string, contents: string): void {
       fsyncSync(fd)
     } finally {
       closeSync(fd)
+    }
+    if (expected !== undefined) {
+      const stat = lstatSync(file, { throwIfNoEntry: false })
+      if (stat && !stat.isFile() && !stat.isSymbolicLink())
+        throw new Error('settings is not a regular file')
+      if (
+        stat?.isSymbolicLink() ||
+        (stat
+          ? expected === null || !readFileSync(file).equals(Buffer.from(expected))
+          : expected !== null)
+      )
+        throw new SettingsFileChanged()
     }
     renameSync(tmp, file)
   } catch (err) {
@@ -126,11 +243,14 @@ export function writeProfileJson(file: string, contents: string): void {
 }
 
 export interface SettingsStoreEvents {
+  conflict: []
   change: [settings: Settings, changedKeys: (keyof Settings)[], reason?: 'fit']
 }
 
 export class SettingsStore extends EventEmitter<SettingsStoreEvents> {
   private readonly store: JsonStore<Settings>
+  /** Fixed at startup. A later conflict must never replace a running session. */
+  readonly isolated: boolean
   private historyQueue = Promise.resolve()
   private revision = 0
   private clearedThrough = 0
@@ -181,6 +301,31 @@ export class SettingsStore extends EventEmitter<SettingsStoreEvents> {
       // downgrading cannot turn a site-specific rule into a global one.
       mockRules: value.mockRules.map((rule) => (rule.origin ? { siteRule: rule } : rule))
     }))
+    this.isolated = this.store.memoryOnly
+    if (this.isolated) {
+      const defaults = this.store.get()
+      this.store.set({
+        ...defaults,
+        mcp: { ...defaults.mcp, enabled: false },
+        autoCheckUpdates: false
+      })
+    }
+  }
+
+  get issue() {
+    return this.store.problem
+  }
+  checkFile() {
+    return this.store.checkFile()
+  }
+  canRestart() {
+    return this.store.canRestart()
+  }
+
+  private commit(next: Settings) {
+    const wasProtected = this.memoryOnly
+    this.store.set(next)
+    if (!wasProtected && this.memoryOnly) this.emit('conflict')
   }
 
   get(): Settings {
@@ -189,6 +334,10 @@ export class SettingsStore extends EventEmitter<SettingsStoreEvents> {
 
   get discardedProxy(): boolean {
     return this.store.discardedKeys.has('proxy')
+  }
+
+  get memoryOnly(): boolean {
+    return this.store.memoryOnly
   }
 
   get displayZoom(): number {
@@ -227,7 +376,7 @@ export class SettingsStore extends EventEmitter<SettingsStoreEvents> {
     const manual = ZOOM_LEVELS.includes(zoom)
     // A single fit exits continuous mode even when the numbers happen to match.
     const next = { ...saved, autoFit: false, zoom: manual ? zoom : saved.zoom }
-    if (saved.autoFit || saved.zoom !== next.zoom) this.store.set(next)
+    if (saved.autoFit || saved.zoom !== next.zoom) this.commit(next)
     this.liveZoom = undefined
     this.fitted = manual ? undefined : { ...next, zoom }
     this.emit('change', this.get(), saved.autoFit ? ['zoom', 'autoFit'] : ['zoom'], 'fit')
@@ -251,7 +400,7 @@ export class SettingsStore extends EventEmitter<SettingsStoreEvents> {
           JSON.stringify(next.customDevices.find((d) => d.id === next.deviceId)))
     if (reset || changed.includes('simulatorColumnWidth') || changed.includes('showDevTools'))
       this.fitRevision++
-    if (changed.length) this.store.set(next)
+    if (changed.length) this.commit(next)
     if (reset) this.liveZoom = undefined
     if (this.fitted && reset) {
       this.fitted = undefined
@@ -327,7 +476,7 @@ export class SettingsStore extends EventEmitter<SettingsStoreEvents> {
       if (url !== null && (typeof url !== 'string' || !url || url.length > MAX_URL_LENGTH))
         throw new Error('invalid history URL')
       const { urlHistory, lastUrl } = this.get()
-      if (url !== null && !canRemember(url)) return urlHistory
+      if (url !== null && !canRecordHistory(url)) return urlHistory
       const settings = { urlHistory, lastUrl }
       const reply =
         url === null
@@ -337,17 +486,19 @@ export class SettingsStore extends EventEmitter<SettingsStoreEvents> {
             })
           : await this.client?.tryRequest<Settings>('settings.push_history', { settings, url })
       const expected = url === null ? [] : this.nextHistory(url)
+      const restore = url === null ? '' : startupAddress(url)
       const next =
-        reply && reply.lastUrl === (url ?? '') && isDeepStrictEqual(reply.urlHistory, expected)
+        reply && reply.lastUrl === restore && isDeepStrictEqual(reply.urlHistory, expected)
           ? reply.urlHistory
           : expected
-      return this.patch({ urlHistory: next, lastUrl: url ?? '' }).urlHistory
+      return this.patch({ urlHistory: next, lastUrl: restore }).urlHistory
     })
   }
 
   pushHistory(url: string): string[] {
-    if (!url || url.length > MAX_URL_LENGTH || !canRemember(url)) return this.get().urlHistory
-    return this.patch({ urlHistory: this.nextHistory(url), lastUrl: url }).urlHistory
+    if (!url || url.length > MAX_URL_LENGTH || !canRecordHistory(url)) return this.get().urlHistory
+    return this.patch({ urlHistory: this.nextHistory(url), lastUrl: startupAddress(url) })
+      .urlHistory
   }
 
   clearHistory(): string[] {

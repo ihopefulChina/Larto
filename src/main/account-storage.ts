@@ -90,6 +90,23 @@ export function hasSecureAccountStorage(platform: NodeJS.Platform = process.plat
   }
 }
 
+function validateAccount(account: AccountInfo) {
+  if (!AccountSchema.safeParse(account).success) throw new Error('inconsistent account metadata')
+}
+
+export type AccountPersistence = Pick<AccountStorage, 'restore' | 'save' | 'clear'>
+
+// When the environment configuration is unknown, never open or clear the regular account file.
+// Explicit logins still go through the normal passport flow and stay in AccountService.
+export const temporaryAccountStorage: AccountPersistence = {
+  restore: () => null,
+  save(account) {
+    validateAccount(account)
+    return undefined
+  },
+  clear: () => undefined
+}
+
 /** The account pipe receives v1 metadata and sealed cookie fields only. */
 export class AccountStorage extends RustProfileFile {
   protected readonly kind = 'account'
@@ -155,7 +172,7 @@ export class AccountStorage extends RustProfileFile {
   save(account: AccountInfo, secrets: Secrets): AccountSaveIssue | undefined {
     // A bad profile is not a keyring failure. Reject it before any write,
     // including the clearing write made when credentials cannot be protected.
-    if (!AccountSchema.safeParse(account).success) throw new Error('inconsistent account metadata')
+    validateAccount(account)
     if (!hasSecureAccountStorage()) {
       if (!this.warnedMemoryOnly) {
         this.warnedMemoryOnly = true

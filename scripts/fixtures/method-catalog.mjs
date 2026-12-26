@@ -292,6 +292,38 @@ export async function verifyMethodCatalog({
     await click('.sdkMapping button')
     await match('#rule-re-0')
     assert.equal(await shell("document.querySelector('#rule-re-0').value"), '^true$')
+    await input('#rule-method', 'tt.stopAccelerometer')
+    await click('.sdkMapping button')
+    assert.equal(await shell("document.querySelector('#rule-re-0').value"), '^false$')
+    assert.deepEqual(await shell("JSON.parse(document.querySelector('#rule-sample').value)"), {
+      enable: false
+    })
+    await input('#rule-re-0', '^custom$')
+    await input('#rule-method', 'tt.startAccelerometer')
+    await match('.mockReplace')
+    assert.equal(await shell("document.querySelector('#rule-re-0').value"), '^custom$')
+    await click('.sdkMapping button')
+    assert.equal(await shell("document.querySelector('#rule-re-0').value"), '^true$')
+    await input('#rule-method', 'tt.showLoading')
+    await click('.sdkMapping button')
+    assert.equal(await shell("document.querySelector('#rule-key-0').value"), 'icon')
+    assert.deepEqual(await shell("JSON.parse(document.querySelector('#rule-sample').value)"), {
+      icon: 'loading'
+    })
+    await click('#add-condition')
+    await input('#rule-key-1', 'page')
+    await input('#rule-re-1', '^home$')
+    await input('#rule-sample', '{"icon":"loading","page":"home"}')
+    await input('#rule-method', 'tt.offLocationChange')
+    await match('.ruleEditor .mockListener button')
+    await click('.ruleEditor .mockListener button')
+    assert.deepEqual(
+      await shell(
+        "['rule-method','rule-key-0','rule-re-0','rule-key-1','rule-sample'].map(id=>document.getElementById(id)?.value??null)"
+      ),
+      ['startLocationUpdate', 'page', '^home$', null, '{"page":"home"}']
+    )
+
     await dismiss()
     await match('#rule-confirm')
     await click('#rule-confirm')
@@ -330,6 +362,18 @@ export async function verifyMethodCatalog({
     await checkMatch(2)
     await click('.sdkMapping button')
     await checkMatch(1)
+    await settings({ mockRules: [pair[1]] })
+    await match('.sdkMapping[data-literal=false]')
+    await checkMatch(2)
+    await settings({ mockRules: pair })
+    await match('.mockOrder li:nth-child(2)')
+    await input('#mock-method', 'tt.onAccelerometerChange')
+    await match('.mockProbe .mockListener button')
+    await match('.mockProbe button[type=submit]:disabled')
+    await click('.mockProbe .mockListener button')
+    assert.equal(await shell("document.querySelector('#mock-method').value"), 'enableAccelerometer')
+    await input('#mock-method', '  ' + literal + '  ')
+    await match('.sdkMapping button')
     await input('#mock-method', '')
     await input('#mock-method', literal)
     await checkMatch(2)
@@ -339,6 +383,7 @@ export async function verifyMethodCatalog({
       "window.larto.invoke('settings:get').then(s=>s.mockRules.map(r=>r.apiName))"
     )
     assert.deepEqual(stored, [literal, name])
+    console.log('mock-probe-verified', source)
     console.log('legacy-catalog-verified', source)
   } finally {
     await settings({ mockRules: before })

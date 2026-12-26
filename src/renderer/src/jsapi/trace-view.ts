@@ -3,6 +3,14 @@ import { type TraceFilter, type TraceReport } from '@shared/jsapi-diagnostics'
 import { accessTargets, contactTarget } from './method-search'
 import type { TraceRow } from './trace'
 
+export const simulated = (row: TraceRow) =>
+  !!row.access && row.route === 'fixed' && row.state === 'ok'
+export function traceStatus(row: TraceRow) {
+  if (simulated(row)) return 'access.mocked'
+  if (row.event && row.state === 'ok') return 'trace.sent'
+  return `trace.state.${row.state}` as const
+}
+
 export type CatalogFocus = 'method' | 'event'
 export interface TraceContext {
   // The row that opened this view can leave the ring before the selected row.
@@ -10,7 +18,7 @@ export interface TraceContext {
   mode: 'all' | 'auth' | 'access'
 }
 interface Options {
-  filter: TraceFilter
+  filter: TraceFilter | 'callbacks'
   query: string
   origin: CatalogFocus | undefined
   selected: number | undefined
@@ -21,7 +29,7 @@ interface Options {
  * boundaries in the shell. Search never causes another diagnostics RPC. */
 export function traceView(
   rows: TraceRow[],
-  report: Pick<TraceReport, 'byFilter' | 'accessReview'> | undefined,
+  report: Pick<TraceReport, 'byFilter' | 'accessReview' | 'callbackNotes'> | undefined,
   entries: MethodEntry[],
   { query, filter, origin, selected, context }: Options
 ) {
@@ -53,6 +61,7 @@ export function traceView(
     all: rows.filter((_, i) => matches[i]),
     access: (report?.accessReview ?? []).filter((i) => matches[i]).map((i) => rows[i]!),
     failed: group('failed'),
+    callbacks: (report?.callbackNotes ?? []).filter(([i]) => matches[i]).map(([i]) => rows[i]!),
     auth: group('auth'),
     mocked: group('mocked'),
     pages: group('pages'),

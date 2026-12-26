@@ -1,0 +1,280 @@
+.activityOriginal:not([hidden]) {
+  display: contents;
+}
+.activityLink,
+.consoleDetail button.activityLink {
+  color: var(--command);
+  margin-left: 2px;
+  white-space: nowrap;
+  font-weight: 500;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.activityLink:hover {
+  text-decoration: underline;
+}
+.activityPanel {
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+  font-size: 12px;
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+  --issue: color-mix(in srgb, var(--danger) 75%, var(--fg));
+}
+.networkPanel .activityPanel {
+  height: min(70vh, 600px);
+}
+.activityPanel button,
+.activityHead select {
+  border-radius: 4px;
+  color: var(--fg-secondary);
+  padding: 4px 7px;
+  font-size: 12px;
+}
+.activityPanel button:hover,
+.activityRow:hover {
+  background: var(--bg-hover);
+  color: var(--fg);
+}
+.activityPanel button[aria-pressed='true'] {
+  color: var(--command);
+  background: var(--command-bg);
+}
+.activityHead,
+.activityAnchor,
+.activityFilters,
+.activityDetail > div {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.activityHead,
+.activityAnchor,
+.activityFilters,
+.activityFoot {
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+}
+.activityHead {
+  background: var(--strip);
+}
+.activityHead strong {
+  font-size: 13px;
+}
+.activityHead span,
+.activityFoot {
+  color: var(--fg-secondary);
+  font-size: 11px;
+}
+.activityHead select {
+  margin-left: auto;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  color: var(--fg);
+}
+.activityHead .activityBack {
+  display: flex;
+  align-items: center;
+  padding: 5px;
+}
+.activityBack svg {
+  width: 15px;
+  height: 15px;
+}
+.activityAnchor {
+  padding-block: 9px;
+}
+.activityAnchor strong,
+.activityRow time,
+.activityDetail time {
+  font: 11px var(--mono);
+}
+.activityAnchor strong {
+  color: var(--command);
+  font-weight: 600;
+}
+.activityAnchor code,
+.activityRow code,
+.activityRow b,
+.activityRow time {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.activityAnchor code {
+  flex: 1 1 104px;
+  min-width: 0;
+  font: 600 12px var(--mono);
+  user-select: text;
+}
+.activityAnchor .activityReset,
+.activityDetail .activityPivot {
+  color: var(--command);
+  margin-left: auto;
+}
+.activityFilters {
+  gap: 3px;
+}
+.activityFilters b {
+  font: 11px var(--mono);
+}
+.activityFilters button[data-filter='problems']:not([aria-pressed='true']) b,
+.activityDetail b {
+  color: var(--issue);
+}
+.activityList {
+  flex: 1;
+  min-height: 92px;
+  overflow: auto;
+  outline-offset: -2px;
+}
+.activityRow {
+  display: grid;
+  grid-template-columns: 80px 50px minmax(0, 1fr) minmax(76px, 24%) 78px;
+  gap: 8px;
+  padding: 0 10px;
+  align-items: center;
+  cursor: pointer;
+  line-height: 30px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 62%, transparent);
+  --kind: var(--fg-secondary);
+}
+.activityRow[data-kind='network'] {
+  --kind: color-mix(in srgb, var(--accent) 72%, var(--fg));
+}
+.activityRow[data-kind='jsapi'] {
+  --kind: color-mix(in srgb, #9867d8 78%, var(--fg));
+}
+.activityRow[aria-selected='true'] {
+  background: var(--command-bg);
+}
+.activityRow[data-anchor] {
+  box-shadow: inset 3px 0 var(--command);
+}
+.activityRow time,
+.activityRow b {
+  text-align: right;
+  color: var(--fg-secondary);
+}
+.activityRow b {
+  font-size: 11px;
+  font-weight: 500;
+}
+.activityRow[data-problem] b {
+  color: var(--issue);
+  font-weight: 600;
+}
+.activityRow > span {
+  color: var(--kind);
+  font-size: 11px;
+  font-weight: 600;
+}
+.activityRow code {
+  font: 12px var(--mono);
+}
+.activityTrack {
+  position: relative;
+  height: 100%;
+  background: linear-gradient(
+    to right,
+    transparent calc(50% - 0.5px),
+    var(--border) calc(50% - 0.5px) calc(50% + 0.5px),
+    transparent calc(50% + 0.5px)
+  );
+}
+.activityTrack i {
+  position: absolute;
+  top: calc(50% - 3px);
+  min-width: 5px;
+  margin-left: -2px;
+  background: var(--kind);
+  height: 6px;
+  border-radius: 3px;
+}
+.activityRow[data-problem] i {
+  background: var(--issue);
+}
+.activityRow[data-anchor] i {
+  background: var(--command);
+}
+.activityDetail {
+  padding: 9px 12px;
+  max-height: 34%;
+  min-height: 65px;
+  overflow: auto;
+  font-size: 12px;
+  line-height: 1.6;
+  user-select: text;
+  background: var(--bg-elevated);
+  border-top: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.activityDetail > div,
+.activityDetail code {
+  color: var(--fg-secondary);
+}
+.activityDetail strong {
+  color: var(--command);
+}
+.activityDetail pre {
+  white-space: pre-wrap;
+  margin: 5px 0 0;
+  font: 12px/1.5 var(--mono);
+}
+.activityDetail code {
+  font-size: 11px;
+}
+.activityFoot {
+  border-bottom: none;
+  border-top: 1px solid var(--border);
+  background: var(--strip);
+}
+.activityEmpty {
+  margin: 16px;
+  line-height: 1.6;
+  text-align: center;
+  color: var(--fg-secondary);
+}
+@container (max-width:510px) {
+  .activityTrack {
+    display: none;
+  }
+  .activityRow {
+    grid-template-columns: 68px 47px minmax(0, 1fr) 54px;
+    gap: 5px;
+    padding: 0 7px;
+  }
+  .activityFilters button {
+    padding: 4px;
+  }
+}
+@container (max-width:390px) {
+  .activityRow {
+    grid-template-columns: 1fr auto auto;
+    gap: 0 10px;
+    padding: 5px 10px;
+    line-height: 18px;
+  }
+  .activityRow code {
+    grid-column: 1/-1;
+    grid-row: 2;
+    line-height: 20px;
+  }
+  .activityRow time {
+    text-align: left;
+  }
+  .activityAnchor {
+    gap: 4px;
+  }
+  .activityAnchor code {
+    flex: 1 0 50%;
+  }
+  .activityHead,
+  .activityFilters {
+    padding: 5px 6px;
+  }
+}

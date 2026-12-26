@@ -25,7 +25,7 @@ import { isMethodCatalog } from '@shared/jsapi-catalog'
 import { planMockRoutes, planMockEdit } from '@shared/mock-rules'
 import { DEFAULT_SETTINGS, type ResolvedLanguage, type Settings } from '@shared/settings'
 import { AccountService } from './account'
-import { AccountStorage, hasSecureAccountStorage } from './account-storage'
+import { AccountStorage, hasSecureAccountStorage, temporaryAccountStorage } from './account-storage'
 import { loadCustomProfiles, loadDeviceProfiles, loadDeviceSearch } from './device-profiles'
 import { loadOrientations } from './orientation'
 import { loadPermissionPolicy, GuestPermissionPolicy } from './permissions'
@@ -36,7 +36,7 @@ import { devToolsDock } from './devtools-dock'
 import { captureWorkspace, inspectorPainted } from './workspace-capture'
 import { guestManager } from './guest'
 import { planFile } from './file-plan'
-import { setHttpSidecar } from './http'
+import { setHttpProxyPolicy, setHttpSidecar } from './http'
 import { getAppInfo, registerIpc } from './ipc'
 import { isUpdatePolicy } from '@shared/location'
 import {
@@ -239,7 +239,7 @@ async function bootstrap(): Promise<void> {
     () => settings.get().env,
     getLang,
     () => settings.get().proxy,
-    new AccountStorage(dataDir, executablePath),
+    settings.isolated ? temporaryAccountStorage : new AccountStorage(dataDir, executablePath),
     client
   )
   // Neither public login URLs nor saved device profiles depend on Electron
@@ -261,6 +261,7 @@ async function bootstrap(): Promise<void> {
     proxySource = source
     log.info('proxy plan: ' + source)
   })
+  setHttpProxyPolicy(proxies)
   const diagnostics = (): string => {
     const info = getAppInfo({
       setting: settings.get().remoteDebugging,
@@ -288,6 +289,7 @@ async function bootstrap(): Promise<void> {
       deviceProfiles: guestManager.deviceProfiles
     })
 
+  settings.on('conflict', () => sendToRenderer('settings:conflict', undefined))
   settings.on('change', (next, keys, reason) => {
     if (keys.includes('customDevices'))
       sendToRenderer('devices:changed', guestManager.deviceProfiles)
@@ -495,7 +497,11 @@ async function bootstrap(): Promise<void> {
   // Paint the shell before the OS can ask the user to unlock its credential store.
   const sessionReady = firstShow.then(async () => {
     await guestManager
-      .configureSession(hasSecureAccountStorage(), () => settings.get().env)
+      .configureSession(
+        !settings.isolated && hasSecureAccountStorage(),
+        () => settings.get().env,
+        settings.isolated
+      )
       .catch((err) => {
         // The active guest is already isolated in memory. Retry the legacy cleanup on next launch.
         log.error('could not clear legacy guest cookies', summarizeErrorForLog(err))

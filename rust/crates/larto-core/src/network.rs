@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod compare;
 pub mod origins;
+pub mod selection;
 pub mod timing;
 
 /// Simulator profiles use decimal kbit/s. Chromium consumes bytes per second
@@ -157,6 +158,8 @@ pub struct Snapshot {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Observation {
+    // First retained member of this navigation in this snapshot, not a document ID.
+    navigation_from: Option<usize>,
     // Index within this batch, never a browser request ID or a destination.
     redirect_from: Option<usize>,
     // First row with the same method, origin and complete path. No URL is sent.
@@ -275,15 +278,24 @@ struct Boundary {
     shared_ms: u64,
 }
 
-fn timeline(rows: &mut [Row]) -> (Timeline, Vec<PeakWindow>) {
+// Both a complete log and a filtered selection keep offsets on the same clock.
+fn sweep(
+    intervals: impl Iterator<Item = (u64, u64)>,
+) -> (
+    Timeline,
+    Vec<PeakWindow>,
+    std::collections::BTreeMap<u64, Boundary>,
+) {
     let mut peaks = Vec::new();
     let mut result = Timeline::default();
     let mut changes = std::collections::BTreeMap::<u64, Boundary>::new();
-    for row in rows.iter() {
-        let end = row.offset_ms + row.duration_ms;
+    let mut first = u64::MAX;
+    for (offset, duration) in intervals {
+        let end = offset + duration;
+        first = first.min(offset);
         result.span_ms = result.span_ms.max(end);
-        if row.duration_ms != 0 {
-            changes.entry(row.offset_ms).or_default().starts += 1;
+        if duration != 0 {
+            changes.entry(offset).or_default().starts += 1;
             changes.entry(end).or_default().ends += 1;
         }
     }
@@ -314,6 +326,12 @@ fn timeline(rows: &mut [Row]) -> (Timeline, Vec<PeakWindow>) {
         edge.ended_through = ended;
         previous = time;
     }
+    result.span_ms = result.span_ms.saturating_sub(first);
+    (result, peaks, changes)
+}
+
+fn timeline(rows: &mut [Row]) -> (Timeline, Vec<PeakWindow>) {
+    let (result, peaks, changes) = sweep(rows.iter().map(|row| (row.offset_ms, row.duration_ms)));
     // Count every positive span starting before our end, excluding our own
     // span and all spans ending at or before our start. Shared time is the
     // union of intervals with >= 2 active requests, never a sum of pairs.
@@ -334,6 +352,8 @@ fn timeline(rows: &mut [Row]) -> (Timeline, Vec<PeakWindow>) {
 
 #[derive(Serialize, Debug)]
 pub struct Analysis {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    navigations: Vec<Navigation>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     series: Vec<PathSeries>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -524,6 +544,46 @@ impl Observation {
     }
 }
 
+#[derive(Serialize, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+struct Navigation {
+    members: Vec<usize>,
+    failed: usize,
+    pending: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    first_failure: Option<usize>,
+}
+
+// A redirect can finish after the next top-level request begins. Group by
+// the original observation, never by response time, wall clock or path.
+fn navigation_groups(observations: &[Observation], rows: &[Row]) -> Option<Vec<Navigation>> {
+    let mut groups = std::collections::BTreeMap::<usize, Navigation>::new();
+    for (i, observation) in observations.iter().enumerate() {
+        if let Some(previous) = observation.redirect_from {
+            if observations.get(previous)?.navigation_from != observation.navigation_from {
+                return None;
+            }
+        }
+        let Some(first) = observation.navigation_from else {
+            continue;
+        };
+        if first > i || observations[first].navigation_from != Some(first) {
+            return None;
+        }
+        let group = groups.entry(first).or_default();
+        group.members.push(i);
+        match rows[i].state {
+            State::Failed => {
+                group.failed += 1;
+                group.first_failure.get_or_insert(i);
+            }
+            State::Pending => group.pending += 1,
+            _ => {}
+        }
+    }
+    Some(groups.into_values().collect())
+}
+
 impl Snapshot {
     pub fn analyze(self) -> Option<Analysis> {
         if self.observations.len() > 300 {
@@ -562,6 +622,7 @@ impl Snapshot {
         }
         let (timeline, peaks) = timeline(&mut rows);
         Some(Analysis {
+            navigations: navigation_groups(&self.observations, &rows)?,
             series: path_series(&self.observations, &rows)?,
             chains,
             timeline,
@@ -703,8 +764,79 @@ mod tests {
         }
     }
 
+    #[test]
+    fn navigation_groups_keep_late_redirects_and_unassigned_rows_separate() {
+        let mut redirect = timed_request();
+        redirect.redirect = true;
+        redirect.navigation_from = Some(1);
+        redirect.status = Some(302);
+        let snapshot = Snapshot {
+            now_ms: 1300,
+            observations: vec![
+                timed_request(),
+                redirect,
+                Observation {
+                    navigation_from: Some(2),
+                    end_ms: None,
+                    ..timed_request()
+                },
+                Observation {
+                    navigation_from: Some(1),
+                    redirect_from: Some(1),
+                    ..timed_request()
+                },
+                Observation {
+                    navigation_from: Some(2),
+                    error: Some("ERR_ABORTED".into()),
+                    ..timed_request()
+                },
+            ],
+        };
+        let report = snapshot.analyze().unwrap();
+        assert_eq!(report.navigations.len(), 2);
+        let first = &report.navigations[0];
+        assert_eq!(first.members, vec![1, 3]);
+        assert_eq!(first.first_failure, Some(3));
+        assert_eq!((first.failed, first.pending), (1, 0));
+        let second = &report.navigations[1];
+        assert_eq!(second.members, vec![2, 4]);
+        assert_eq!((second.failed, second.pending), (0, 1));
+        assert_eq!(second.first_failure, None);
+    }
+
+    #[test]
+    fn rejects_inconsistent_navigation_indexes_and_cross_group_redirects() {
+        let member = |from| Observation {
+            navigation_from: Some(from),
+            ..timed_request()
+        };
+        for observations in [
+            vec![member(1), member(1)],
+            vec![timed_request(), member(0)],
+            vec![member(0), member(0), member(1)],
+            vec![
+                Observation {
+                    redirect: true,
+                    ..member(0)
+                },
+                Observation {
+                    redirect_from: Some(0),
+                    ..member(1)
+                },
+            ],
+        ] {
+            assert!(Snapshot {
+                now_ms: 1400,
+                observations
+            }
+            .analyze()
+            .is_none())
+        }
+    }
+
     fn timed_request() -> Observation {
         Observation {
+            navigation_from: None,
             redirect_from: None,
             series_from: None,
             start_ms: 10,
@@ -825,6 +957,7 @@ mod tests {
     #[test]
     fn timeline_merges_overlaps_without_counting_idle_time_or_touching_edges() {
         let sample = |start_ms, end_ms| Observation {
+            navigation_from: None,
             redirect_from: None,
             series_from: None,
             sent_ms: None,
@@ -978,6 +1111,7 @@ mod tests {
     #[test]
     fn network_redirects_cancellations_and_cache_hits_are_not_failures() {
         let row = |end_ms, status, error: Option<&str>, redirect| Observation {
+            navigation_from: None,
             redirect_from: None,
             series_from: None,
             simulated_offline: false,

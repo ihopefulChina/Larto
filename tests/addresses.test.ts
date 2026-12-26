@@ -2,6 +2,7 @@ import { expect, it, vi } from 'vitest'
 import { listAddresses } from '../src/renderer/src/lib/address-list'
 import {
   normalizeBookmarks,
+  withoutLoginParameters,
   normalizeHistory,
   planAddressEdit,
   MAX_BOOKMARKS,
@@ -120,6 +121,67 @@ it('labels masked variants consistently across searches and never reveals nested
   expect(saved.map((row) => row.variant)).toEqual(['1 / 2', '2 / 2'])
 })
 
+it('keeps bookmark and recent membership independent, even across URL spellings', () => {
+  const entries = listAddresses([first, next], [next.url + '/', 'http://other.test'], '')
+  expect(entries.map((r) => [r.url, r.recent])).toEqual([
+    [url, false],
+    [next.url, true],
+    ['http://other.test', true]
+  ])
+  expect(listAddresses([next], [next.url + '/'], '开发')[0]?.recent).toBe(true)
+})
+
+it('matches what is visible even with a malformed query, hash route or IDN', () => {
+  const raw = 'https://开发.测试/%E5%95%86%E5%93%81/?discount=10%#/详情?hidden=1'
+  const host = new URL(raw).hostname
+  const [visible] = listAddresses([], [raw], '商品')
+  expect(visible).toMatchObject({ host, path: '/商品/?…#/详情?…', url: raw })
+  expect(listAddresses([], [raw], host)).toEqual([visible])
+  expect(listAddresses([], [raw], '详情')).toEqual([visible])
+  expect(
+    listAddresses([], ['https://dev.test/#/%E8%AF%A6%E6%83%85%3Fprivate=1'], '')[0]?.path
+  ).not.toContain('private')
+})
+
+it('removes only login fields from an editable copy without rewriting signed bytes', () => {
+  const base = 'https://DEV.test:443/%2Fo'
+  const route = base + '?x=a+b&x=%20&z=%2f#/detail?tab=1'
+  const samples = [
+    [base + '?x=a+b&code=one&x=%20&state=s&z=%2f#/detail?tab=1', route],
+    [route + '&%61CCess%5fToken=test&access_token=other', route],
+    [route + '#access_token=abc&token_type=bearer', route + '#token_type=bearer'],
+    [base + '#access_token=abc', base],
+    [base + '#access_token=abc?next&tab=two', base + '#tab=two'],
+    [base + '#/orders;id=42?access_token=private', base + '#/orders;id=42'],
+    [base + '#!/orders;id=42?code=private&state=x', base + '#!/orders;id=42'],
+    [base + '#access_token=abc&mode=account', base],
+    [base + '#mode=account&token=abc', base],
+    [base + '#token=abc#mode=debug', base],
+    [base + '#token=abc&mode=debug&tab=two', base + '#tab=two'],
+    [base + '#mode=debug&token=abc', base + '#mode=debug'],
+    [base + '?authCode=once&state=one#section', base + '#section'],
+    [base + '?a=%23%26&token=sample&b&b=&c=%', base + '?a=%23%26&b&b=&c=%'],
+    [base + '#/route?code=one&STATE=&page=3', base + '#/route?page=3']
+  ] as const
+  for (const [input, clean] of samples) {
+    expect(withoutLoginParameters(input)).toBe(clean)
+    expect(normalizeHistory([input, clean])).toEqual([clean])
+  }
+  for (const part of [
+    '?code=SKU',
+    '?state=open',
+    '#mode=debug',
+    '?q=access_token%3Dx',
+    '?token=',
+    '?zipcode=42',
+    '?code=sku#/route?state=open'
+  ]) {
+    const safe = base + part
+    expect(withoutLoginParameters(safe)).toBe(safe)
+    expect(normalizeHistory([safe])).toEqual([safe])
+  }
+})
+
 it('rejects stale or conflicting edits and permits edits at capacity', () => {
   const full = {
     ...settings,
@@ -139,6 +201,49 @@ it('rejects stale or conflicting edits and permits edits at capacity', () => {
 })
 
 if (process.env.LARTO_TEST_SIDECAR) {
+  it('checks login field names, explicit bookmarks and restart targets against the Rust binary', async () => {
+    const client = new RustSidecarClient({ executablePath: process.env.LARTO_TEST_SIDECAR })
+    try {
+      const fields = [
+        'token',
+        'access_token',
+        'refresh_token',
+        'idToken',
+        'app_access_token',
+        'tenant-access-token',
+        'UserAccessToken',
+        'authCode',
+        'authorization_code',
+        'client_secret',
+        'appSecret',
+        'api_key',
+        'session',
+        'sessionId',
+        'session_list',
+        'password',
+        '%61ccess_token',
+        'code',
+        'state',
+        'postcode',
+        'bad%'
+      ]
+      for (const name of fields) {
+        for (const join of ['?', '#/', '#/tab?', '#/tab#']) {
+          const candidate = 'https://dev.test/' + join + name + '=test'
+          const bookmarks = [{ url: candidate, name: 'Manual' }]
+          const expected = normalizeHistory([candidate])
+          expect(
+            await client.request('settings.normalize', {
+              settings: { urlHistory: [candidate], lastUrl: candidate, bookmarks }
+            })
+          ).toMatchObject({ urlHistory: expected, lastUrl: expected[0] ?? '', bookmarks })
+        }
+      }
+    } finally {
+      await client.close()
+    }
+  })
+
   it('matches Rust address edits and settings filtering before fallback, with safe errors', async () => {
     const logger = { debug: vi.fn(), warn: vi.fn() }
     const client = new RustSidecarClient({ executablePath: process.env.LARTO_TEST_SIDECAR, logger })

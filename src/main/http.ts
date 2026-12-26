@@ -5,6 +5,7 @@ import { APP_NAME, OPEN_PLATFORM_APP_ID } from '@shared/constants'
 import type { FeishuEnv, ResolvedLanguage } from '@shared/settings'
 import { createLogger } from './logger'
 import { summarizeErrorForLog } from './log-summary'
+import type { ProxyPolicy } from './proxy'
 import type { RustSidecarClient } from './rust-sidecar'
 
 const log = createLogger('http')
@@ -14,6 +15,19 @@ let planner: Planner | undefined
 
 export function setHttpSidecar(client?: Planner): void {
   planner = client
+}
+
+// Shared by passport, OpenAPI and PC preview, even without a Rust process.
+let httpProxyPolicy: Pick<ProxyPolicy, 'settled' | 'preparePcPreview'> | undefined
+export function setHttpProxyPolicy(policy?: typeof httpProxyPolicy) {
+  httpProxyPolicy = policy
+}
+
+export class ProxyNotReadyError extends Error {
+  readonly code = 'ERR_PROXY_CONNECTION_FAILED'
+  constructor() {
+    super('Network proxy settings are not ready')
+  }
 }
 
 type OpenApiAction =
@@ -135,9 +149,8 @@ export class HttpError extends Error {
 
 /**
  * Thin JSON HTTP client for passport / open platform calls.
- * Uses the default Electron session's fetch so passport/open-platform calls obey the same
- * system/manual/direct proxy policy as the guest. Cookies remain explicit and independent from
- * the session cookie jar.
+ * Passport and JSAPI use the default Electron session. PC preview uses an isolated
+ * in-memory pool with the same proxy policy. Credentials are always explicit.
  */
 export async function requestJson<T = unknown>(
   url: string,
@@ -148,22 +161,43 @@ export async function requestJson<T = unknown>(
   const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? DEFAULT_TIMEOUT_MS)
   try {
     // One deadline covers planning, fetch and reading the response. A late plan cannot send.
-    const plan = await Promise.race([
-      prepare(url, opts),
-      new Promise<never>((_, reject) =>
-        signal.addEventListener('abort', () => reject(signal.reason), { once: true })
-      )
-    ])
+    const deadline = new Promise<never>((_, reject) =>
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+    )
+    const plan = await Promise.race([prepare(url, opts), deadline])
     const headers: Record<string, string> = { ...plan.headers, ...opts.headers }
     if (opts.cookie) headers['Cookie'] = opts.cookie
     // Preserve the original key order when binding the credentials to the public fields.
     const payload =
       plan.body && typeof opts.body === 'object' ? { ...opts.body, ...plan.body } : opts.body
     const body = typeof payload === 'string' ? payload : JSON.stringify(payload)
+    // Planning can outlive a proxy change. Wait for every partition and any
+    // rollback. Do not yield between the final snapshot check and fetch.
+    const policy = httpProxyPolicy
+    let target = session.defaultSession
+    if (policy && (opts.passport || opts.openApi)) {
+      let snapshot
+      do {
+        try {
+          snapshot = await Promise.race([policy.settled(), deadline])
+          if (
+            snapshot.current() &&
+            snapshot.ready &&
+            opts.openApi?.action.operation === 'pushPcPreview'
+          ) {
+            target = await Promise.race([policy.preparePcPreview(signal), deadline])
+          }
+        } catch {
+          // This deadline ran out before fetch. The delivery is not ambiguous.
+          throw new ProxyNotReadyError()
+        }
+      } while (!snapshot.current())
+      if (!snapshot.ready) throw new ProxyNotReadyError()
+    }
     // Recheck immediately before dispatch, including on RPC timeout or malformed reply.
     signal.throwIfAborted()
     if (opts.isCurrent && !opts.isCurrent()) throw new Error('request superseded')
-    const res = await session.defaultSession.fetch(plan.url ?? url, {
+    const res = await target.fetch(plan.url ?? url, {
       method: plan.method,
       headers,
       ...(body !== undefined ? { body } : {}),

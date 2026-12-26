@@ -24,10 +24,12 @@ import {
 } from '@shared/image-preview'
 import {
   JSAPI_CHANNEL,
+  JSAPI_CALLBACK_KEYS,
   JSAPI_ERROR,
   configAddressChange,
   jsapiFail,
   type BridgeFlavor,
+  type CallbackIssue,
   type GuestToHost,
   type HostToGuest,
   type JsapiMockSync
@@ -40,6 +42,8 @@ type Callback = (result: Record<string, unknown>) => void
 
 interface Pending {
   method: string
+  invocation?: number
+  reported?: CallbackIssue
   onSuccess?: Callback | undefined
   onFail?: Callback | undefined
   /** Page-global function names (iOS flavour) resolved in the main world. */
@@ -129,30 +133,68 @@ function inMainWorld(func: (...args: never[]) => unknown, args: unknown[]): void
   }
 }
 
-function callNamed(name: string, result: Record<string, unknown>): void {
-  inMainWorld(
-    ((n: string, r: Record<string, unknown>) => {
-      const fn = (window as unknown as Record<string, unknown>)[n]
-      if (typeof fn === 'function') (fn as Callback)(r)
-    }) as never,
-    [name, result]
-  )
+// Only fixed observations can leave the page. Do not copy a callback's
+// value, wait for its Promise or inspect an exception thrown by page code.
+function callPage(
+  key: 'invokeHandler' | 'subscribeHandler' | null,
+  id: string | number,
+  result: Record<string, unknown>
+): CallbackIssue | undefined {
+  try {
+    const outcome: unknown = contextBridge.executeInMainWorld({
+      func: (
+        kind: 'invokeHandler' | 'subscribeHandler' | null,
+        name: string | number,
+        payload: Record<string, unknown>
+      ) => {
+        try {
+          if (kind) {
+            const bridge = (window as unknown as { ttJSBridge?: Record<string, unknown> })
+              .ttJSBridge
+            const fn = bridge?.[kind]
+            if (typeof fn !== 'function') return false
+            fn.call(bridge, name, payload)
+          } else {
+            const fn = (window as unknown as Record<string, unknown>)[name]
+            if (typeof fn !== 'function') return false
+            fn(payload)
+          }
+          return true
+        } catch {
+          return null
+        }
+      },
+      args: [key, id, result]
+    })
+    if (outcome === true) return
+    if (outcome === null) return 'exception'
+    if (outcome === false)
+      return key === 'invokeHandler'
+        ? 'invokeMissing'
+        : key === 'subscribeHandler'
+          ? 'subscribeMissing'
+          : 'nameMissing'
+  } catch {
+    // A torn-down execution context cannot receive a diagnostic either.
+  }
+  return 'delivery'
 }
 
-function callTt(
-  kind: 'invokeHandler' | 'subscribeHandler',
-  callbackId: string | number,
-  result: Record<string, unknown>
-): void {
-  inMainWorld(
-    ((k: string, id: string | number, r: Record<string, unknown>) => {
-      const bridge = (window as unknown as { ttJSBridge?: Record<string, unknown> }).ttJSBridge
-      const fn = bridge?.[k]
-      if (typeof fn === 'function')
-        (fn as (id: string | number, r: unknown) => void).call(bridge, id, r)
-    }) as never,
-    [kind, callbackId, result]
+function reportCallback(p: Pending, issue: CallbackIssue | undefined) {
+  if (
+    !issue ||
+    p.invocation === undefined ||
+    !documentId ||
+    p.reported === issue ||
+    (p.reported && p.reported !== 'sameName')
   )
+    return
+  p.reported = issue
+  try {
+    send({ kind: 'callbackIssue', documentId, id: p.invocation, issue })
+  } catch {
+    // The document may have closed itself inside the callback.
+  }
 }
 
 function isOk(result: Record<string, unknown>): boolean {
@@ -160,33 +202,39 @@ function isOk(result: Record<string, unknown>): boolean {
   return errMsg.split(':').pop() === 'ok'
 }
 
-function deliver(p: Pending, result: Record<string, unknown>, ok: boolean): void {
+function deliver(
+  p: Pending,
+  result: Record<string, unknown>,
+  ok: boolean,
+  continued = false
+): void {
   if (p.callbackId !== undefined) {
     // The H5 SDK unwraps native buffers before invoking the readFile callback.
     const payload =
-      p.method === 'readFile' && result.data instanceof ArrayBuffer
+      !continued && p.method === 'readFile' && result.data instanceof ArrayBuffer
         ? { errMsg: result.errMsg, __nativeBuffers__: [{ key: 'data', value: result.data }] }
         : result
-    callTt('invokeHandler', p.callbackId, payload)
+    reportCallback(
+      p,
+      callPage(continued ? 'subscribeHandler' : 'invokeHandler', p.callbackId, payload)
+    )
     return
   }
-  if (ok) {
-    if (p.onSuccess) p.onSuccess(result)
-    else if (p.successName) callNamed(p.successName, result)
-  } else {
-    if (p.onFail) p.onFail(result)
-    else if (p.failName) callNamed(p.failName, result)
-  }
-}
-
-/** Continued/subscription delivery: subscribeHandler for tt-style, else the success path. */
-function deliverContinued(p: Pending, result: Record<string, unknown>): void {
-  if (p.callbackId !== undefined) {
-    callTt('subscribeHandler', p.callbackId, result)
+  const direct = ok ? p.onSuccess : p.onFail
+  if (direct) {
+    try {
+      direct.call(p, result)
+    } catch (error) {
+      reportCallback(p, 'exception')
+      throw error
+    }
     return
   }
-  if (p.onSuccess) p.onSuccess(result)
-  else if (p.successName) callNamed(p.successName, result)
+  const name = ok ? p.successName : p.failName
+  if (!name) return
+  const issue = callPage(null, name, result)
+  const shared = !p.onSuccess && !p.onFail && p.successName === p.failName
+  reportCallback(p, issue ?? (shared ? 'sameName' : undefined))
 }
 
 // A new document must never replay a previous page's headers or read its blobs.
@@ -268,7 +316,7 @@ ipcRenderer.on(JSAPI_CHANNEL, (_event, msg: HostToGuest) => {
     if (msg.continued) {
       // Official `callbackType: 'continued'`: deliver through the subscription
       // channel and keep the task alive for later pushes with the same id.
-      deliverContinued(p, msg.data)
+      deliver(p, msg.data, true, true)
       return
     }
     pending.delete(msg.id)
@@ -279,15 +327,16 @@ ipcRenderer.on(JSAPI_CHANNEL, (_event, msg: HostToGuest) => {
   } else if (msg.kind === 'push') {
     if (msg.documentId !== documentId) return
     const p = pending.get(msg.id)
-    if (p?.method === 'device.geolocation.start') deliverContinued(p, msg.data)
+    if (p?.method === 'device.geolocation.start') deliver(p, msg.data, true, true)
   } else if (msg.kind === 'network') {
     // Chromium also changes its online state while the page is in the background.
-    if (documentId && msg.documentId === documentId) callTt('subscribeHandler', msg.name, msg.data)
+    if (documentId && msg.documentId === documentId)
+      callPage('subscribeHandler', msg.name, msg.data)
   } else if (msg.kind === 'location' || msg.kind === 'compass' || msg.kind === 'accelerometer') {
     // Unlike legacy continued replies the SDK owns the listeners. Never
     // broadcast sensor data to unrelated DOM listeners or a replacement page.
     if (!documentId || msg.documentId !== documentId || document.hidden) return
-    callTt('subscribeHandler', msg.name, msg.data)
+    callPage('subscribeHandler', msg.name, msg.data)
   } else if (msg.kind === 'event') {
     // A retained button gets a new listener after navigation. A queued click
     // from the previous document must not reach that listener.
@@ -299,7 +348,7 @@ ipcRenderer.on(JSAPI_CHANNEL, (_event, msg: HostToGuest) => {
       msg.name === 'onRightNavigationBarClick' ||
       msg.name === 'onLeaveConfirmCancel'
     )
-      callTt('subscribeHandler', msg.name, msg.data)
+      callPage('subscribeHandler', msg.name, msg.data)
     inMainWorld(
       ((name: string, data: Record<string, unknown>) => {
         document.dispatchEvent(new CustomEvent(name, { detail: data }))
@@ -328,21 +377,11 @@ try {
   // Fall back to the asynchronous ready exchange.
 }
 
-const CALLBACK_KEYS = new Set([
-  'onSuccess',
-  'onFailed',
-  'onFail',
-  'success',
-  'fail',
-  'complete',
-  'callbackId'
-])
-
 function sanitise(args: unknown): Record<string, unknown> {
   if (!args || typeof args !== 'object') return {}
   const out: Record<string, unknown> = {}
   for (const [k, v] of Object.entries(args as Record<string, unknown>)) {
-    if (CALLBACK_KEYS.has(k) || typeof v === 'function') continue
+    if (JSAPI_CALLBACK_KEYS.has(k) || typeof v === 'function') continue
     try {
       out[k] = JSON.parse(JSON.stringify(v))
     } catch {
@@ -410,6 +449,7 @@ function invoke(
       ? location.origin
       : undefined
   const hit = matchMockRule(mockRules, name, args, origin)
+  p.invocation = id
   if (hit) {
     setTimeout(() => deliver(p, hit.payload, hit.ok), 0)
     // Queue the callback first. A diagnostic is never a backend invocation and
@@ -418,6 +458,7 @@ function invoke(
     const code = hit.payload.errorCode ?? hit.payload.errCode
     send({
       kind: 'ruleHit',
+      id,
       ...mockObservation(name, args),
       ...(name === 'showToast' && args.icon === 'loading' ? { loading: true as const } : {}),
       ...(name === 'enableAccelerometer' && typeof args.enable === 'boolean'

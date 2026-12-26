@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util'
+import { CONSOLE_LIMIT as LIMIT } from '@shared/page-console'
 import type {
   ConsoleAnalysis,
   ConsoleChanges,
@@ -15,7 +16,6 @@ import { copyDiagnosticText } from './diagnostic-text'
 import { isPrivateDiagnosticHost } from './network-log'
 import type { RustSidecarClient } from './rust-sidecar'
 
-const LIMIT = 500
 const MAX_TEXT = 16384
 const MAX_BUFFER = 512 * 1024
 const counts = () => ({ verbose: 0, info: 0, warning: 0, error: 0 })

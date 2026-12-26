@@ -1,16 +1,19 @@
 import { useEffect, useMemo, useState } from 'react'
-import { methodSuggestions, sdkFilters, sdkLabel, sdkTarget } from '@shared/jsapi-catalog'
+import { ListenerHint, localListener, MockProbeResult, ProbeSite } from './MockProbe'
+import { methodSuggestions, sdkLabel, sdkTarget } from '@shared/jsapi-catalog'
 import { useMethodCatalog, usePreviewRoute } from '@/jsapi/catalog'
 import {
   isMockSyncMethod,
+  mockDraftHeader,
   planMockEdit,
   requiresRealAuth,
   type MockEditPlan
 } from '@shared/mock-rules'
 import {
   applyRuleEdit,
-  inspectMockRoute,
+  probeMockRoute,
   parseRuleFields,
+  sdkRuleMapping,
   type RuleFields
 } from '@/jsapi/mock-editor'
 import { useApp, useT } from '@/store/app'
@@ -23,12 +26,20 @@ import { CloseIcon } from '../icons'
 function useEditPlan(form: EditingRule) {
   const { rules, index, fields } = form
   const apiName = fields.apiName.trim()
-  const filtered = fields.paramRules.some((p) => p.regExp !== '')
+  const filters = fields.paramRules
   const enable = fields.enable
   const origin = fields.origin
   const edit = useMemo(
-    () => ({ index, draft: { apiName, enable, filtered, ...(origin ? { origin } : {}) } }),
-    [index, apiName, enable, filtered, origin]
+    () => ({
+      index,
+      draft: mockDraftHeader(rules, {
+        apiName,
+        enable,
+        paramRules: filters,
+        ...(origin ? { origin } : {})
+      })
+    }),
+    [rules, index, apiName, enable, filters, origin]
   )
   const local = useMemo(() => planMockEdit(rules, edit), [rules, edit])
   const [report, setReport] = useState<{
@@ -65,22 +76,27 @@ export function MockRuleEditor({ form }: { form: EditingRule }) {
   const t = useT()
   const { fields, rules, index } = form
   const site = useSimulator(currentMockOrigin)
-  const testSite = fields.origin || site
+  const [selectedSite, setSelectedSite] = useState<string>()
+  const sites = [
+    ...new Set([fields.origin, ...rules.map((r) => r.origin)].filter((s): s is string => !!s))
+  ]
+  const testSite = selectedSite ?? (fields.origin || site)
   const editing = index !== null
   const plan = useEditPlan(form)
-  const parsed = useMemo(() => parseRuleFields(fields), [fields])
-  const [sample, setSample] = useState(form.initialSample ?? '')
+  const parsed = useMemo(() => parseRuleFields(fields, form.original), [fields, form.original])
+  const sample = form.sample ?? ''
   const [tested, setTested] = useState(false)
   const [attempted, setAttempted] = useState(false)
   const [question, setQuestion] = useState<'remove' | 'discard'>()
-  const [saving, setSaving] = useState(false)
-  const [failed, setFailed] = useState(false)
+  const { saving = false, failed = false } = form
   const classify = usePreviewRoute()
   const { entries } = useMethodCatalog()
   const methods = methodSuggestions(entries, false)
   const target = sdkTarget(entries, fields.apiName)
   // Do not rewrite a literal bridge rule that was saved before SDK lookup.
-  const needsBridge = !!target && (!editing || fields.apiName !== form.original.apiName)
+  const changedName = (!editing && !form.copied) || fields.apiName.trim() !== form.original.apiName
+  const listener = changedName && localListener(entries, fields.apiName)
+  const needsBridge = !!listener || (!!target && changedName)
   const current = useApp((s) => s.settings.mockRules)
   const stale = useMemo(() => JSON.stringify(current) !== JSON.stringify(rules), [rules, current])
   const error =
@@ -89,14 +105,21 @@ export function MockRuleEditor({ form }: { form: EditingRule }) {
       : undefined
   const next = parsed.rule && applyRuleEdit(rules, plan, editing, parsed.rule)
   const result =
+    !stale &&
     !needsBridge &&
     tested &&
     next &&
     parsed.rule &&
-    inspectMockRoute(next, parsed.rule.apiName, sample, classify, undefined, testSite)
+    probeMockRoute(next, parsed.rule.apiName, sample, classify, undefined, testSite || undefined)
   const dirty = JSON.stringify(fields) !== JSON.stringify(form.original)
   const filters = fields.paramRules
+  const mapping =
+    (target || listener) && sdkRuleMapping(filters, sample, target?.condition, form.generated)
   const locked = saving || !!question
+  useEffect(() => {
+    setSelectedSite(undefined)
+    setTested(false)
+  }, [site, fields.origin, fields.apiName])
   useEffect(() => {
     if (stale && question === 'remove') setQuestion(undefined)
   }, [stale, question])
@@ -107,11 +130,25 @@ export function MockRuleEditor({ form }: { form: EditingRule }) {
     return () => cancelAnimationFrame(frame)
   }, [])
   const change = (patch: Partial<RuleFields>) => {
+    if (locked || useMockDraft.getState().form !== form) return
     setTested(false)
-    setFailed(false)
-    useMockDraft.setState({ form: { ...form, fields: { ...fields, ...patch } } })
+    useMockDraft.setState({ form: { ...form, failed: false, fields: { ...fields, ...patch } } })
   }
-  const close = () => {
+  const applyBridgeMethod = (apiName: string) => {
+    if (locked || useMockDraft.getState().form !== form || !mapping) return
+    setTested(false)
+    useMockDraft.setState({
+      form: {
+        ...form,
+        failed: false,
+        generated: target?.condition,
+        sample: mapping.sample,
+        fields: { ...fields, apiName, paramRules: mapping.paramRules }
+      }
+    })
+  }
+  const close = (expected = form) => {
+    if (useMockDraft.getState().form !== expected) return
     useMockDraft.setState({ form: null })
     if (useApp.getState().modal !== 'settings') return
     if (form.fromTrace) useApp.getState().openModal(null)
@@ -129,6 +166,8 @@ export function MockRuleEditor({ form }: { form: EditingRule }) {
   const commit = async (remove = false) => {
     if (
       saving ||
+      (!remove && needsBridge) ||
+      useMockDraft.getState().form !== form ||
       stale ||
       JSON.stringify(useApp.getState().settings.mockRules) !== JSON.stringify(rules)
     )
@@ -141,15 +180,16 @@ export function MockRuleEditor({ form }: { form: EditingRule }) {
       )
       return
     }
-    setSaving(true)
-    setFailed(false)
+    // Settings can unmount while IPC is pending. Only the submitting draft owns the reply.
+    const pending = { ...form, saving: true, failed: false }
+    useMockDraft.setState({ form: pending })
     try {
       await useApp.getState().setSetting('mockRules', updated)
-      close()
+      close(pending)
     } catch {
+      if (useMockDraft.getState().form !== pending) return
       setQuestion(undefined)
-      setFailed(true)
-      setSaving(false)
+      useMockDraft.setState({ form: { ...form, saving: false, failed: true } })
     }
   }
   const notice = stale ? 'conflict' : failed ? 'saveFailed' : error
@@ -284,11 +324,22 @@ export function MockRuleEditor({ form }: { form: EditingRule }) {
               )}
             </select>
           </div>
-          {target && (
+          {listener && (
+            <ListenerHint
+              method={listener.method}
+              useMethod={() => applyBridgeMethod(listener.method)}
+            />
+          )}
+          {target && mapping && (
             <div className="field sdkMapping">
               <span>
                 {!needsBridge && <>{t('methods.literal')} </>}
                 {t('methods.bridge')} · {sdkLabel(target)}
+                {mapping.replaces && (
+                  <small className="mockReplace">
+                    {t('settings.mocks.replaceField')} {mapping.replaces}
+                  </small>
+                )}
               </span>
               {requiresRealAuth(target.method) ? (
                 <span>{t('settings.mocks.realAuth')}</span>
@@ -296,16 +347,9 @@ export function MockRuleEditor({ form }: { form: EditingRule }) {
                 <button
                   className="btn"
                   type="button"
-                  onClick={() => {
-                    if (target.condition && !sample.trim())
-                      setSample(JSON.stringify(target.condition))
-                    change({
-                      apiName: target.method,
-                      ...(!filters.length ? { paramRules: sdkFilters(target.condition) } : {})
-                    })
-                  }}
+                  onClick={() => applyBridgeMethod(target.method)}
                 >
-                  {t('methods.use')}
+                  {mapping.replaces ? t('settings.mocks.replaceAndUse') : t('methods.use')}
                 </button>
               )}
             </div>
@@ -400,7 +444,7 @@ export function MockRuleEditor({ form }: { form: EditingRule }) {
               rows={5}
               className="mockRulesEditor"
               spellCheck={false}
-              aria-invalid={error === 'body'}
+              aria-invalid={error === 'body' || error === 'duplicateKey' || error === 'precision'}
               value={fields.body}
               onChange={(e) => change({ body: e.target.value })}
             />
@@ -408,14 +452,17 @@ export function MockRuleEditor({ form }: { form: EditingRule }) {
         </div>
         <div className="settingsRows">
           <div className="field fieldColumn mockProbe">
-            <label htmlFor="rule-sample">
-              {t('settings.mocks.preview')}
-              {testSite && (fields.origin || rules.some((rule) => rule.origin)) && (
-                <code className="mockTestOrigin" title={testSite}>
-                  {testSite}
-                </code>
-              )}
-            </label>
+            <label htmlFor="rule-sample">{t('settings.mocks.preview')}</label>
+            <ProbeSite
+              id="rule-test-origin"
+              sites={sites}
+              site={site}
+              selected={testSite}
+              change={(value) => {
+                setSelectedSite(value)
+                setTested(false)
+              }}
+            />
             <form
               onSubmit={(e) => {
                 e.preventDefault()
@@ -427,11 +474,13 @@ export function MockRuleEditor({ form }: { form: EditingRule }) {
                 type="text"
                 value={sample}
                 id="rule-sample"
+                aria-invalid={!!result && result.invalid}
                 spellCheck={false}
                 autoComplete="off"
                 placeholder={t('settings.mocks.sample')}
                 onChange={(e) => {
-                  setSample(e.target.value)
+                  if (locked || useMockDraft.getState().form !== form) return
+                  useMockDraft.setState({ form: { ...form, sample: e.target.value } })
                   setTested(false)
                 }}
               />
@@ -439,17 +488,13 @@ export function MockRuleEditor({ form }: { form: EditingRule }) {
                 {t('settings.mocks.try')}
               </button>
             </form>
-            {result && !stale && (
-              <output data-kind={result.kind}>
-                {t(`settings.mocks.${result.kind}` as const)}
-                {result.kind === 'hit' && (
-                  <>
-                    {' '}
-                    #{result.row} · {next?.[result.row - 1]?.ruleName}
-                    <pre>{JSON.stringify(result.payload, null, 2)}</pre>
-                  </>
-                )}
-              </output>
+            {result && !stale && next && (
+              <MockProbeResult
+                probe={result}
+                rules={next}
+                draft={plan.index}
+                inserting={!editing}
+              />
             )}
           </div>
         </div>

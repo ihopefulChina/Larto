@@ -238,5 +238,9 @@ function restoreBounds(settings: SettingsStore, sizeFor: WindowSizer) {
 
 function persistBounds(win: BrowserWindow, settings: SettingsStore): void {
   if (win.isMinimized() || win.isFullScreen()) return
-  settings.patch({ windowBounds: win.getNormalBounds() })
+  try {
+    settings.patch({ windowBounds: win.getNormalBounds() })
+  } catch {
+    log.warn('could not save window bounds')
+  }
 }

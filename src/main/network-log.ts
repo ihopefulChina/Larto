@@ -6,11 +6,11 @@ import { ENV_ENDPOINTS } from '@shared/constants'
 import {
   NETWORK_LIMIT,
   type NetworkAnalysis,
+  type NavigationGroup,
   type NetworkBaseline,
   type NetworkComparison,
   type NetworkAnalysisRow,
   type NetworkEntry,
-  type NetworkPeak,
   type NetworkPhases,
   type NetworkProfile,
   type CustomNetwork,
@@ -19,6 +19,7 @@ import {
   type NetworkTiming,
   type NetworkIssue
 } from '@shared/network'
+import { requestTimeline } from '@shared/network-selection'
 import type { RustSidecarClient } from './rust-sidecar'
 
 type Client = Pick<RustSidecarClient, 'request'>
@@ -33,6 +34,7 @@ type Finish = Pick<Start, 'id' | 'webContentsId' | 'timestamp'> & {
   error?: string
 }
 type RequestRecord = {
+  navigation: number
   profile: NetworkProfile
   custom?: CustomNetwork
   requestId: number
@@ -163,12 +165,29 @@ function pathSeries(observations: NetworkTiming[], rows: NetworkAnalysisRow[]): 
     })
 }
 
+function navigationGroups(observations: NetworkTiming[], rows: NetworkAnalysisRow[]) {
+  const groups = new Map<number, NavigationGroup>()
+  observations.forEach(({ navigationFrom }, index) => {
+    if (navigationFrom === undefined) return
+    let group = groups.get(navigationFrom)
+    if (!group) {
+      group = { members: [], failed: 0, pending: 0 }
+      groups.set(navigationFrom, group)
+    }
+    group.members.push(index)
+    const { state } = rows[index]!
+    if (state === 'pending') group.pending++
+    if (state === 'failed') {
+      group.failed++
+      group.firstFailure ??= index
+    }
+  })
+  return [...groups.values()]
+}
+
 export function analyzeNetwork(observations: NetworkTiming[], nowMs: number): NetworkAnalysis {
   const summary = { total: observations.length, failed: 0, pending: 0, slow: 0, cached: 0 }
   const first = observations.length ? Math.min(...observations.map((r) => r.startMs)) : 0
-  const points: [offset: number, delta: number][] = []
-  const timeline = { spanMs: 0, busyMs: 0, peak: 0 }
-  const peaks: NetworkPeak[] = []
   const rows = observations.map((obs): NetworkAnalysisRow => {
     const durationMs = Math.max(0, (obs.endMs ?? nowMs) - obs.startMs)
     let issue: NetworkIssue | null = null
@@ -187,59 +206,18 @@ export function analyzeNetwork(observations: NetworkTiming[], nowMs: number): Ne
     if (state === 'failed') summary.failed++
     if (obs.cached) summary.cached++
     const offsetMs = obs.startMs - first
-    timeline.spanMs = Math.max(timeline.spanMs, offsetMs + durationMs)
-    if (durationMs) points.push([offsetMs, 1], [offsetMs + durationMs, -1])
     const phases = requestPhases(obs, nowMs)
     return { offsetMs, durationMs, state, issue, slow, ...(phases ? { phases } : {}) }
   })
-  // Process endings before starts at a shared boundary. Concurrent time
-  // counts once and idle gaps do not contribute to network activity.
-  // Only retain endpoint totals. Members are resolved locally if a row is opened.
-  const starts = new Map<number, { ended: number; sharedMs: number }>()
-  const ends = new Map<number, { started: number; sharedMs: number }>()
-  let started = 0
-  let ended = 0
-  let sharedMs = 0
-  let active = 0
-  let last = 0
-  points.sort(([a, x], [b, y]) => a - b || x - y)
-  for (const [offset, delta] of points) {
-    // Count only positive spans between distinct timestamps. Several
-    // requests can start or finish at the same millisecond.
-    if (active && offset > last) {
-      timeline.busyMs += offset - last
-      if (active > 1) sharedMs += offset - last
-      if (active > timeline.peak) {
-        timeline.peak = active
-        peaks.length = 0
-      }
-      if (active > 1 && active === timeline.peak) {
-        peaks.push({ offsetMs: last, durationMs: offset - last })
-      }
-    }
-    if (delta > 0) {
-      starts.set(offset, { ended, sharedMs })
-      started++
-    } else {
-      ends.set(offset, { started, sharedMs })
-      ended++
-    }
-    active += delta
-    last = offset
-  }
-  for (const row of rows) {
-    if (!row.durationMs) continue
-    const start = starts.get(row.offsetMs)!
-    const end = ends.get(row.offsetMs + row.durationMs)!
-    const count = end.started - start.ended - 1
-    if (count > 0) row.overlap = { count, sharedMs: end.sharedMs - start.sharedMs }
-  }
+  const { timeline, peaks } = requestTimeline(rows, rows)
   const chains = redirectChains(observations, nowMs)
   const series = pathSeries(observations, rows)
+  const navigations = navigationGroups(observations, rows)
   return {
     timeline,
     summary,
     rows,
+    ...(navigations.length && { navigations }),
     ...(peaks.length && { peaks }),
     ...(series.length && { series }),
     ...(chains.length && { chains })
@@ -349,6 +327,7 @@ export async function navigationIssue(
  * query strings, userinfo, headers, request bodies or redirect destinations. */
 export class NetworkLog {
   private sequence = 0
+  private navigation = 0
   private lastEvicted = 0
   private omitted = 0
   private baseline?: { info: NetworkBaseline; cursor: number; rows: Promise<NetworkEntry[] | null> }
@@ -393,18 +372,25 @@ export class NetworkLog {
     const url = URL.parse(event.url)
     if (!url || !['https:', 'http:'].includes(url.protocol)) return
     // Don't record login endpoints. Local paths are only for the shell.
-    if (isPrivateDiagnosticHost(url)) return
+    if (isPrivateDiagnosticHost(url)) {
+      if (event.resourceType === 'mainFrame') this.navigation = 0
+      return
+    }
+    // Use request admission, not URL equality or response order. A redirect
+    // queued by an earlier request keeps its original group after a reload.
+    const parent = previous?.webContentsId === event.webContentsId ? previous : undefined
+    const id = ++this.sequence
+    if (event.resourceType === 'mainFrame' && !parent) this.navigation = id
     const profile = this.profile()
     const custom = this.custom?.()
     const path = url.pathname
     const record: RequestRecord = {
       profile,
       ...(custom && { custom: { ...custom } }),
-      id: ++this.sequence,
+      id,
+      navigation: parent?.navigation ?? this.navigation,
       requestId: event.id,
-      ...(previous && previous.webContentsId === event.webContentsId
-        ? { previousId: previous.id }
-        : {}),
+      ...(parent && { previousId: parent.id }),
       webContentsId: event.webContentsId,
       method: /^(GET|POST|HEAD|OPTIONS|PUT|PATCH|DELETE|CONNECT|TRACE)$/.test(event.method)
         ? event.method
@@ -512,6 +498,7 @@ export class NetworkLog {
 
   clear(): void {
     this.generation++
+    this.navigation = 0
     this.baseline = undefined
     this.lastEvicted = 0
     this.omitted = 0
@@ -603,16 +590,21 @@ export class NetworkLog {
     // terminal state with an older snapshot or re-populate a cleared view.
     const positions = new Map(records.map(({ id }, index) => [id, index]))
     const paths = new Map<string, number>()
+    const heads = new Map<number, number>()
     const observations = records.map(
-      ({ previousId, timing, method, origin, path, truncated }, i) => {
+      ({ navigation, previousId, timing, method, origin, path, truncated }, i) => {
+        if (navigation && !heads.has(navigation)) heads.set(navigation, i)
+        const navigationFrom = heads.get(navigation)
         const redirectFrom = previousId === undefined ? undefined : positions.get(previousId)
         // Only compare complete, unambiguous paths. The key stays in this process.
         const key = truncated || method === 'OTHER' ? undefined : method + ' ' + origin + path
         const seriesFrom = key === undefined ? undefined : paths.get(key)
         if (key !== undefined && seriesFrom === undefined) paths.set(key, i)
-        if (redirectFrom === undefined && seriesFrom === undefined) return timing
+        if (redirectFrom === undefined && seriesFrom === undefined && navigationFrom === undefined)
+          return timing
         return {
           ...timing,
+          ...(navigationFrom !== undefined && { navigationFrom }),
           ...(redirectFrom !== undefined && { redirectFrom }),
           ...(seriesFrom !== undefined && { seriesFrom })
         }
@@ -620,8 +612,25 @@ export class NetworkLog {
     )
     const nowMs = Date.now()
     const { analysis, source } = await checkedNetworkAnalysis(observations, nowMs, client)
-    if (generation !== this.generation) return { ...analyzeNetwork([], nowMs), rows: [], source }
+    if (generation !== this.generation) {
+      const { timeline, summary } = analyzeNetwork([], nowMs)
+      return { timeline, summary, rows: [], source }
+    }
     const idAt = (index: number) => records[index]!.id
+    const navigationIds = new Map<number, number>()
+    const navigations = analysis.navigations
+      ?.map(({ members, failed, pending, firstFailure }) => {
+        const id = records[members[0]!]!.navigation
+        for (const index of members) navigationIds.set(index, id)
+        return {
+          id,
+          members: members.map(idAt),
+          failed,
+          pending,
+          ...(firstFailure !== undefined && { firstFailure: idAt(firstFailure) })
+        }
+      })
+      .sort((a, b) => b.id - a.id)
     const series = analysis.series?.map(({ members, failed, firstFailure, longest }) => ({
       members: members.map(idAt),
       failed,
@@ -645,6 +654,7 @@ export class NetworkLog {
       .map(({ id, method, type, origin, path, truncated, profile, custom, previousId }, i) => {
         const { startMs, status, error, cached } = observations[i]!
         return {
+          ...(navigationIds.has(i) && { navigation: navigationIds.get(i)! }),
           ...(hops[i] && { chain: hops[i] }),
           ...(!hops[i] &&
             previousId !== undefined &&
@@ -669,6 +679,7 @@ export class NetworkLog {
       source,
       timeline: analysis.timeline,
       summary: analysis.summary,
+      ...(navigations && { navigations }),
       ...(omitted && { omitted }),
       rows,
       ...(series && { series }),

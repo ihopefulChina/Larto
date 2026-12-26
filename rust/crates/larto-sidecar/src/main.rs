@@ -5,6 +5,23 @@ use std::io::{self, BufRead, Write};
 fn main() {
     let mut args = std::env::args().skip(1);
     let mode = args.next();
+    if mode.as_deref() == Some("--mock-filters") {
+        // The host may terminate the parent while this one-shot worker is
+        // backtracking. Bound its lifetime even if the parent's timer is lost.
+        if std::thread::Builder::new()
+            .spawn(|| {
+                std::thread::sleep(std::time::Duration::from_secs(3));
+                std::process::exit(1);
+            })
+            .is_err()
+        {
+            std::process::exit(1);
+        }
+        if larto_sidecar::run_filter_worker().is_err() {
+            std::process::exit(1);
+        }
+        return;
+    }
     if mode.as_deref() == Some("--mcp") {
         let Some(port) = args.next().and_then(|value| value.parse::<u16>().ok()) else {
             std::process::exit(2);

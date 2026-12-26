@@ -68,9 +68,34 @@ export interface JsapiBridgeReady {
   hidden: boolean
 }
 
+// SDK bookkeeping stays in the preload, including iOS aliases and progress handlers.
+export const JSAPI_CALLBACK_KEYS = new Set([
+  'onSuccess',
+  'onFailed',
+  'onFail',
+  'success',
+  'fail',
+  'complete',
+  'callback',
+  'onProgress',
+  'callbackId'
+])
+
+export const callbackIssues = [
+  'sameName',
+  'nameMissing',
+  'invokeMissing',
+  'subscribeMissing',
+  'exception',
+  'delivery'
+] as const
+export type CallbackIssue = (typeof callbackIssues)[number]
+
 /** A local match has no host response and never enters the MCP invocation log. */
 export interface LocalRuleTrace {
   kind: 'ruleHit'
+  /** Document-local invocation sequence. Never the SDK callback ID. */
+  id?: number
   contact?: ContactShape
   accessInput?: AccessInput
   documentId: string
@@ -90,6 +115,7 @@ export type GuestToHost =
   | JsapiTitleChanged
   | JsapiBridgeReady
   | LocalRuleTrace
+  | { kind: 'callbackIssue'; documentId: string; id: number; issue: CallbackIssue }
   | GuestImageResult
   | { kind: 'visibility'; documentId: string; hidden: boolean }
   | { kind: 'edgeBack'; documentId: string }
@@ -569,7 +595,25 @@ export function jsapiLogEntry(entry: JsapiLogEntry): JsapiLogEntry {
     !isScanMethod(method) &&
     !(JSAPI_NETWORK_METHODS.has(method) && handler === 'shell') &&
     (handler !== 'mock' || ok)
-  if (!truncated && !entry.payloadOmitted && publicPayload && fitsLog(entry)) return entry
+  if (!truncated && !entry.payloadOmitted && publicPayload && fitsLog(entry)) {
+    // Also guard the renderer log writer and main-process MCP buffer when
+    // accepting calls from an older guest. Never modify the page's arguments.
+    const { params } = entry
+    if (
+      params &&
+      typeof params === 'object' &&
+      !Array.isArray(params) &&
+      Object.keys(params).some((key) => JSAPI_CALLBACK_KEYS.has(key))
+    ) {
+      return {
+        ...entry,
+        params: Object.fromEntries(
+          Object.entries(params).filter(([key]) => !JSAPI_CALLBACK_KEYS.has(key))
+        )
+      }
+    }
+    return entry
+  }
   const errorCode = (entry.result as { errorCode?: unknown } | null)?.errorCode
   return {
     ts,

@@ -2,6 +2,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::num::NonZeroU32;
 
+mod batch;
+pub use batch::MockBatch;
 mod catalog;
 pub use catalog::catalog;
 
@@ -381,6 +383,8 @@ pub struct MockPlanRequest {
 struct RuleHeader {
     // Per-request identifiers only. The RPC never receives a website address.
     scope: Option<std::num::NonZeroUsize>,
+    // Same non-empty AND clauses within this snapshot, without JS regexes.
+    condition: Option<std::num::NonZeroUsize>,
     api_name: String,
     enable: bool,
     filtered: bool,
@@ -402,7 +406,7 @@ impl MockPlanRequest {
 }
 
 fn plan_headers(rules: &[RuleHeader]) -> Vec<MockRoute> {
-    let mut unconditional = HashMap::new();
+    let mut first = HashMap::new();
     rules
         .iter()
         .enumerate()
@@ -414,14 +418,22 @@ fn plan_headers(rules: &[RuleHeader]) -> Vec<MockRoute> {
             if !rule.enable {
                 return MockRoute::Disabled;
             }
-            if let Some(&by) = unconditional
-                .get(&(name, rule.scope))
-                .or_else(|| unconditional.get(&(name, None)))
+            let group = if rule.filtered { rule.condition } else { None };
+            let first_for = |scope| {
+                let default = first.get(&(name, scope, None));
+                let same = group.and_then(|id| first.get(&(name, scope, Some(id))));
+                default.into_iter().chain(same).min().copied()
+            };
+            if let Some(by) = first_for(rule.scope)
+                .into_iter()
+                .chain(first_for(None))
+                .min()
             {
                 return MockRoute::Shadowed { by };
             }
-            if !rule.filtered {
-                unconditional.insert((name, rule.scope), i);
+            // Older hosts only sent filtered=true. These rules may all differ.
+            if !rule.filtered || group.is_some() {
+                first.insert((name, rule.scope, group), i);
             }
             MockRoute::Candidate
         })
@@ -457,8 +469,8 @@ impl MockEditRequest {
         if name.trim().is_empty() || is_reserved_mock_method(name.trim()) {
             return None;
         }
-        // Retain an edited row's priority. Place a new variant after existing
-        // conditions but before the first active default for the same API.
+        // Keep edited rows in place. Insert a new response before the first
+        // default or identical active predicate that would shadow it.
         let at = match index {
             Some(i) if i >= rules.len() => return None,
             Some(i) => i,
@@ -466,7 +478,10 @@ impl MockEditRequest {
                 .iter()
                 .position(|r| {
                     r.enable
-                        && !r.filtered
+                        && (!r.filtered
+                            || (draft.filtered
+                                && draft.condition.is_some()
+                                && r.condition == draft.condition))
                         && r.api_name == name
                         && (r.scope.is_none() || r.scope == draft.scope)
                 })
@@ -523,11 +538,74 @@ mod tests {
     use super::*;
 
     #[test]
+    fn same_condition_respects_method_site_order_and_older_hosts() {
+        use MockRoute::*;
+        let header = |method: &str, scope, condition| RuleHeader {
+            api_name: method.into(),
+            scope: std::num::NonZeroUsize::new(scope),
+            condition: std::num::NonZeroUsize::new(condition),
+            enable: true,
+            filtered: true,
+        };
+        let rules = vec![
+            header("a", 1, 1),
+            header("a", 2, 1),
+            header("b", 1, 1),
+            header("a", 0, 1),
+            header("a", 1, 1),
+            header("a", 3, 1),
+            header("a", 1, 2),
+            header("a", 0, 0),
+            header("a", 0, 0),
+            RuleHeader {
+                filtered: false,
+                ..header("a", 0, 0)
+            },
+            header("a", 2, 1),
+        ];
+        assert_eq!(
+            plan_headers(&rules),
+            vec![
+                Candidate,
+                Candidate,
+                Candidate,
+                Candidate,
+                Shadowed { by: 0 },
+                Shadowed { by: 3 },
+                Candidate,
+                Candidate,
+                Candidate,
+                Candidate,
+                Shadowed { by: 1 }
+            ]
+        );
+        let edit = |index| {
+            MockEditRequest {
+                rules: rules.clone(),
+                index,
+                draft: header("a", 1, 1),
+            }
+            .plan()
+            .unwrap()
+        };
+        assert_eq!(
+            edit(None),
+            MockEditPlan {
+                index: 0,
+                blocked_by: None,
+                hides: vec![0]
+            }
+        );
+        assert_eq!(edit(Some(4)).blocked_by, Some(0));
+    }
+
+    #[test]
     fn site_defaults_shadow_only_their_own_site() {
         use MockRoute::*;
         let header = |scope| RuleHeader {
             api_name: "getNetworkType".into(),
             scope: std::num::NonZeroUsize::new(scope),
+            condition: None,
             enable: true,
             filtered: false,
         };
@@ -584,6 +662,7 @@ mod tests {
         let plan = |index: Option<usize>, name: &str, enable: bool, filtered: bool| {
             let header = |n: &str, e, f| RuleHeader {
                 scope: None,
+                condition: None,
                 api_name: n.into(),
                 enable: e,
                 filtered: f,
@@ -627,6 +706,7 @@ mod tests {
         use MockRoute::*;
         let make = |name: &str, enable, filtered| RuleHeader {
             scope: None,
+            condition: None,
             api_name: name.into(),
             enable,
             filtered,

@@ -286,6 +286,11 @@ async function probeJsapiRoutes() {
   const mockList = [
     {
       apiName: 'getNetworkType',
+      paramRules: [{ name: 'probe', regex: '^wrong$' }],
+      response: { status: 'fail' }
+    },
+    {
+      apiName: 'getNetworkType',
       paramRules: [{ name: 'probe', regExp: '^h(?=it$)' }],
       response: { data: [{ json: { networkType: 'wifi', networkAvailable: true } }] }
     },
@@ -317,7 +322,12 @@ async function probeJsapiRoutes() {
   const missSystem = call('getSystemInfo', { probe: 'miss' })
   const signedOut = auth.map((method) => call(method, { probe: 'private' }))
   const clear = call('$mockListUpdated', { mockList: [] }, true)
-  const after = call('getNetworkType', { probe: 'hit', afterClear: true })
+  const after = call('getNetworkType', {
+    probe: 'hit',
+    afterClear: true,
+    callback: 'private-callback',
+    onProgress: 'private-progress'
+  })
   const unknown = call('constructor', { probe: 'private-jsapi-input' })
   const preview = call('previewImage', { urls: [], header: { token: 'private-jsapi-header' } })
   const missing = call('readFile', { filePath: 'ttfile://user/private-jsapi-file' })
@@ -1218,9 +1228,18 @@ try {
       startupTest.includes('startup-proxy-verified')
     )
   }
-  const entryProfile = resolve(MCP_PACKAGE_DIR, 'start-page')
-  mkdirSync(entryProfile)
-  for (const run of ['fresh', 'restart']) {
+  const entryCases = {
+    fresh: 'local start page opens the first emulated address without a CDN',
+    restart: 'manual startup keeps recent addresses without requesting them',
+    login: 'startup ignores legacy sign-in callbacks and retains other recent pages',
+    once: 'one-time navigation queued during a device change leaves no recent or startup address',
+    external: 'external edits stop writes and require a fresh check before a confirmed restart',
+    damaged: 'a truncated settings file survives startup, preference changes and window persistence'
+  }
+  for (const [run, description] of Object.entries(entryCases)) {
+    const separate = ['once', 'damaged', 'external'].includes(run)
+    const entryProfile = resolve(MCP_PACKAGE_DIR, separate ? 'start-' + run : 'start-page')
+    if (separate || run === 'fresh') mkdirSync(entryProfile)
     const result = execFileSync(
       ELECTRON_PATH,
       [
@@ -1243,10 +1262,10 @@ try {
       }
     )
     check(
-      run === 'fresh'
-        ? 'local start page opens the first emulated address without a CDN'
-        : 'manual startup keeps recent addresses without requesting them',
-      result.includes('start-page-verified')
+      description,
+      result.includes('start-page-verified') &&
+        (run !== 'damaged' ||
+          readFileSync(resolve(entryProfile, 'settings.json'), 'utf8').endsWith('"local-draft"'))
     )
   }
   const panelProfile = resolve(MCP_PACKAGE_DIR, 'startup-panel')
@@ -1406,6 +1425,10 @@ try {
   check(
     'masked addresses, editing before navigation and deletion without unintended reload',
     shellTest.includes('address-fill-verified')
+  )
+  check(
+    'one-time sign-in URLs remain navigable, editable and separate from bookmarks and history',
+    shellTest.includes('address-login-verified')
   )
   check(
     'named bookmarks, selected recent deletion and startup history privacy',
@@ -1600,6 +1623,10 @@ try {
     shellTest.includes('trace-filter-verified ' + engine)
   )
   check(
+    'callback diagnostics preserve timer order, auth errors and log privacy',
+    shellTest.includes('callback-diagnostics-verified ' + engine)
+  )
+  check(
     'H5 auth fields, safe diagnostic copy, paused and hidden document changes',
     shellTest.includes(('auth-diagnostics-verified ' + engine).trim())
   )
@@ -1640,12 +1667,30 @@ try {
     shellTest.includes(('rule-editor-verified ' + engine).trim())
   )
   check(
+    'mock probe recovers after a literal rule is removed and distinguishes event listeners',
+    shellTest.includes(('mock-probe-verified ' + engine).trim())
+  )
+  check(
+    'bulk JSON preview, append without duplicates, protected removals and delayed retry',
+    shellTest.includes(('batch-editor-verified ' + engine).trim())
+  )
+  check(
+    'matching Mock cases, switching, copying, failed save recovery and live callbacks',
+    shellTest.includes(('mock-cases-verified ' + engine).trim())
+  )
+  check(
     'dialog order, keyboard, focus isolation and shared loading state',
     shellTest.includes('feedback-verified')
   )
   check(
     'vibration badge, burst count, layout stability, toast, replay, background and synchronous mock priority',
     shellTest.includes('vibration-verified')
+  )
+  check(
+    'nearby activity retains the occurrence, restores request filters and invalidates on clear',
+    ['console', 'network', 'jsapi'].every((source) =>
+      shellTest.includes('activity-' + source + '-verified ' + engine)
+    )
   )
   check(
     'repeat log navigation, context, search counts and exact clipboard timestamp',
@@ -1718,6 +1763,14 @@ try {
   check(
     'network full-buffer refresh, unchanged polls and scroll position across panels',
     shellTest.includes('network-reading-verified ' + engine)
+  )
+  check(
+    'network navigation scope, redirect chain, paused reload, first failure and fixed selection',
+    shellTest.includes('network-navigation-verified ' + engine)
+  )
+  check(
+    'combined network filters, scoped timing, peak summary privacy and keyboard navigation',
+    shellTest.includes('network-filter-verified ' + engine)
   )
   check(
     'origin activity across ports, nested redirects, private summaries and paused filters',
@@ -1889,6 +1942,10 @@ try {
       check(
         'auth diagnostics distinguish HTTP errors and request deadlines',
         result.includes('auth-network-verified')
+      )
+      check(
+        'PC preview respects the proxy, isolates cookies and avoids replay on a reused HTTP 408 connection',
+        result.includes('preview-transport-verified')
       )
       check('Electron HTTP cookie isolation, response headers, redirects and manual proxy', true)
     } else {

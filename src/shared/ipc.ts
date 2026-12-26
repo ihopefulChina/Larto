@@ -1,6 +1,8 @@
 import type { ProxyInspection } from './proxy'
 import type { PageTiming } from './network'
 import type { OriginReport, OriginSample } from './network-origins'
+import type { ActivityReport, ActivitySample } from './activity'
+import type { SelectionReport } from './network-selection'
 import type { ToolbarPlan } from './toolbar'
 import type { FitSteps } from './auto-fit'
 import type { BacklightProfile } from '@shared/backlight'
@@ -42,6 +44,7 @@ import type {
   TraceReport
 } from './jsapi-diagnostics'
 import type { ExitReport, ExitRequest } from './page-exit'
+import type { MockBatch, BatchReport } from './mock-batch'
 import type { MockEdit, MockEditPlan, MockRoute } from './mock-rules'
 import type {
   Connectivity,
@@ -118,6 +121,8 @@ export interface VirtualFiles {
 
 export type FileRemoval = 'removed' | 'changed' | 'failed'
 
+export type SettingsIssue = 'invalid' | 'version' | 'unavailable' | 'changed'
+export type SettingsCheck = Exclude<SettingsIssue, 'changed'> | 'missing' | 'ready' | 'incompatible'
 export interface AppInfo {
   /** Validated factory bindings. Settings changes apply without refreshing this snapshot. */
   shortcuts: import('./shortcuts').Shortcuts
@@ -132,6 +137,8 @@ export interface AppInfo {
   rosetta: boolean
   isPackaged: boolean
   userDataPath: string
+  settingsMemoryOnly?: boolean
+  settingsIssue?: SettingsIssue | null
   logPath: string
   guestPartition: string
   accountStorage: 'protected' | 'memoryOnly'
@@ -139,11 +146,16 @@ export interface AppInfo {
   remoteDebugging: { setting: boolean; active: boolean; port: number }
 }
 
+export type PcPreviewHint =
+  'account' | 'forbidden' | 'rateLimit' | 'server' | 'proxySetup' | Exclude<AuthNetwork, number>
+
 export type PcPreviewResult =
   | { ok: true }
   | {
       ok: false
       reason: 'signedOut' | 'unsupported' | 'changed' | 'busy' | 'rejected' | 'unconfirmed' | 'sent'
+      hint?: PcPreviewHint
+      httpStatus?: number
     }
 
 export type LanKind = 'private' | 'other' | 'virtual' | 'linkLocal'
@@ -276,10 +288,12 @@ export interface IpcRequests {
   'app:shortcutContext': [[import('./shortcuts').ShortcutContext], void]
   'app:openExternal': [[url: string], void]
   'app:openLogFolder': [[], void]
-  'app:relaunch': [[expectedStage?: StartupStage], void]
+  'app:relaunch': [[expectedStage?: StartupStage | 'settings'], void]
   'app:copyText': [[text: string], void]
 
   'settings:get': [[], Settings]
+  'settings:openFolder': [[], void]
+  'settings:checkFile': [[], SettingsCheck]
   'settings:set': [[patch: Partial<Pick<Settings, WritableSettingKey>>], Settings]
   'url:inspect': [[input: string], AddressInspection & { history?: HistoryIntent }]
   'url:normalize': [[input: string], string | null]
@@ -400,6 +414,7 @@ export interface IpcRequests {
   'capture:save': [[id: string], PreviewSave]
   'jsapi:mockPlan': [[], MockRoute[]]
   'jsapi:mockTargets': [[], MockTargets]
+  'jsapi:mockBatch': [[batch: MockBatch], BatchReport]
   'jsapi:mockEditPlan': [[edit: MockEdit], MockEditPlan & { source: 'Rust' | 'TypeScript' }]
   'jsapi:analyze': [[calls: TraceObservation[]], TraceReport]
   'jsapi:exitPlan': [[options: ExitRequest], ExitReport]
@@ -415,6 +430,8 @@ export interface IpcRequests {
     { revision: number; report: NetworkReport; baseline?: NetworkBaseline } | null
   ]
   'network:origins': [[groups: OriginSample[][]], OriginReport]
+  'activity:timeline': [[events: ActivitySample[]], ActivityReport]
+  'network:selection': [[rows: OriginSample[]], SelectionReport]
   'network:mark': [[], NetworkBaseline | null]
   'network:unmark': [[id: number], boolean]
   'network:compare': [[id: number], NetworkComparison | null]
@@ -460,6 +477,7 @@ export interface IpcEvents {
   'proxy:changing': void
   'app:startupStage': StartupStage
   'settings:changed': Settings
+  'settings:conflict': void
   'theme:changed': { mode: ThemeMode; dark: boolean }
   'account:changed': AccountState
   'update:state': UpdateState

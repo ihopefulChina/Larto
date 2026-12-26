@@ -218,6 +218,7 @@ export async function applyProxy(
  * success until all sessions have switched and persistence has succeeded. */
 export class ProxyPolicy {
   private queue = Promise.resolve()
+  private previewQueue = Promise.resolve()
   private current?: ProxySettings
   private readonly pendingRestore = new Set<() => void>()
   constructor(private readonly apply: (proxy: ProxySettings, plan?: ProxyPlan) => Promise<void>) {}
@@ -233,6 +234,24 @@ export class ProxyPolicy {
       await queued
     } while (queued !== this.queue)
     return { ready: this.ready, current: () => queued === this.queue }
+  }
+
+  /** A reused HTTP/1.1 connection can make Chromium replay a PUT on 408.
+   * Rotate only the single-flight preview pool. A timed-out caller cannot
+   * cancel setProxy/closeAllConnections, so serialize their actual completion. */
+  preparePcPreview(signal: AbortSignal) {
+    const task = this.previewQueue.then(async () => {
+      signal.throwIfAborted()
+      if (!this.current) throw new Error('proxy unavailable')
+      const target = session.fromPartition('larto-pc-preview', { cache: false })
+      await applyProxyToSession(target, this.current)
+      return target
+    })
+    this.previewQueue = task.then(
+      () => undefined,
+      () => undefined
+    )
+    return task
   }
 
   /** A restored session can wait for a manual repair. Explicit sign-in

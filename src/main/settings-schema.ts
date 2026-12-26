@@ -3,7 +3,7 @@ import { normalizeCustomDevices } from '@shared/custom-devices'
 import { normalizeShortcutOverrides } from '@shared/shortcuts'
 import { normalizeToolbar } from '@shared/toolbar'
 import { z } from 'zod'
-import { canRemember, normalizeBookmarks, normalizeHistory } from '@shared/addresses'
+import { startupAddress, normalizeBookmarks, normalizeHistory } from '@shared/addresses'
 import { SIMULATOR_COLUMN_MAX_W, SIMULATOR_COLUMN_MIN_W } from '@shared/ide-split'
 import { isMockOrigin, parseMockRules } from '@shared/mock-rules'
 import { parseProxy } from '@shared/proxy'
@@ -51,10 +51,7 @@ export const SettingsSchema: z.ZodType<Settings, unknown> = z
     startupPanel: z.enum(DEBUG_PANELS).default(d.startupPanel),
     reopenLastUrl: z.boolean().default(d.reopenLastUrl),
     urlHistory: z.unknown().transform(normalizeHistory).default([]),
-    lastUrl: z
-      .string()
-      .default('')
-      .transform((url) => (canRemember(url) ? url : '')),
+    lastUrl: z.string().default('').transform(startupAddress),
     bookmarks: z.unknown().transform(normalizeBookmarks).default([]),
     // Old versions could save an invalid manual draft alongside "No proxy".
     // Preserve the effective policy without re-saving the invalid address.

@@ -49,6 +49,17 @@ it('rejects invalid system links before taking a turn or passing credentials to 
   ).toBe('http://localhost/new')
 })
 
+it('navigates login links verbatim without sending them through URL planning', async () => {
+  const url = 'https://example.test/callback?code=private&state=s&x=a+b#tab'
+  const wrapped = 'opdev://open?url=' + encodeURIComponent(url)
+  const client = { tryRequest: vi.fn().mockResolvedValue(null) }
+  expect(await inspectNavigationAddress(url, client)).toEqual({ url })
+  expect(await inspectNavigationAddress(wrapped, client)).toEqual({ url })
+  expect(await resolveNavigationUrl('opdev', wrapped, client)).toBe(url)
+  expect(await resolveNavigationUrl('address', url, client)).toBe(url)
+  expect(client.tryRequest).not.toHaveBeenCalled()
+})
+
 const exact = 'localhost/' + '🍎'.repeat(1015) + '?'
 const submissions = [
   ['', { error: 'empty' }],

@@ -1,5 +1,4 @@
-import { JSAPI_ERROR } from './jsapi'
-import type { JsapiInvoke } from './jsapi'
+import { JSAPI_ERROR, type CallbackIssue, type JsapiInvoke } from './jsapi'
 
 export const JSAPI_TRACE_LIMIT = 300
 export const traceRoutes = [
@@ -210,6 +209,7 @@ export interface TraceObservation {
   authNetwork?: AuthNetwork | undefined
   fileIssue?: FileIssue | undefined
   previewIssue?: PreviewIssue | undefined
+  callbackIssue?: CallbackIssue | undefined
 }
 
 export const isAuthRoute = (route: TraceRoute) => route === 'config' || route === 'auth'
@@ -400,11 +400,28 @@ function inputNotes(call: TraceObservation, index: number, notes: [number, AuthN
   if (call.signChange === 'path') notes.push([index, 'routePath'])
 }
 
+function callbackNote(issue: CallbackIssue, state: TraceState) {
+  switch (issue) {
+    case 'sameName':
+      return 'sharedName'
+    case 'nameMissing':
+      return state === 'ok' ? 'missingSuccess' : 'missingFailure'
+    case 'invokeMissing':
+      return 'missingInvoke'
+    case 'subscribeMissing':
+      return 'missingSubscription'
+    case 'exception':
+      return state === 'ok' ? 'successException' : 'failureException'
+    case 'delivery':
+      return 'delivery'
+  }
+}
 export function analyzeJsapi(calls: TraceObservation[]) {
   let configIndex: number | null = null
   let hidden: number | undefined
   const resumes: [number, number][] = []
   const authNotes: [number, AuthNote][] = []
+  const callbackNotes: [number, ReturnType<typeof callbackNote>][] = []
   const byFilter: FilterIndex = { failed: [], auth: [], mocked: [], pages: [], events: [] }
   const accessReview = calls.some((c) => c.accessMock)
     ? calls.flatMap((c, i) => (c.accessMock || isAuthRoute(c.route) ? [i] : []))
@@ -425,6 +442,7 @@ export function analyzeJsapi(calls: TraceObservation[]) {
     if (call.route === 'page') byFilter.pages.push(i)
     if (call.route === 'event') byFilter.events.push(i)
     inputNotes(call, i, authNotes)
+    if (call.callbackIssue) callbackNotes.push([i, callbackNote(call.callbackIssue, call.state)])
     return hint(call)
   })
   return {
@@ -436,6 +454,7 @@ export function analyzeJsapi(calls: TraceObservation[]) {
     configIndex: configIndex as number | null,
     hints,
     ...(authNotes.length ? { authNotes } : {}),
+    ...(callbackNotes.length ? { callbackNotes } : {}),
     ...(resumes.length ? { resumes } : {})
   }
 }

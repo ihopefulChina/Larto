@@ -251,6 +251,11 @@ export const useApp = create<AppState>((set, get) => ({
           set(catalogue(profiles, presetIndex, presetSteps))
         )
         subscribe('jsapi:mockTargetsChanged', (mockTargets) => set({ mockTargets }))
+        subscribe('settings:conflict', () =>
+          set((s) => ({
+            info: s.info ? { ...s.info, settingsMemoryOnly: true, settingsIssue: 'changed' } : null
+          }))
+        )
         subscribe('settings:changed', (s) => {
           settingsRevision += 1
           set({
@@ -361,7 +366,9 @@ export const useApp = create<AppState>((set, get) => ({
           lang: resolveLanguage(initialSettings.language, info.systemLocale ?? systemLocale),
           account: seen.has('account:changed') ? current.account : account,
           update: seen.has('update:state') ? current.update : update,
-          info,
+          info: seen.has('settings:conflict')
+            ? { ...info, settingsMemoryOnly: true, settingsIssue: 'changed' }
+            : info,
           ready: true
         })
       })().catch((err) => {

@@ -31,12 +31,12 @@ const expected = [
   { kind: 'candidate' },
   { kind: 'candidate' },
   { kind: 'candidate' },
-  { kind: 'shadowed', by: 3 },
+  { kind: 'shadowed', by: 1 },
   { kind: 'reserved' },
   { kind: 'reserved' }
 ]
 
-it('only sends method names, enabled flags and the presence of filters', async () => {
+it('sends anonymous equality identifiers instead of filters, parameters and responses', async () => {
   const request = vi.fn().mockResolvedValue(expected)
   const result = await loadMockPlan(rules, { request })
   expect(result.source).toBe('Rust')
@@ -45,7 +45,8 @@ it('only sends method names, enabled flags and the presence of filters', async (
     rules: rules.map(({ apiName, enable }, i) => ({
       apiName,
       enable,
-      filtered: i === 1 || i === 4
+      filtered: i === 1 || i === 4,
+      ...(i === 1 || i === 4 ? { condition: 2 } : {})
     }))
   })
 })

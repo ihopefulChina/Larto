@@ -23,12 +23,12 @@ import {
   type TraceReport
 } from '@shared/jsapi-diagnostics'
 import { LOCAL_METHODS, localCatalogReport, type MethodCatalog } from '@shared/jsapi-catalog'
-import { isJsapiRoutes, LOCAL_JSAPI_ROUTES, type JsapiRoutes } from '@shared/jsapi'
+import { callbackIssues, isJsapiRoutes, LOCAL_JSAPI_ROUTES, type JsapiRoutes } from '@shared/jsapi'
 import {
   isMockSyncMethod,
   isMockOrigin,
   type MockHeader,
-  mockHeader,
+  mockHeaders,
   planMockEdit,
   planMockRoutes,
   requiresRealAuth,
@@ -36,6 +36,7 @@ import {
   type MockRule,
   type MockRoute
 } from '@shared/mock-rules'
+import { planMockBatch, type BatchReport } from '@shared/mock-batch'
 import type { RustSidecarClient } from './rust-sidecar'
 import { planExit, type ExitReport, type ExitPlan } from '@shared/page-exit'
 
@@ -85,6 +86,7 @@ const traceBatch = z
         authNetwork: z.union([z.number().int(), z.enum(authTransportIssues)]).optional(),
         fileIssue: z.enum(fileIssues).optional(),
         previewIssue: z.enum(previewIssues).optional(),
+        callbackIssue: z.enum(callbackIssues).optional(),
         appKeyIssue: z.enum(appKeyIssues).optional(),
         errorCode: z.number().int().nullable()
       })
@@ -92,6 +94,10 @@ const traceBatch = z
       .refine(validAuthDiagnostics)
       .refine(validFileDiagnostics)
       .refine(validPreviewDiagnostics)
+      .refine(
+        ({ callbackIssue, route, state }) =>
+          !callbackIssue || (route !== 'event' && (state === 'ok' || state === 'failed'))
+      )
       .refine(
         (call) => call.route === 'config' || (call.signClock === undefined && !call.signChange)
       )
@@ -159,24 +165,55 @@ export async function loadJsapiRoutes(
   return { source: 'TypeScript', routes: LOCAL_JSAPI_ROUTES }
 }
 
+const batchId = z.number().int().positive().max(0xffffffff)
+const batchRows = z.array(z.tuple([batchId, batchId]))
+const batchInput = z.strictObject({ saved: batchRows, draft: batchRows })
+
+export async function readMockBatch(
+  input: unknown,
+  client?: Pick<RustSidecarClient, 'request'>
+): Promise<BatchReport> {
+  const parsed = batchInput.safeParse(input)
+  if (!parsed.success) throw new Error('Invalid batch identifiers')
+  const owner = new Map<number, number>()
+  for (const rows of [parsed.data.saved, parsed.data.draft]) {
+    for (const [group, value] of rows) {
+      if (owner.has(value) && owner.get(value) !== group)
+        throw new Error('Inconsistent batch identifiers')
+      owner.set(value, group)
+    }
+  }
+  const expected = planMockBatch(parsed.data)
+  if (client) {
+    try {
+      const native = await client.request<typeof expected>('jsapi.mock_batch', parsed.data)
+      if (isDeepStrictEqual(native, expected)) return { ...native, source: 'Rust' }
+    } catch {
+      // Older binaries still support planning the active routes.
+    }
+  }
+  return { ...expected, source: 'TypeScript' }
+}
+
 const mockEdit = z.strictObject({
   index: z.number().int().nonnegative().nullable(),
   draft: z.strictObject({
     origin: z.string().refine(isMockOrigin).optional(),
     apiName: z.string().trim().min(1),
     enable: z.boolean(),
-    filtered: z.boolean()
+    filtered: z.boolean(),
+    condition: z.number().int().positive().optional()
   })
 })
 
 // Share identifiers only within this request. Even the draft's address stays local.
 function anonymousHeaders() {
   const ids = new Map<string, number>()
-  return ({ origin, apiName, enable, filtered }: MockHeader) => {
-    if (origin === undefined) return { apiName, enable, filtered }
+  return ({ origin, ...header }: MockHeader) => {
+    if (origin === undefined) return header
     const scope = ids.get(origin) ?? ids.size + 1
     ids.set(origin, scope)
-    return { apiName, enable, filtered, scope }
+    return { ...header, scope }
   }
 }
 
@@ -186,8 +223,12 @@ export async function readMockEditPlan(
   client?: Pick<RustSidecarClient, 'request'>
 ): Promise<MockEditPlan & { source: 'Rust' | 'TypeScript' }> {
   const parsed = mockEdit.safeParse(input)
+  const headers = mockHeaders(rules)
   if (
     !parsed.success ||
+    (parsed.data.draft.condition !== undefined &&
+      (!parsed.data.draft.filtered ||
+        headers[parsed.data.draft.condition - 1]?.condition !== parsed.data.draft.condition)) ||
     (parsed.data.index !== null && parsed.data.index >= rules.length) ||
     requiresRealAuth(parsed.data.draft.apiName) ||
     isMockSyncMethod(parsed.data.draft.apiName)
@@ -198,7 +239,7 @@ export async function readMockEditPlan(
     try {
       const anonymize = anonymousHeaders()
       const result = await client.request<MockEditPlan>('jsapi.mock_edit', {
-        rules: rules.map(mockHeader).map(anonymize),
+        rules: headers.map(anonymize),
         index: parsed.data.index,
         draft: anonymize(parsed.data.draft)
       })
@@ -218,7 +259,7 @@ export async function loadMockPlan(
 ): Promise<{ source: 'Rust' | 'TypeScript'; plan: MockRoute[] }> {
   const expected = planMockRoutes(rules)
   if (client) {
-    const headers = rules.map(mockHeader).map(anonymousHeaders())
+    const headers = mockHeaders(rules).map(anonymousHeaders())
     try {
       const plan = await client.request<MockRoute[]>('jsapi.mock_plan', { rules: headers })
       if (isDeepStrictEqual(plan, expected)) return { source: 'Rust', plan }

@@ -8,8 +8,29 @@ import {
   type NetworkReport
 } from '@shared/network'
 
+import { isRedirect, queryNetwork } from './network-query'
+
 export const viewFilters = [...networkFilters, 'cached', 'redirect'] as const
 export type ViewFilter = (typeof viewFilters)[number]
+export type NavigationScope = 'all' | 'latest' | number
+
+/** The newest admitted top-level request can be older than the last row
+ * (e.g. a redirect continuing after a reload). A fixed number never follows. */
+export function navigationView(report: NetworkReport | undefined, scope: NavigationScope) {
+  const rows = report?.rows ?? []
+  const groups = report?.navigations ?? []
+  const group = scope === 'latest' ? groups[0] : groups.find((item) => item.id === scope)
+  const visible =
+    scope === 'all'
+      ? rows
+      : scope === 0
+        ? rows.filter((row) => row.navigation === undefined)
+        : group
+          ? rows.filter((row) => row.navigation === group.id)
+          : []
+  const expired = typeof scope === 'number' && !!report && !visible.length
+  return { scopeRows: visible, navigation: group, expired }
+}
 
 /** The sweep splits at every change of membership, including simultaneous handoffs. */
 export function atPeak(row: NetworkEntry, peak: NetworkPeak) {
@@ -47,21 +68,13 @@ export function networkView(
   descending: boolean,
   firstId?: number,
   band?: NetworkPeak | NetworkEntry,
-  series?: NetworkSeries
+  series?: NetworkSeries,
+  filteredPeak = false,
+  scope: NavigationScope = 'all'
 ) {
-  const needle = query.trim().toLowerCase()
-  const byId = /^#\d+$/.test(needle)
-  const matches = (report?.rows ?? []).filter(
-    (r) =>
-      !needle ||
-      (byId
-        ? r.id === Number(needle.slice(1))
-        : [r.method, r.origin + r.path, r.type, r.status, r.error, r.state]
-            .join(' ')
-            .toLowerCase()
-            .includes(needle))
-  )
-  const redirects = matches.filter((r) => r.state === 'redirect' || r.chain || r.earlierRedirect)
+  const { scopeRows, navigation, expired } = navigationView(report, scope)
+  const { matches, invalid } = queryNetwork(scopeRows, query)
+  const redirects = matches.filter(isRedirect)
   const counts = {
     all: matches.length,
     failed: filterNetwork(matches, 'failed').length,
@@ -77,27 +90,39 @@ export function networkView(
   const inChain = chain.length > 0
   // A peak requires full coverage. A request comparison accepts partial intersections.
   const indexed = series && new Map(report?.rows.map((r) => [r.id, r]))
+  const filtered =
+    filter === 'redirect'
+      ? redirects
+      : filter === 'cached'
+        ? matches.filter((r) => r.cached)
+        : filterNetwork(matches, filter)
   const rows = inChain
     ? chain
     : series && indexed
       ? series.members.map((id) => indexed.get(id)).filter((r) => r !== undefined)
       : band
-        ? (report?.rows ?? [])
+        ? (filteredPeak ? filtered : (report?.rows ?? []))
             .filter((r) => ('id' in band ? sharedTime(r, band) > 0 : atPeak(r, band)))
             .sort((a, b) => a.offsetMs - b.offsetMs || a.id - b.id)
-        : filter === 'redirect'
-          ? redirects
-          : filter === 'cached'
-            ? matches.filter((r) => r.cached)
-            : filterNetwork(matches, filter)
+        : filtered.slice()
   if (descending && !inChain && !band && !series) rows.sort((a, b) => b.durationMs - a.durationMs)
   // Zoom in on filtered rows without changing the original offsets in the detail pane.
   const start = rows.length ? Math.min(...rows.map((r) => r.offsetMs)) : 0
   const span =
-    !inChain && !band && !series && !needle && filter === 'all'
+    !inChain && !band && !series && !query.trim() && filter === 'all' && scope === 'all'
       ? (report?.timeline.spanMs ?? 0)
       : Math.max(0, ...rows.map((r) => r.offsetMs + r.durationMs - start))
-  return { counts, rows, start, span, inChain }
+  return {
+    scopeRows,
+    navigation,
+    expired,
+    counts,
+    rows,
+    start,
+    span,
+    inChain,
+    ...(invalid && { invalid })
+  }
 }
 
 export function networkHops(rows: NetworkEntry[], firstId: number) {

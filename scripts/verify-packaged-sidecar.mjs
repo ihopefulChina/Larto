@@ -528,10 +528,32 @@ function verifyJsapiRoutes() {
   assert.deepEqual(formats[3].platforms, ['android', 'pc'])
   assert.deepEqual(formats[4].platforms, ['pc'])
   const conditional = { apiName: 'getNetworkType', enable: true, filtered: true }
+  const filtered = {
+    apiName: conditional.apiName,
+    ruleName: 'filtered',
+    enable: true,
+    paramRules: [
+      { name: 'tags', regExp: '^a(?=,b)' },
+      { name: 'item', regExp: '^\\[object Object\\]$' },
+      { name: 'id', regExp: '^\\d+$' }
+    ],
+    response: { status: 'success', data: [{ type: 'json', json: {} }] }
+  }
+  const testFilters = (id) => ({
+    rules: [filtered],
+    method: filtered.apiName,
+    params: { tags: ['a', 'b'], item: {}, id }
+  })
   const reserved = [...realAuth, '$syncMockList', '$mockListUpdated']
   verifyRpc(
     [],
     [
+      ['mock.match', testFilters('１２３'), null],
+      [
+        'mock.match',
+        testFilters('123'),
+        { rule: filtered, ok: true, payload: { errMsg: filtered.apiName + ':ok' } }
+      ],
       ...reserved.map((method) => [
         'mock.match',
         { rules: [{ apiName: method }], method, params: {} },
@@ -620,6 +642,22 @@ function verifyJsapiRoutes() {
         ]
       ],
       [
+        'jsapi.mock_batch',
+        {
+          saved: [
+            [1, 1],
+            [1, 2],
+            [2, 3]
+          ],
+          draft: [
+            [1, 4],
+            [1, 1],
+            [3, 5]
+          ]
+        },
+        { added: [2], updated: [0], removed: [2], reordered: true, append: [0, 2] }
+      ],
+      [
         'jsapi.mock_edit',
         {
           rules: [
@@ -639,6 +677,26 @@ function verifyJsapiRoutes() {
           draft: conditional
         },
         { index: 1, blockedBy: null, hides: [] }
+      ],
+      [
+        'jsapi.mock_plan',
+        {
+          rules: [
+            { ...conditional, condition: 1 },
+            { ...conditional, condition: 2 },
+            { ...conditional, condition: 1, scope: 1 }
+          ]
+        },
+        [{ kind: 'candidate' }, { kind: 'candidate' }, { kind: 'shadowed', by: 0 }]
+      ],
+      [
+        'jsapi.mock_edit',
+        {
+          rules: [{ ...conditional, condition: 1 }],
+          draft: { ...conditional, condition: 1 },
+          index: null
+        },
+        { index: 0, blockedBy: null, hides: [0] }
       ],
       [
         'jsapi.mock_plan',
@@ -1025,6 +1083,17 @@ try {
     ['url.inspect', { input: 'localhost/' + '🍎'.repeat(1016) }, { error: 'tooLong' }],
     ['url.normalize', { input: 'localhost:17331' }, { url: 'http://localhost:17331' }],
     [
+      'preview.pc_failure',
+      { issue: 401 },
+      { reason: 'rejected', hint: 'account', httpStatus: 401 }
+    ],
+    [
+      'preview.pc_failure',
+      { issue: 503 },
+      { reason: 'unconfirmed', hint: 'server', httpStatus: 503 }
+    ],
+    ['preview.pc_failure', { issue: 'proxySetup' }, { reason: 'rejected', hint: 'proxySetup' }],
+    [
       'preview.lan_plan',
       {
         rows: [
@@ -1392,6 +1461,47 @@ try {
       { intervalsMs: [5, 105, 62, 45, 3], longest: 1, toPaintMs: 28 }
     ],
     [
+      'activity.timeline',
+      {
+        events: [
+          { source: 'console', offsetMs: 0, durationMs: 0, problem: true },
+          { source: 'network', offsetMs: -3000, durationMs: 3060, problem: false },
+          { source: 'jsapi', offsetMs: 900, durationMs: 10, problem: true }
+        ]
+      },
+      {
+        crossing: [1],
+        windows: [
+          { radiusMs: 500, rows: [1, 0], counts: [1, 1, 0], problems: [0] },
+          { radiusMs: 2000, rows: [1, 0, 2], counts: [1, 1, 1], problems: [0, 2] },
+          { radiusMs: 10000, rows: [1, 0, 2], counts: [1, 1, 1], problems: [0, 2] }
+        ]
+      }
+    ],
+    [
+      'network.selection',
+      {
+        rows: [
+          { state: 'complete', offsetMs: 40, durationMs: 9 },
+          { state: 'pending', offsetMs: 18, durationMs: 6 },
+          { state: 'complete', offsetMs: 10, durationMs: 10 },
+          { state: 'failed', offsetMs: 20, durationMs: 3 }
+        ]
+      },
+      {
+        timeline: { spanMs: 39, busyMs: 23, peak: 2 },
+        peaks: [
+          { offsetMs: 18, durationMs: 2 },
+          { offsetMs: 20, durationMs: 3 }
+        ],
+        complete: 2,
+        failed: 1,
+        pending: 1,
+        medianMs: 10,
+        p95Ms: 10
+      }
+    ],
+    [
       'network.origins',
       {
         groups: [
@@ -1447,6 +1557,54 @@ try {
           deltaMs: -8
         }
       ]
+    ],
+    [
+      'network.analyze',
+      {
+        nowMs: 5,
+        observations: [
+          {
+            navigationFrom: 0,
+            startMs: 1,
+            endMs: 1,
+            status: 200,
+            error: null,
+            redirect: false,
+            cached: false
+          },
+          {
+            navigationFrom: 0,
+            startMs: 2,
+            endMs: 2,
+            status: 503,
+            error: null,
+            redirect: false,
+            cached: false
+          },
+          {
+            navigationFrom: 2,
+            startMs: 5,
+            endMs: null,
+            status: null,
+            error: null,
+            redirect: false,
+            cached: false
+          }
+        ]
+      },
+      {
+        navigations: [
+          { members: [0, 1], failed: 1, pending: 0, firstFailure: 1 },
+          { members: [2], failed: 0, pending: 1 }
+        ],
+        timeline: { spanMs: 4, busyMs: 0, peak: 0 },
+        summary: { total: 3, pending: 1, failed: 1, slow: 0, cached: 0 },
+        rows: [
+          { state: 'complete', issue: null, offsetMs: 0, durationMs: 0, slow: false },
+          { state: 'failed', issue: 'server', offsetMs: 1, durationMs: 0, slow: false },
+          { state: 'pending', issue: null, offsetMs: 4, durationMs: 0, slow: false }
+        ]
+      }
     ],
     [
       'network.analyze',
@@ -1617,7 +1775,8 @@ try {
             state: 'failed',
             errorCode: 99991691,
             current: true,
-            accessMock: true
+            accessMock: true,
+            callbackIssue: 'nameMissing'
           },
           { route: 'shell', state: 'interrupted', errorCode: null, current: false },
           { route: 'page', state: 'ok', errorCode: null, current: true, visibility: 'hidden' },
@@ -1681,6 +1840,7 @@ try {
         auth: 5,
         mocked: 1,
         accessReview: [0, 1, 5, 6, 7, 10],
+        callbackNotes: [[1, 'missingFailure']],
         authNotes: [
           [6, 'accessAppConflict'],
           [6, 'ignoredState'],
@@ -1719,6 +1879,9 @@ try {
     ],
     ['settings.load', {}, { contents: null }],
     ['settings.save', { contents }, { ok: true }],
+    ['settings.save_checked', { contents: '{}', expected: null }, { changed: true }],
+    ['settings.save_checked', { contents: '{}', expected: 'different' }, { changed: true }],
+    ['settings.save_checked', { contents, expected: contents }, { ok: true }],
     ['settings.load', {}, { contents }],
     ['logs.append', { line }, { size: Buffer.byteLength(line) }]
   ]
@@ -1740,6 +1903,29 @@ try {
   )
   assert.equal(history.result.lastUrl, saved)
   assert.deepEqual(history.result.urlHistory, [saved, ...recent])
+  const callback = 'https://dev.test/callback?code=test&state=s'
+  const identity = 'https://dev.test/#mode=debug'
+  const [filtered, refused, chosen] = callRpc(
+    [],
+    [
+      [
+        'settings.normalize',
+        {
+          settings: {
+            lastUrl: callback,
+            urlHistory: [callback, 'https://dev.test/#/route?access_token=test', saved]
+          }
+        }
+      ],
+      ['settings.push_history', { settings: {}, url: callback }],
+      ['settings.push_history', { settings: {}, url: identity }]
+    ]
+  )
+  assert.deepEqual(filtered.result.urlHistory, [saved])
+  assert.equal(filtered.result.lastUrl, '')
+  assert.equal(refused.error.code, -32602)
+  assert.deepEqual(chosen.result.urlHistory, [identity])
+  assert.equal(chosen.result.lastUrl, '')
   const [normalized] = callRpc(
     [],
     [

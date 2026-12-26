@@ -101,6 +101,16 @@
 | 1cj | 手机扫码前检查本机开发服务 | `preview:checkLan`、`preview_check.rs`、`preview-check.ts`、`PreviewModal` | 仅用户操作时连接已提交本地网页端口，核对选中网卡、无应用数据、网卡移除与迟到回包、回退不重连和复制操作，手机实扫待 UAT |
 | 1ck | 登录进度与退出清理 | `account.ts`、`guest.ts`、`login-progress.ts`、`preview-session.mjs` | 核对准备、聚焦、取消与代理失败的提示。登录期间保留清理失败结果，区分设备和凭据 Cookie 失败。确认账号、租户及会话同步成功待真实账号 UAT |
 | 1cl | 启动等待与网络就绪检查 | `Startup.tsx`、`updater.ts`、`startup-recovery.mjs` | 核对会话、网络、工作区分段等待和重试，取消重启及失效确认。代理生效前不发起更新请求，失败后提供网络设置入口。实际升级待 UAT |
+| 1cm | PC 预览发送与失败处理 | `preview.pc_failure`、`http.ts`、`proxy.ts`、`PreviewModal.tsx` | 核对代理变更、同页往返、401 复查、HTTP 408 长连接重发和双语提示。旧版或禁用 Rust 仍可用。真实送达待 UAT |
+| 1cn | 临时链接和地址历史 | `addresses.rs`、`addresses.ts`、`UrlBar`、`BookmarkModal` | 手动选仅本次打开时保留原启动目标，登录参数自动跳过历史，身份链接不自动重开。验证深链、MCP、队列、单条删除保留收藏和旧版回退 |
+| 1co | Mock 用例切换与设置恢复 | `jsapi.mock_plan`、`jsapi.mock_edit`、`MockRoutingPanel`、`JsonStore` | 核对同条件优先级、复制试匹配、切换启停方法、失败草稿、设置文件头和损坏保护、旧版本回退 |
+| 1cp | 设置文件冲突与临时会话 | `settings.save_checked`、`SettingsStore`、`SettingsRecovery` | 核对启动异常时的账号、网页文件和 MCP 隔离，外部改写、恢复确认过期、旧版回退与 Mock 保存期间切换弹窗 |
+| 1cq | 批量 Mock 预览与追加 | `jsapi.mock_batch`、`MockBatchEditor`、`mock-editor.mjs` | 核对重复键、长编号、同名与跨站点、仅追加去重、移除确认、切换弹窗和保存失败后重试，旧版回退与页面回调 |
+| 1cr | Mock 试匹配过程和独立匹配兼容性 | `MockProbe`、`mock-rules.ts`、`mock_rules.rs`、`mock_probe.rs` | 核对草稿位置、网站限制、未通过条件、跳过后续规则、旧名称移除与本地事件。独立进程校验 UTF-16、参数转文本、前瞻与超时后恢复 |
+| 1cs | 网络组合筛选和匹配统计 | `network.selection`、`NetworkFilters`、`network-query.ts` | 核对响应码与路径、中文路径、排除条件、域名端口、耗时单位、跟随最新、并发交接与筛选内峰值、摘要隐私、清空和旧版回退 |
+| 1ct | 网页回调问题定位 | `guest.ts`、`JsapiTrace`、`jsapi.analyze`、`JsapiInspector` | 核对具名函数、直接回调与订阅优先级、异常分类、异步回调顺序、同方法并发和清空。授权与 Mock 原结果不变，回调标识不进入日志或 Rust |
+| 1cu | 同期活动 | `activity.timeline`、`ActivityPanel`、`activity.ts` | 从日志、请求、调用查看前后记录。核对重复项、跨越时刻的长请求、模拟与真实结果区分、清空、切身份、返回定位、旧版回退和匿名输入 |
+| 1cv | 跨刷新区分网络请求 | `NetworkLog`、`network.analyze`、`NavigationFilter`、`network-view.ts` | 核对顶层请求、迟到的子资源重定向、暂停后跟随、固定编号、未记录起点、容量淘汰、全量对比及清空。旧版回退，MCP 输出不变 |
 | 2 | MCP | `mcp.rs`、`mcp-sidecar.ts`、`mcp.ts` | 仅回环，验证工具按需加载、并发同 ID、端口切换、进程退出与 TypeScript 回退 |
 | 3 | 名称/图标 | `build/icon.icns`, `resources/`, `scripts/make-icons.mjs` | 完成 |
 | 4 | 官网（Apple 风、暗色切换） | `website/`（纯静态，无构建） + `pages.yml` | 完成；hero 为应用真实截图；Pages 已部署 https://ihopefulchina.github.io/Larto/ |

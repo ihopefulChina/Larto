@@ -3,12 +3,10 @@ import { EventEmitter } from 'node:events'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { app } from 'electron'
-import electronUpdater from 'electron-updater'
 import type { UnsupportedUpdateReason, UpdateInfoLite, UpdateState } from '@shared/ipc'
 import { createLogger } from './logger'
 import type { SettingsStore } from './store'
 
-const { autoUpdater } = electronUpdater
 const log = createLogger('updater')
 
 export interface UpdaterEvents {
@@ -103,12 +101,38 @@ export class UpdaterService extends EventEmitter<UpdaterEvents> {
   private readonly enabled: boolean
   private readonly unsupportedReason: UnsupportedUpdateReason
   private readonly isPackaged: boolean
+  private readonly testFeed?: string
+  private updater?: typeof import('electron-updater').autoUpdater
 
   constructor(
     private readonly settings: SettingsStore,
-    runtime: UpdateRuntime = defaultUpdateRuntime()
+    runtime: UpdateRuntime = defaultUpdateRuntime(),
+    private readonly waitForNetwork?: () => Promise<void>
   ) {
     super()
+    this.testFeed = runtime.isPackaged ? undefined : runtime.testFeed
+    const capability = resolveUpdateCapability({
+      platform: runtime.platform,
+      isPackaged: runtime.isPackaged,
+      ...(this.testFeed ? { testFeed: this.testFeed } : {}),
+      ...(runtime.appImage ? { appImage: runtime.appImage } : {}),
+      ...(runtime.portableExecutable ? { portableExecutable: runtime.portableExecutable } : {}),
+      ...(runtime.macDeveloperIdSigned ? { macDeveloperIdSigned: true } : {})
+    })
+    this.enabled = capability.enabled
+    this.unsupportedReason = capability.unsupportedReason ?? 'platform'
+    this.isPackaged = runtime.isPackaged
+    if (runtime.isPackaged && !this.enabled) {
+      log.info(`automatic updater disabled: ${this.unsupportedReason}`)
+    }
+  }
+
+  // checkInFlight serializes the first import and installation of the listeners.
+  // Merely showing update status or rejecting an unsupported automatic check
+  // should not initialize the platform updater or open its files.
+  private async initializeUpdater() {
+    const { default: electronUpdater } = await import('electron-updater')
+    const { autoUpdater } = electronUpdater
     autoUpdater.autoDownload = false
     autoUpdater.autoInstallOnAppQuit = false
     // Keep electron-updater's version-derived allowPrerelease value: an installed rc.1 must be
@@ -119,7 +143,7 @@ export class UpdaterService extends EventEmitter<UpdaterEvents> {
       error: (m: unknown) => log.error(m),
       debug: (m: unknown) => log.debug(m)
     }
-    const testFeed = runtime.isPackaged ? undefined : runtime.testFeed
+    const testFeed = this.testFeed
     if (testFeed) {
       // electron-updater reads provider/url and the cache dir name from a config file in dev
       // (`dev-app-update.yml`); write one into userData instead of the repo root.
@@ -132,22 +156,6 @@ export class UpdaterService extends EventEmitter<UpdaterEvents> {
       autoUpdater.forceDevUpdateConfig = true
       log.warn(`using test update feed ${testFeed}`)
     }
-    const capability = resolveUpdateCapability({
-      platform: runtime.platform,
-      isPackaged: runtime.isPackaged,
-      ...(testFeed ? { testFeed } : {}),
-      ...(runtime.appImage ? { appImage: runtime.appImage } : {}),
-      ...(runtime.portableExecutable ? { portableExecutable: runtime.portableExecutable } : {}),
-      ...(runtime.macDeveloperIdSigned ? { macDeveloperIdSigned: true } : {})
-    })
-    this.enabled = capability.enabled
-    this.unsupportedReason = capability.unsupportedReason ?? 'platform'
-    this.isPackaged = runtime.isPackaged
-    if (runtime.isPackaged && !this.enabled) {
-      log.info(`automatic updater disabled: ${this.unsupportedReason}`)
-    }
-
-    autoUpdater.on('checking-for-update', () => this.set({ status: 'checking' }))
     autoUpdater.on('update-available', (info) => {
       if (!this.manualRequested && info.version === this.settings.get().skippedUpdateVersion) {
         log.info(`update ${info.version} skipped by user; staying quiet`)
@@ -180,6 +188,8 @@ export class UpdaterService extends EventEmitter<UpdaterEvents> {
       this.set({ status: 'downloaded', info: lite(info) })
     )
     autoUpdater.on('error', (err) => this.set({ status: 'error', message: err.message }))
+    this.updater = autoUpdater
+    return autoUpdater
   }
 
   getState(): UpdateState {
@@ -189,6 +199,16 @@ export class UpdaterService extends EventEmitter<UpdaterEvents> {
   private set(state: UpdateState): void {
     this.state = state
     this.emit('state', state)
+  }
+
+  private async networkReady(): Promise<boolean> {
+    try {
+      await this.waitForNetwork?.()
+      return true
+    } catch {
+      this.set({ status: 'error', reason: 'proxy', message: 'Proxy settings unavailable' })
+      return false
+    }
   }
 
   /** `manual: false` is the silent startup check, which honours "Skip This Version". */
@@ -221,13 +241,15 @@ export class UpdaterService extends EventEmitter<UpdaterEvents> {
         })
         return Promise.resolve(this.state)
       }
-      // Swap the resting "unsupported" panel for the spinner right away, before the network
-      // round-trip, so the dialog never flashes the old answer while checking.
-      this.set({ status: 'checking' })
     }
+    // The application menu can already be active while the Chromium sessions
+    // are being configured. Join the same check during that wait.
     this.manualRequested = manual
+    this.set({ status: 'checking' })
     const operation = (async () => {
       try {
+        if (this.waitForNetwork && !(await this.networkReady())) return this.state
+        const autoUpdater = this.updater ?? (await this.initializeUpdater())
         const result = await autoUpdater.checkForUpdates()
         if (result === null && this.state.status === 'checking') {
           this.set({
@@ -253,7 +275,8 @@ export class UpdaterService extends EventEmitter<UpdaterEvents> {
   async download(): Promise<UpdateState> {
     // Unsupported installs offer the releases page instead; never start a download that cannot
     // be installed (and that macOS would reject as signature-unverifiable for ad-hoc builds).
-    if (!this.enabled || this.state.status !== 'available') return this.state
+    const autoUpdater = this.updater
+    if (!this.enabled || !autoUpdater || this.state.status !== 'available') return this.state
     const info = this.state.info
     // Move out of `available` synchronously: otherwise a fast second click can still skip or
     // re-check the update before electron-updater emits its first progress event.
@@ -266,6 +289,7 @@ export class UpdaterService extends EventEmitter<UpdaterEvents> {
       total: 0
     })
     try {
+      if (this.waitForNetwork && !(await this.networkReady())) return this.state
       await autoUpdater.downloadUpdate()
     } catch (err) {
       this.set({ status: 'error', message: err instanceof Error ? err.message : String(err) })
@@ -274,7 +298,8 @@ export class UpdaterService extends EventEmitter<UpdaterEvents> {
   }
 
   install(): void {
-    if (!this.enabled || this.state.status !== 'downloaded') return
+    const autoUpdater = this.updater
+    if (!this.enabled || !autoUpdater || this.state.status !== 'downloaded') return
     setImmediate(() => autoUpdater.quitAndInstall(false, true))
   }
 

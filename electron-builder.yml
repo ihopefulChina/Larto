@@ -13,6 +13,8 @@ directories:
   buildResources: build
   output: dist
 extraResources:
+  - from: resources/scan-notices.txt
+    to: scan-notices.txt
   - from: build/sidecar/${os}/${arch}
     to: sidecar/${arch}
     filter:
@@ -29,10 +31,15 @@ asar: true
 compression: maximum
 npmRebuild: false
 afterPack: ./scripts/after-pack.mjs
+# Keep the actual Chromium .pak basenames on Linux and Windows. Electron's
+# macOS framework uses .lproj folders with different identifiers.
 electronLanguages:
-  - zh_CN
-  - en
+  - zh-CN
+  - en-US
 mac:
+  electronLanguages:
+    - zh_CN
+    - en
   artifactName: ${productName}-${version}-mac-${arch}.${ext}
   category: public.app-category.developer-tools
   target:

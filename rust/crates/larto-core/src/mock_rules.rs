@@ -27,6 +27,8 @@ pub struct MockResponse {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MockRule {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
     pub rule_name: String,
     pub enable: bool,
     pub api_name: String,
@@ -49,6 +51,19 @@ pub fn parse_mock_rules(value: &Value) -> Vec<MockRule> {
         .iter()
         .filter_map(|raw| {
             let object = raw.as_object()?;
+            let origin = match object.get("origin") {
+                None => None,
+                Some(value) => {
+                    let origin = value.as_str()?;
+                    let page = url::Url::parse(origin).ok()?;
+                    if !matches!(page.scheme(), "http" | "https")
+                        || page.origin().ascii_serialization() != origin
+                    {
+                        return None;
+                    }
+                    Some(origin.to_owned())
+                }
+            };
             let api_name = object.get("apiName")?.as_str()?.trim().to_owned();
             if api_name.is_empty() || crate::jsapi::requires_real_auth(&api_name) {
                 return None;
@@ -114,6 +129,7 @@ pub fn parse_mock_rules(value: &Value) -> Vec<MockRule> {
                 .into_iter()
                 .collect::<Vec<_>>();
             Some(MockRule {
+                origin,
                 rule_name: object
                     .get("ruleName")
                     .and_then(Value::as_str)
@@ -161,12 +177,22 @@ pub fn match_mock_rule(
     method: &str,
     params: &Map<String, Value>,
 ) -> Option<MockHit> {
-    if crate::jsapi::requires_real_auth(method) {
+    match_mock_rule_for_origin(rules, method, params, None)
+}
+
+pub fn match_mock_rule_for_origin(
+    rules: &[MockRule],
+    method: &str,
+    params: &Map<String, Value>,
+    origin: Option<&str>,
+) -> Option<MockHit> {
+    if crate::jsapi::is_reserved_mock_method(method) {
         return None;
     }
     for rule in rules {
         if !rule.enable
             || rule.api_name != method
+            || (rule.origin.is_some() && rule.origin.as_deref() != origin)
             || !rule
                 .param_rules
                 .iter()
@@ -203,6 +229,26 @@ pub fn match_mock_rule(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn scoped_mock_requires_an_exact_origin() {
+        let a = "http://localhost:3100";
+        let rules = parse_mock_rules(&serde_json::json!([
+            {"apiName":"demo","origin":null},
+            {"apiName":"demo","origin":"http://localhost:3100/"},
+            {"apiName":"demo","origin":"file://"},
+            {"apiName":"demo","origin":"blob:http://localhost:3100/id"},
+            {"apiName":"demo","origin":a}
+        ]));
+        assert_eq!(rules.len(), 1);
+        assert!(match_mock_rule(&rules, "demo", &Map::new()).is_none());
+        let check = |origin| {
+            match_mock_rule_for_origin(&rules, "demo", &Map::new(), Some(origin)).is_some()
+        };
+        assert!(check(a));
+        assert!(!check("http://localhost:3101"));
+        assert!(!check("https://localhost:3100"));
+    }
 
     #[test]
     fn malformed_entries_are_dropped_and_valid_rules_match() {

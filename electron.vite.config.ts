@@ -11,6 +11,9 @@ export default defineConfig({
       alias: { '@shared': resolve('src/shared') }
     },
     build: {
+      // The main process and lazy MCP chunks share the bundled zod runtime.
+      // Keep the notices for dependencies no longer shipped as separate files.
+      license: { fileName: 'third-party-licenses.md' },
       rollupOptions: {
         input: { index: resolve('src/main/index.ts') }
       }

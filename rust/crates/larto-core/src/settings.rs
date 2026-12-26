@@ -19,6 +19,15 @@ pub enum ThemeMode {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DebugPanel {
+    DevTools,
+    Jsapi,
+    Network,
+    Console,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Language {
     System,
@@ -84,6 +93,8 @@ impl Default for McpSettings {
 pub struct MockLocation {
     pub latitude: f64,
     pub longitude: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accuracy: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -109,13 +120,25 @@ pub struct Settings {
     pub env: FeishuEnv,
     #[serde(rename = "deviceId")]
     pub device_id: String,
+    #[serde(rename = "customDevices")]
+    pub custom_devices: Vec<crate::devices::CustomDevice>,
     pub zoom: u32,
+    #[serde(rename = "autoFit")]
+    pub auto_fit: bool,
+    pub toolbar: Vec<String>,
+    #[serde(rename = "shortcutOverrides")]
+    pub shortcut_overrides: crate::shortcuts::Overrides,
     #[serde(rename = "showDevTools")]
     pub show_dev_tools: bool,
+    #[serde(rename = "startupPanel")]
+    pub startup_panel: DebugPanel,
     #[serde(rename = "urlHistory")]
     pub url_history: Vec<String>,
+    pub bookmarks: Vec<crate::addresses::Bookmark>,
     #[serde(rename = "lastUrl")]
     pub last_url: String,
+    #[serde(rename = "reopenLastUrl")]
+    pub reopen_last_url: bool,
     pub proxy: ProxySettings,
     pub mcp: McpSettings,
     #[serde(rename = "autoCheckUpdates")]
@@ -124,6 +147,10 @@ pub struct Settings {
     pub skipped_update_version: Option<String>,
     #[serde(rename = "mockLocation")]
     pub mock_location: Option<MockLocation>,
+    #[serde(rename = "syncBrowserLocation")]
+    pub sync_browser_location: bool,
+    #[serde(rename = "simulateLocationUpdates")]
+    pub simulate_location_updates: bool,
     #[serde(rename = "mockRules")]
     pub mock_rules: Vec<MockRule>,
     #[serde(rename = "guestDebugIdentity")]
@@ -146,15 +173,24 @@ impl Default for Settings {
             language: Language::System,
             env: FeishuEnv::Feishu,
             device_id: DEFAULT_DEVICE_ID.into(),
+            custom_devices: Vec::new(),
             zoom: DEFAULT_ZOOM,
+            auto_fit: false,
+            toolbar: crate::toolbar::defaults(),
+            shortcut_overrides: Default::default(),
             show_dev_tools: true,
+            startup_panel: DebugPanel::DevTools,
             url_history: vec![],
+            bookmarks: vec![],
             last_url: String::new(),
+            reopen_last_url: true,
             proxy: ProxySettings::default(),
             mcp: McpSettings::default(),
             auto_check_updates: true,
             skipped_update_version: None,
             mock_location: None,
+            sync_browser_location: false,
+            simulate_location_updates: false,
             mock_rules: vec![],
             guest_debug_identity: false,
             remote_debugging: false,
@@ -172,23 +208,18 @@ impl Settings {
         if self.version != 1 {
             return Err("unsupported settings version".into());
         }
-        if !matches!(self.proxy.mode.as_str(), "system" | "none" | "manual") {
-            return Err("invalid proxy mode".into());
-        }
-        if self.proxy.mode == "manual" && self.proxy.url.trim().is_empty() {
-            return Err("manual proxy address is required".into());
-        }
+        crate::proxy::normalize(&mut self.proxy)?;
         if !(1024..=65535).contains(&self.mcp.port) {
             return Err("MCP port must be between 1024 and 65535".into());
         }
-        if self.url_history.len() > MAX_URL_HISTORY {
-            self.url_history.truncate(MAX_URL_HISTORY);
+        crate::addresses::normalize_history(&mut self.url_history);
+        if !crate::addresses::can_remember(&self.last_url) {
+            self.last_url.clear();
         }
-        self.url_history
-            .retain(|item| item.encode_utf16().count() <= MAX_URL_LENGTH);
         if let Some(location) = &self.mock_location {
             if !(-90.0..=90.0).contains(&location.latitude)
                 || !(-180.0..=180.0).contains(&location.longitude)
+                || location.accuracy.is_some_and(|v| !v.is_finite() || v < 0.0)
             {
                 return Err("mock location is outside geographic bounds".into());
             }
@@ -206,19 +237,77 @@ impl Settings {
         Ok(self)
     }
 
+    pub fn push_history(&mut self, input: &str) -> Result<(), &'static str> {
+        if input.is_empty() || input.encode_utf16().count() > MAX_URL_LENGTH {
+            return Err("invalid history URL");
+        }
+        if !crate::addresses::can_remember(input) {
+            return Err("address contains credentials");
+        }
+        self.url_history.insert(0, input.to_owned());
+        crate::addresses::normalize_history(&mut self.url_history);
+        self.last_url = input.to_owned();
+        Ok(())
+    }
+
     pub fn from_json(value: &str) -> Result<Self, String> {
         let mut raw: Value = serde_json::from_str(value).map_err(|error| error.to_string())?;
         if !raw.is_object() {
             raw = Value::Object(serde_json::Map::new());
         }
+        let custom_devices = raw
+            .as_object_mut()
+            .and_then(|object| object.remove("customDevices"))
+            .map(|input| crate::devices::custom_devices(&input))
+            .unwrap_or_default();
+        let shortcut_overrides = raw
+            .as_object_mut()
+            .and_then(|object| object.remove("shortcutOverrides"))
+            .map(|input| crate::shortcuts::normalize(&input))
+            .unwrap_or_default();
+        let toolbar = raw
+            .as_object_mut()
+            .and_then(|object| object.remove("toolbar"))
+            .map(|input| crate::toolbar::normalize(&input))
+            .unwrap_or_else(crate::toolbar::defaults);
         let rules = raw
             .as_object_mut()
             .and_then(|object| object.remove("mockRules"))
-            .map(|value| parse_mock_rules(&value))
+            .map(|mut value| {
+                if let Some(rows) = value.as_array_mut() {
+                    for row in rows {
+                        if let Some(site_rule) = row.get_mut("siteRule") {
+                            *row = if site_rule.get("origin").is_some() {
+                                site_rule.take()
+                            } else {
+                                Value::Null
+                            };
+                        }
+                    }
+                }
+                parse_mock_rules(&value)
+            })
+            .unwrap_or_default();
+        // A malformed legacy entry must not discard its valid neighbours.
+        if let Some(history) = raw.get_mut("urlHistory") {
+            if let Some(entries) = history.as_array_mut() {
+                entries.retain(Value::is_string);
+            } else {
+                *history = Value::Array(Vec::new());
+            }
+        }
+        let bookmarks = raw
+            .as_object_mut()
+            .and_then(|object| object.remove("bookmarks"))
+            .map(crate::addresses::normalize)
             .unwrap_or_default();
         let mut settings =
             serde_json::from_value::<Self>(raw).map_err(|error| error.to_string())?;
+        settings.toolbar = toolbar;
+        settings.shortcut_overrides = shortcut_overrides;
+        settings.custom_devices = custom_devices;
         settings.mock_rules = rules;
+        settings.bookmarks = bookmarks;
         settings.validate()
     }
 }
@@ -233,6 +322,7 @@ mod tests {
         assert_eq!(settings.device_id, DEFAULT_DEVICE_ID);
         assert_eq!(settings.mcp.port, DEFAULT_MCP_PORT);
         assert!(settings.show_dev_tools);
+        assert_eq!(settings.startup_panel, DebugPanel::DevTools);
     }
 
     #[test]
@@ -245,6 +335,14 @@ mod tests {
         assert!(Settings::from_json(&json).is_ok());
         assert_eq!(Settings::from_json("{}").unwrap(), Settings::default());
         assert_eq!(Settings::from_json("[]").unwrap(), Settings::default());
+        let scoped = Settings::from_json(
+            r#"{"mockRules":[{"siteRule":{"apiName":"demo","origin":"https://a.example"}},{"siteRule":{"apiName":"demo"}},{"siteRule":{"apiName":"demo","origin":null}}]}"#,
+        ).unwrap();
+        assert_eq!(scoped.mock_rules.len(), 1);
+        assert_eq!(
+            scoped.mock_rules[0].origin.as_deref(),
+            Some("https://a.example")
+        );
         let with_malformed_rule =
             r#"{"mockRules":[null,{"apiName":"config"},{"apiName":"showToast"}]}"#;
         assert_eq!(
@@ -258,6 +356,7 @@ mod tests {
         invalid.mock_location = Some(MockLocation {
             latitude: 91.0,
             longitude: 0.0,
+            accuracy: None,
         });
         assert!(invalid.validate().is_err());
     }

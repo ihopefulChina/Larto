@@ -2,11 +2,13 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { app, BrowserWindow, screen, shell } from 'electron'
 import { APP_NAME } from '@shared/constants'
+import { customProfile } from '@shared/custom-devices'
 import { findDevice, type DeviceSpec } from '@shared/devices'
 import type { IpcEventChannel, IpcEvents } from '@shared/ipc'
 import type { SettingsStore } from './store'
 import { resolveTheme, windowBackgroundColor } from './theme'
 import { createLogger } from './logger'
+import { storageAccess } from './web-storage'
 import { DEFAULT_WINDOW, localWindowSize, type WindowSizer } from './window-sizes'
 
 const log = createLogger('window')
@@ -65,7 +67,8 @@ function nativeFrameSize(win: BrowserWindow): NativeFrameSize {
 export function fitWindowToDevice(
   device: DeviceSpec,
   zoom: number,
-  sizeFor: WindowSizer = localWindowSize
+  sizeFor: WindowSizer = localWindowSize,
+  autoFit = false
 ): void {
   const win = getMainWindow()
   if (!win) return
@@ -75,10 +78,13 @@ export function fitWindowToDevice(
   // bounds; unlike `useContentSize`, this therefore cannot add the frame again on every launch.
   const frame = nativeFrameSize(win)
   const isPc = device.platform === 'pc'
-  const size = sizeFor(device, zoom)
+  // In auto mode the simulated screen follows the window. A tablet's
+  // unscaled minimum would prevent shrinking the window after rotation.
+  const size = autoFit ? DEFAULT_WINDOW : sizeFor(device, zoom)
   const minWidth = Math.min(size.minWidth + frame.width, area.width)
   const minHeight = Math.min(size.minHeight + frame.height, area.height)
   win.setMinimumSize(minWidth, minHeight)
+  if (autoFit) return
   if (win.isFullScreen() || win.isMaximized()) return
   const bounds = win.getBounds()
   const wanted = framedSize(size, area, frame)
@@ -115,7 +121,7 @@ export function createMainWindow(
     process.platform === 'darwin'
       ? ({
           titleBarStyle: 'hiddenInset',
-          trafficLightPosition: { x: 12, y: 14 }
+          trafficLightPosition: { x: 12, y: 19 }
         } as const)
       : {}
 
@@ -151,6 +157,7 @@ export function createMainWindow(
   win.once('ready-to-show', show)
   win.on('close', () => persistBounds(win, settings))
   win.on('closed', () => {
+    storageAccess.release()
     mainWindow = null
   })
 
@@ -167,6 +174,7 @@ export function createMainWindow(
   }
   win.webContents.on('will-navigate', guardShellNavigation)
   win.webContents.on('will-redirect', guardShellNavigation)
+  win.webContents.on('did-navigate', () => storageAccess.release())
 
   if (!app.isPackaged && process.env['ELECTRON_RENDERER_URL']) {
     void win.loadURL(process.env['ELECTRON_RENDERER_URL'])
@@ -203,11 +211,14 @@ export function isCurrentShellUrl(url: string): boolean {
 }
 
 function restoreBounds(settings: SettingsStore, sizeFor: WindowSizer) {
-  const { windowBounds: saved, deviceId, zoom } = settings.get()
+  const { windowBounds: saved, deviceId, zoom, autoFit } = settings.get()
   // First launch: size the window so the default device is fully visible (centred by Electron).
+  if (!saved && autoFit)
+    return framedSize(DEFAULT_WINDOW, screen.getPrimaryDisplay().workArea, { width: 0, height: 0 })
+  const custom = settings.get().customDevices?.find((row) => row.id === deviceId)
   if (!saved)
     return sizeForDevice(
-      findDevice(deviceId),
+      custom ? customProfile(custom).device : findDevice(deviceId),
       zoom,
       screen.getPrimaryDisplay().workArea,
       undefined,

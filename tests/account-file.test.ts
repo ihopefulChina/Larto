@@ -14,6 +14,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AccountInfo } from '../src/shared/account'
+import { alignTenant, matchesSwitchTarget } from '../src/main/passport'
+import { withoutCredentialIds } from '../src/main/account-work'
 
 const { vault, log } = vi.hoisted(() => ({
   vault: {
@@ -57,6 +59,25 @@ function metadata(env: AccountInfo['env'] = 'feishu'): AccountInfo {
     tenantList: [tenant]
   }
 }
+
+it('removes all switch credentials from MCP without changing the stored metadata', () => {
+  const original = metadata()
+  original.user.loginCredentialId = 'private-login'
+  original.tenant.credentialId = 'private-primary'
+  original.tenantList.push({
+    ...original.tenant,
+    name: 'Second',
+    credentialId: 'private-secondary'
+  })
+  const visible = withoutCredentialIds(original)
+  expect(JSON.stringify(visible)).not.toContain('private-')
+  expect(visible.tenantList[1]?.name).toBe('Second')
+  expect(visible.user.loginCredentialId).toBe('')
+  expect(original.tenantList[1]?.credentialId).toBe('private-secondary')
+  expect(original.tenant.credentialId).toBe('private-primary')
+  expect(original.user.loginCredentialId).toBe('private-login')
+})
+
 const values = () => ({
   session: randomBytes(16).toString('hex'),
   sessionList: [randomBytes(12).toString('hex'), randomBytes(12).toString('hex')],
@@ -104,8 +125,209 @@ beforeEach(() => {
 })
 afterEach(() => rmSync(dir, { recursive: true, force: true }))
 
+it.each(['feishu', 'lark'] as const)(
+  'keeps a verified %s tenant across incomplete profile refreshes and switches',
+  (env) => {
+    const profile = metadata(env)
+    profile.user.id = profile.tenant.userId = 'selected'
+    const primaryRow = { ...profile.tenant }
+    const other = { ...primaryRow, userId: 'other' }
+    profile.tenantList = [other, primaryRow]
+    const target = { ...profile.tenant, id: 'verified', credentialId: 'never-copy' }
+    expect(alignTenant(profile, { ...target, userId: 'other' })).toBe(false)
+    expect(alignTenant(profile, { ...target, brand: env === 'feishu' ? 'lark' : 'feishu' })).toBe(
+      false
+    )
+    expect(profile.tenant.id).toBe('')
+    expect(alignTenant(profile, target)).toBe(true)
+    expect(profile.tenant.id).toBe('verified')
+    expect(primaryRow.id).toBe('verified')
+    expect(other.id).toBe('')
+    expect(profile.tenant.credentialId).toBe('')
+    expect(alignTenant(profile, { ...target, id: 'conflict' })).toBe(false)
+    expect(profile.tenant.id).toBe('verified')
+  }
+)
+
+it('allows an unfamiliar brand on refresh without enabling unknown switch targets', () => {
+  const profile = metadata()
+  profile.user.id = profile.tenant.userId = 'same'
+  const original = { ...profile.tenant, id: 'old', brand: 'future-brand' }
+  expect(alignTenant(profile, original)).toBe(true)
+  expect(profile.tenant.id).toBe('old')
+})
+
+it('requires the new profile to match both the selected user and tenant before saving', () => {
+  const profile = metadata()
+  profile.user.id = profile.tenant.userId = 'next'
+  profile.tenant.id = 'selected'
+  expect(matchesSwitchTarget(profile, profile.tenant)).toBe(true)
+  expect(matchesSwitchTarget(profile, { ...profile.tenant, userId: 'previous' })).toBe(false)
+  expect(matchesSwitchTarget(profile, { ...profile.tenant, id: 'previous' })).toBe(false)
+  expect(matchesSwitchTarget(profile, { ...profile.tenant, id: '' })).toBe(true)
+})
+
 describe.each(modes)('AccountStorage %s', (mode) => {
   const create = () => new AccountStorage(dir, mode === 'Rust' ? native : null)
+  const serviceFor = (store = create()) =>
+    new AccountService(
+      () => 'feishu',
+      () => 'en-US',
+      () => ({ mode: 'system', url: '', bypass: '' }),
+      store
+    )
+
+  it('reports a site wipe cookie error without resetting the account and ignores superseded results', async () => {
+    const service = serviceFor()
+    const changed = vi.fn()
+    service.on('change', changed)
+    const rejected = () => Promise.reject(new Error('private'))
+    await service.observeCookieRestore(rejected())
+    expect(service.getState()).toEqual({ status: 'signedOut', cleanup: 'cookies' })
+    expect(changed).toHaveBeenCalledExactlyOnceWith(service.getState(), 'cookies')
+    const late = service.observeCookieRestore(rejected())
+    service.retrySync()
+    await late
+    expect(service.getState()).toEqual({ status: 'signedOut' })
+    expect(changed).toHaveBeenCalledTimes(2)
+    service.cookieSyncFailed(service.getState())
+    await service.observeCookieRestore(Promise.resolve())
+    expect(service.getState()).toEqual({ status: 'signedOut' })
+    expect(changed).toHaveBeenCalledTimes(3)
+    expect(changed).toHaveBeenLastCalledWith(service.getState(), 'cookies')
+  })
+
+  it('preserves a storage failure when the site wipe repairs only the cookie cleanup', async () => {
+    const service = serviceFor()
+    mkdirSync(file)
+    const failed = service.logout()
+    service.cookieSyncFailed(failed)
+    expect(service.getState()).toEqual({ status: 'signedOut', cleanup: 'both' })
+    await service.observeCookieRestore(Promise.resolve())
+    expect(service.getState()).toEqual({ status: 'signedOut', cleanup: 'storage' })
+  })
+
+  it.each(['before cancel', 'after cancel', 'login failure'])(
+    'retains a failed cleanup across a sign-in prompt (%s)',
+    async (when) => {
+      const service = serviceFor()
+      const initial = service.logout()
+      service.cookieSyncFailed(initial)
+      service.retrySync()
+      const owner = service.getState()
+      const gate = Promise.withResolvers<void>()
+      const login = service.login(() => gate.promise)
+      if (when !== 'after cancel') service.cookieSyncFailed(owner)
+      expect(service.getState().status).toBe('signingIn')
+      if (when === 'login failure') {
+        gate.reject(new Error('network unavailable'))
+        await expect(login).rejects.toMatchObject({ code: 'ERR_PROXY_CONNECTION_FAILED' })
+      } else {
+        service.cancelLogin()
+        if (when === 'after cancel') service.cookieSyncFailed(owner)
+        gate.resolve()
+        await login
+      }
+      expect(service.getState()).toEqual({ status: 'signedOut', cleanup: 'cookies' })
+      service.retrySync()
+      service.cookieSyncFailed(owner)
+      expect(service.getState()).toEqual({ status: 'signedOut' })
+      expect(service.getAdoptCookies()).toBeNull()
+    }
+  )
+
+  it('keeps storage and cookie errors separate across sign-in and ignores late site wipes after logout', async () => {
+    const service = serviceFor()
+    mkdirSync(file)
+    service.logout()
+    const gate = Promise.withResolvers<void>()
+    const login = service.login(() => gate.promise)
+    await service.observeCookieRestore(Promise.reject(new Error('private')))
+    expect(service.getState().status).toBe('signingIn')
+    const repair = service.observeCookieRestore(Promise.resolve())
+    service.cancelLogin()
+    expect(service.getState()).toEqual({ status: 'signedOut', cleanup: 'both' })
+    await repair
+    expect(service.getState()).toEqual({ status: 'signedOut', cleanup: 'storage' })
+    const late = service.observeCookieRestore(Promise.reject(new Error('private')))
+    rmSync(file, { recursive: true })
+    service.logout()
+    gate.resolve()
+    await Promise.all([late, login])
+    expect(service.getState()).toEqual({ status: 'signedOut' })
+  })
+
+  it('distinguishes a missing or cleared session from a damaged or unreadable one', () => {
+    for (const setup of [() => {}, () => create().clear()]) {
+      setup()
+      const service = serviceFor()
+      service.restore()
+      expect(service.getState()).toEqual({ status: 'signedOut' })
+      expect(service.retryRestore()).toBe('ignored')
+    }
+    for (const kind of ['directory', 'damaged']) {
+      rmSync(file)
+      if (kind === 'directory') mkdirSync(file)
+      else writeFileSync(file, '{"private-marker":')
+      const service = serviceFor()
+      service.restore()
+      expect(service.getState()).toEqual({ status: 'signedOut', restoreIssue: 'unreadable' })
+      const changed = vi.fn()
+      service.on('change', changed)
+      expect(service.retryRestore()).toBe('failed')
+      expect(changed).toHaveBeenCalledExactlyOnceWith(service.getState(), 'prompt')
+      service.cookieSyncFailed(service.getState())
+      expect(service.retryRestore()).toBe('ignored')
+      service.retrySync()
+      expect(service.getState()).toEqual({ status: 'signedOut', restoreIssue: 'unreadable' })
+      if (kind === 'damaged') expect(readFileSync(file, 'utf8')).toBe('{"private-marker":')
+      rmSync(file, { recursive: true })
+      create().clear()
+      expect(service.retryRestore()).toBe('empty')
+      expect(service.retrySave()).toBe('ignored')
+      expect(service.getState()).toEqual({ status: 'signedOut' })
+      expect(service.retryRestore()).toBe('ignored')
+    }
+    expect(vault.decryptString).not.toHaveBeenCalled()
+    expect(JSON.stringify(log.mock.calls)).not.toContain('private-marker')
+  })
+
+  it('does not retry a failed restore after logout or during a new sign-in', async () => {
+    writeFileSync(file, '{')
+    const service = serviceFor()
+    service.restore()
+    const pending = Promise.withResolvers<void>()
+    const login = service.login(() => pending.promise)
+    expect(service.retrySave()).toBe('ignored')
+    expect(service.retryRestore()).toBe('ignored')
+    service.cancelLogin()
+    pending.resolve()
+    await login
+    expect(service.getState()).toEqual({ status: 'signedOut', restoreIssue: 'unreadable' })
+    service.logout()
+    expect(service.retryRestore()).toBe('ignored')
+    expect(disk()).toEqual(empty)
+  })
+
+  it('exposes a cleanup retry if the system cannot protect or discard a previous session', () => {
+    const store = create()
+    store.save(metadata(), values())
+    vault.isEncryptionAvailable.mockReturnValue(false)
+    const clear = vi.spyOn(store, 'clear').mockImplementationOnce(() => {
+      throw new Error('private-marker')
+    })
+    const service = serviceFor(store)
+    service.restore()
+    expect(service.getState()).toEqual({ status: 'signedOut', cleanup: 'storage' })
+    expect(service.retryRestore()).toBe('ignored')
+    service.retrySync()
+    expect(clear).toHaveBeenCalledTimes(2)
+    expect(disk()).toEqual(empty)
+    expect(service.getState()).toEqual({ status: 'signedOut' })
+    expect(vault.decryptString).not.toHaveBeenCalled()
+    expect(JSON.stringify(log.mock.calls)).not.toContain('private-marker')
+  })
+
   it('stores only sealed cookies, preserves both brands and commits the complete next snapshot', () => {
     const store = create()
     expect(store.restore('feishu')).toBeNull()
@@ -128,10 +350,11 @@ describe.each(modes)('AccountStorage %s', (mode) => {
     const raw = readFileSync(file, 'utf8')
     if (process.platform !== 'win32') expect(statSync(file).mode & 0o777).toBe(0o600)
     if (mode === 'Rust') {
-      expect(rpcCalls().map((c) => c.method)).toEqual(['account.load', 'account.save'])
-      expect(rpcCalls()[1].params).toStrictEqual({ contents: raw })
-      expect(vi.mocked(spawnSync).mock.calls[1]?.[1]).toEqual(['--account'])
-      expect(JSON.parse(String(vi.mocked(spawnSync).mock.results[1]?.value.stdout)).result).toEqual(
+      // The first launch has no file, so the first native call must be a sealed write.
+      expect(rpcCalls().map((c) => c.method)).toEqual(['account.save'])
+      expect(rpcCalls()[0].params).toStrictEqual({ contents: raw })
+      expect(vi.mocked(spawnSync).mock.calls[0]?.[1]).toEqual(['--account'])
+      expect(JSON.parse(String(vi.mocked(spawnSync).mock.results[0]?.value.stdout)).result).toEqual(
         { ok: true }
       )
     } else expect(spawnSync).not.toHaveBeenCalled()
@@ -142,7 +365,13 @@ describe.each(modes)('AccountStorage %s', (mode) => {
     expect(create().restore('lark')).toBeNull()
     expect(vault.decryptString).not.toHaveBeenCalled()
     expect(create().restore(a.env)).toEqual({ account: a, secrets })
-    const next = { ...a, tenant: { ...a.tenant, userId: 'next', credentialId: 'other' } }
+    const nextTenant = { ...a.tenant, userId: 'next', credentialId: 'other' }
+    const next = {
+      ...a,
+      user: { ...a.user, id: nextTenant.userId },
+      tenant: nextTenant,
+      tenantList: [{ ...a.tenant, userId: 'previous' }, nextTenant]
+    }
     const rotated = { ...secrets, session: values().session }
     store.save(next, rotated)
     expect(create().restore(a.env)).toEqual({ account: next, secrets: rotated })
@@ -169,9 +398,22 @@ describe.each(modes)('AccountStorage %s', (mode) => {
     delete old.account.tenantList
     delete old.account.user.loginCredentialId
     delete old.account.tenant.credentialId
-    for (const extra of [undefined, 'not valid base64', 'AA==']) {
+    for (const extra of [
+      undefined,
+      'not valid base64',
+      'AA==',
+      123,
+      { value: 'invalid-extra' },
+      ['invalid-extra']
+    ]) {
       writeFileSync(file, JSON.stringify({ ...old, extraEnc: extra }))
       const result = create().restore('feishu')
+      if (mode === 'Rust') {
+        const response = String(vi.mocked(spawnSync).mock.results.at(-1)?.value.stdout)
+        expect(JSON.parse(response).error).toBeUndefined()
+        expect(response).not.toContain('not valid base64')
+        expect(response).not.toContain('invalid-extra')
+      }
       expect(result?.secrets).toEqual({ ...secrets, extra: [] })
       expect(result?.account).toMatchObject({
         tenantList: [],
@@ -180,7 +422,33 @@ describe.each(modes)('AccountStorage %s', (mode) => {
       })
     }
   })
-  it('reads an unversioned legacy profile locally and writes v1 on the next save', () => {
+  it.each(['feishu', 'lark'] as const)(
+    'restores the %s picker without duplicates or unrelated brands',
+    (env) => {
+      const record = metadata(env)
+      record.user.id = record.tenant.userId = 'primary'
+      const other = env === 'feishu' ? 'lark' : 'feishu'
+      const first = { ...record.tenant, userId: 'other', brand: env + '-pre' }
+      record.tenantList = [
+        { ...first, brand: other, isLogin: true },
+        first,
+        { ...first, isLogin: true },
+        { ...first, userId: 'foreign', brand: other + '-boe' },
+        { ...first, userId: 'unknown', brand: 'unknown' }
+      ]
+      create().save(record, values())
+      const bytes = readFileSync(file, 'utf8')
+      const expected = [record.tenant, first]
+      expect(create().restore(env)?.account.tenantList).toEqual(expected)
+      if (mode === 'Rust') {
+        const response = JSON.parse(String(vi.mocked(spawnSync).mock.results.at(-1)?.value.stdout))
+        expect(JSON.parse(response.result.contents).account.tenantList).toEqual(expected)
+      }
+      expect(readFileSync(file, 'utf8')).toBe(bytes)
+    }
+  )
+
+  it('reads an unversioned legacy profile and writes v1 only on the next save', () => {
     const secrets = values()
     create().save(metadata(), secrets)
     const legacy = disk()
@@ -190,6 +458,11 @@ describe.each(modes)('AccountStorage %s', (mode) => {
     expect(reopened.restore('feishu')).toEqual({ account: metadata(), secrets })
     expect(disk()).toEqual(legacy)
     reopened.save(metadata(), secrets)
+    if (mode === 'Rust') {
+      expect(rpcCalls().at(-1)?.method).toBe('account.save')
+      for (const call of vi.mocked(spawnSync).mock.results)
+        expect(JSON.parse(String(call.value.stdout)).error).toBeUndefined()
+    }
     expect(disk().version).toBe(1)
     expect(create().restore('feishu')?.secrets).toEqual(secrets)
   })
@@ -221,9 +494,14 @@ describe.each(modes)('AccountStorage %s', (mode) => {
     vault.decryptString.mockImplementationOnce(() => {
       throw new Error(secrets.session)
     })
-    expect(create().restore('feishu')).toBeNull()
+    const store = create()
+    const service = serviceFor(store)
+    service.restore()
+    expect(service.getState()).toEqual({ status: 'signedOut', restoreIssue: 'locked' })
+    expect(service.getSession()).toBeNull()
     expect(readFileSync(file, 'utf8')).toBe(contents)
     expect(create().restore('feishu')?.secrets).toEqual(secrets)
+    expect(store.restore('feishu')?.secrets).toEqual(secrets)
     expect(JSON.stringify(log.mock.calls)).not.toContain(secrets.session)
   })
   it('clears the old profile on keyring loss or partial encryption failure without leaking inputs', () => {
@@ -248,9 +526,91 @@ describe.each(modes)('AccountStorage %s', (mode) => {
     expect(JSON.stringify(log.mock.calls)).not.toContain(secrets.session)
     expect(JSON.stringify(rpcCalls())).not.toContain(secrets.session)
   })
-  it('propagates failed commits and clears the current process on logout even when disk cleanup fails', () => {
+  it.each([true, false])(
+    'preserves the old file when optional metadata is malformed (keyring %s)',
+    (available) => {
+      const store = create()
+      store.save(metadata(), values())
+      const original = readFileSync(file)
+      const invalid = metadata()
+      invalid.tenantList = [{ ...invalid.tenant, isLogin: 'false' as unknown as boolean }]
+      vault.encryptString.mockClear()
+      vault.isEncryptionAvailable.mockReturnValue(available)
+      const clear = vi.spyOn(store, 'clear')
+      expect(() => store.save(invalid, values())).toThrow('inconsistent account metadata')
+      expect(clear).not.toHaveBeenCalled()
+      expect(vault.encryptString).not.toHaveBeenCalled()
+      expect(readFileSync(file)).toEqual(original)
+    }
+  )
+
+  it.each(['encryption', 'keyring'])(
+    'reports an uncleared old record after %s failure and retries only local storage',
+    (cause) => {
+      const store = create()
+      const current = values()
+      store.save(metadata(), values())
+      const old = readFileSync(file)
+      const clear = vi.spyOn(store, 'clear').mockImplementationOnce(() => {
+        throw new Error(current.session)
+      })
+      if (cause === 'encryption')
+        vault.encryptString.mockImplementationOnce(() => {
+          throw new Error(current.session)
+        })
+      else vault.isEncryptionAvailable.mockReturnValue(false)
+      expect(store.save(metadata(), current)).toBe('stale')
+      expect(readFileSync(file)).toEqual(old)
+      expect(clear).toHaveBeenCalledTimes(1)
+      expect(vault.decryptString).not.toHaveBeenCalled()
+      vault.isEncryptionAvailable.mockReturnValue(false)
+      expect(store.save(metadata(), current)).toBe('memoryOnly')
+      expect(disk()).toEqual(empty)
+      vault.isEncryptionAvailable.mockReturnValue(true)
+      expect(store.save(metadata(), current)).toBeUndefined()
+      expect(create().restore('feishu')?.secrets).toEqual(current)
+      expect(JSON.stringify(log.mock.calls)).not.toContain(current.session)
+      expect(JSON.stringify(rpcCalls())).not.toContain(current.session)
+    }
+  )
+
+  it('does not replace the previous file when a switch produced an inconsistent snapshot', () => {
+    const store = create()
+    store.save(metadata(), values())
+    const previous = disk()
+    const mixed = metadata()
+    mixed.tenant.userId = 'mismatch'
+    expect(() => store.save(mixed, values())).toThrow('inconsistent')
+    expect(disk()).toEqual(previous)
+  })
+  it.each(['wrong user', 'wrong brand', 'other prerelease brand'])(
+    'rejects %s before any decryption',
+    (kind) => {
+      create().save(metadata(), values())
+      const saved = disk()
+      if (kind === 'wrong user') saved.account.tenant.userId = 'conflict'
+      else saved.account.tenant.brand = kind === 'wrong brand' ? 'lark' : 'lark-pre'
+      writeProfileJson(file, JSON.stringify(saved))
+      expect(create().restore('feishu')).toBeNull()
+      expect(vault.decryptString).not.toHaveBeenCalled()
+      expect(disk()).toEqual(saved)
+    }
+  )
+
+  it.each(['', 'feishu-boe', 'feishu-pre'])(
+    'accepts matching legacy, BOE and pre-release records (%s)',
+    (brand) => {
+      const user = metadata()
+      user.tenant.brand = brand
+      create().save(user, values())
+      expect(create().restore('feishu')?.account).toEqual(user)
+    }
+  )
+  it('revokes access, reports failed account cleanup and retries without retaining stale errors', () => {
     mkdirSync(file)
-    expect(() => create().save(metadata(), values())).toThrow()
+    expect(() => create().save(metadata(), values())).toThrow(
+      expect.objectContaining({ code: 'ACCOUNT_WRITE_FAILED' })
+    )
     const service = new AccountService(
       () => 'feishu',
       () => 'en-US',
@@ -259,12 +619,26 @@ describe.each(modes)('AccountStorage %s', (mode) => {
     )
     const changed = vi.fn()
     service.on('change', changed)
-    expect(() => service.logout()).toThrow()
-    expect(changed).toHaveBeenCalledExactlyOnceWith({ status: 'signedOut' })
+    const failed = service.logout()
+    expect(changed).toHaveBeenCalledExactlyOnceWith({ status: 'signedOut', cleanup: 'storage' })
     expect(service.getCookie()).toBeNull()
     expect(service.getSession()).toBeNull()
     expect(service.getAdoptCookies()).toBeNull()
     expect(readdirSync(dir)).toEqual(['account.json'])
+    service.cookieSyncFailed(failed)
+    expect(service.getState()).toEqual({ status: 'signedOut', cleanup: 'both' })
+    rmSync(file, { recursive: true })
+    service.retrySync()
+    service.cookieSyncFailed(failed)
+    expect(service.getState()).toEqual({ status: 'signedOut' })
+    expect(disk()).toEqual(empty)
+    service.retrySync()
+    expect(changed).toHaveBeenCalledTimes(2)
+    service.cookieSyncFailed(service.getState())
+    expect(service.getState()).toEqual({ status: 'signedOut', cleanup: 'cookies' })
+    service.retrySync()
+    expect(changed).toHaveBeenCalledTimes(3)
+    expect(service.getState()).toEqual({ status: 'signedOut' })
   })
   it.skipIf(process.platform === 'win32')('never follows an account file symlink', () => {
     const original = join(dir, 'other.json')

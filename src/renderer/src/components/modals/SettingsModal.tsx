@@ -1,77 +1,207 @@
-import { useEffect, useState } from 'react'
-import type { FeishuEnv, Language, ProxySettings, ThemeMode } from '@shared/settings'
-import { parseMockRules, requiresRealAuth } from '@shared/mock-rules'
+import { toggleWebPreview, useSimulator } from '@/store/simulator'
+import { BacklightControl } from '@/components/BacklightControl'
+import { AccelerometerControl } from '@/components/AccelerometerControl'
+import { CompassControl } from '@/components/CompassControl'
+import { useEffect, useRef, useState } from 'react'
+import { DEBUG_PANELS, type FeishuEnv, type Language, type ThemeMode } from '@shared/settings'
+import { validateMockDraft } from '@/jsapi/mock-editor'
+import type { MockRule } from '@shared/mock-rules'
+import { beginRule, useMockDraft } from '@/store/mock-editor'
+import { MockRuleEditor } from './MockRuleEditor'
 import { useApp, useT } from '@/store/app'
+import { useMcpStatus } from '@/lib/mcp-status'
 import { Modal } from '../Modal'
+import { useProxyEditor } from './ProxyEditor'
+import { useLocationEditor } from './LocationEditor'
+import { MockRoutingPanel } from './MockRoutingPanel'
 
-type SettingsTab = 'general' | 'network' | 'debug' | 'app'
+import { ShortcutEditor } from './ShortcutEditor'
 
-const TABS: SettingsTab[] = ['general', 'network', 'debug', 'app']
+type SettingsTab = 'shortcuts' | 'general' | 'network' | 'debug' | 'app'
+
+const TABS: SettingsTab[] = ['general', 'network', 'debug', 'shortcuts', 'app']
+
+function EnvironmentSetting({ env }: { env: FeishuEnv }) {
+  const t = useT()
+  const [pending, setPending] = useState<FeishuEnv>()
+  const [saving, setSaving] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const group = useRef<HTMLDivElement>(null)
+  const cancel = () => {
+    if (saving) return
+    setPending(undefined)
+    setFailed(false)
+    group.current?.querySelector<HTMLButtonElement>('[aria-checked=true]')?.focus()
+  }
+  const apply = async () => {
+    if (saving || !pending || useApp.getState().settings.env !== env) return
+    setSaving(true)
+    setFailed(false)
+    try {
+      await useApp.getState().setSetting('env', pending)
+    } catch {
+      setFailed(true)
+    } finally {
+      setSaving(false)
+    }
+  }
+  return (
+    <div
+      className="environmentSetting"
+      data-escape-scope={pending ? '' : undefined}
+      onKeyDown={(e) => {
+        if (pending && e.key === 'Escape') {
+          e.preventDefault()
+          e.stopPropagation()
+          cancel()
+        }
+      }}
+    >
+      <div className="field">
+        <span id="set-env">{t('settings.env')}</span>
+        <div
+          className="segmented"
+          ref={group}
+          role="radiogroup"
+          aria-labelledby="set-env"
+          aria-describedby="env-hint"
+        >
+          {(['feishu', 'lark'] as const).map((id) => (
+            <button
+              key={id}
+              type="button"
+              role="radio"
+              aria-checked={env === id}
+              className={env === id ? 'active' : ''}
+              disabled={saving}
+              onClick={() => (env === id ? cancel() : setPending(id))}
+            >
+              {t(`settings.env.${id}`)}
+            </button>
+          ))}
+        </div>
+      </div>
+      <p id="env-hint" className="settingsHint">
+        {t('settings.env.hint')}
+      </p>
+      {pending && (
+        <div className="environmentConfirm" role="group" aria-describedby="env-hint">
+          {failed && <span role="alert">{t('settings.env.failed')}</span>}
+          <button type="button" className="btn" autoFocus disabled={saving} onClick={cancel}>
+            {t('common.cancel')}
+          </button>
+          <button
+            type="button"
+            className="btn primary"
+            disabled={saving}
+            onClick={() => void apply()}
+          >
+            {t(`settings.env.switch.${pending}`)}
+          </button>
+        </div>
+      )}
+    </div>
+  )
+}
 
 export function SettingsModal() {
   const t = useT()
   const settings = useApp((s) => s.settings)
+  const webPreview = useSimulator((s) => s.webPreview)
   const info = useApp((s) => s.info)
-  const mcp = useApp((s) => s.mcp)
   const setSetting = useApp((s) => s.setSetting)
-  const [tab, setTab] = useState<SettingsTab>('general')
-  const [proxy, setProxy] = useState<ProxySettings>(settings.proxy)
-  const [mcpPort, setMcpPort] = useState(String(settings.mcp.port))
-  const [lat, setLat] = useState(
-    settings.mockLocation ? String(settings.mockLocation.latitude) : ''
+  const { raw, form } = useMockDraft()
+  const [start] = useState(() => useApp.getState().settingsStart)
+  const [tab, setTab] = useState<SettingsTab>(() =>
+    raw || form || start === 'mocks' ? 'debug' : start
   )
-  const [lng, setLng] = useState(
-    settings.mockLocation ? String(settings.mockLocation.longitude) : ''
-  )
-  /** `null` = clean (mirror settings); a string is an in-flight JSON edit. */
-  const [mockDraft, setMockDraft] = useState<string | null>(null)
-
-  useEffect(() => setProxy(settings.proxy), [settings.proxy])
-
-  const commitProxy = (next: ProxySettings) => {
-    setProxy(next)
-    void setSetting('proxy', next).catch(() => {
-      setProxy(settings.proxy)
-      useApp.getState().showToast(t('settings.proxy.urlRequired'))
+  const mcp = useMcpStatus(tab === 'app')
+  useEffect(() => {
+    if (start !== 'mocks' || raw || form) return
+    const frame = requestAnimationFrame(() => {
+      document.getElementById('settings-mocks')?.scrollIntoView({ block: 'start' })
+      document.getElementById('add-mock-rule')?.focus({ preventScroll: true })
     })
-  }
+    return () => cancelAnimationFrame(frame)
+  }, [start])
+  const { proxyEditor, commitProxy, focusProxy } = useProxyEditor(tab === 'network')
+  const [mcpPort, setMcpPort] = useState(String(settings.mcp.port))
+  const { locationEditor, commitLocation } = useLocationEditor()
+  /** `null` = clean (mirror settings); a string is an in-flight JSON edit. */
+  const mockDraft = raw?.text ?? null
+  const [bulk, setBulk] = useState(!!raw)
+  const setMockDraft = (text: string | null) =>
+    useMockDraft.setState({
+      raw: text === null ? null : { rules: raw?.rules ?? settings.mockRules, text }
+    })
+  const [mockError, setMockError] = useState('')
+  const [savingMocks, setSavingMocks] = useState(false)
+  const pendingSave = useRef<Promise<boolean> | null>(null)
+
   const commitMcpPort = () => {
     const port = Number(mcpPort)
     if (Number.isInteger(port) && port >= 1024 && port <= 65535 && port !== settings.mcp.port)
       void setSetting('mcp', { ...settings.mcp, port })
     else setMcpPort(String(settings.mcp.port))
   }
-  const invalidLat = lat !== '' && Math.abs(Number(lat)) > 90
-  const invalidLng = lng !== '' && Math.abs(Number(lng)) > 180
-  const commitLocation = () => {
-    if (invalidLat || invalidLng) return
-    const la = Number(lat)
-    const ln = Number(lng)
-    if (lat === '' && lng === '') void setSetting('mockLocation', null)
-    // Half-filled pair: wait for the other field (Number('') would silently become 0).
-    else if (lat !== '' && lng !== '' && Number.isFinite(la) && Number.isFinite(ln))
-      void setSetting('mockLocation', { latitude: la, longitude: ln })
+  const commitMocks = async (text = mockDraft, reordered?: MockRule[]): Promise<boolean> => {
+    if (pendingSave.current) return pendingSave.current
+    if (text === null) return true
+    if (raw && JSON.stringify(raw.rules) !== JSON.stringify(useApp.getState().settings.mockRules)) {
+      setMockError(t('settings.mocks.conflict'))
+      return false
+    }
+    // Reordering and toggling must still work when a legacy regex needs repair.
+    const result = reordered ? { rules: reordered } : validateMockDraft(text)
+    if ('error' in result) {
+      const message = t(`settings.mocks.${result.error}` as const)
+      setMockError(
+        [result.row && '#' + result.row, result.field, message].filter(Boolean).join(' · ')
+      )
+      return false
+    }
+    setSavingMocks(true)
+    pendingSave.current = setSetting('mockRules', result.rules)
+      .then(() => {
+        if (useMockDraft.getState().raw?.text === text) setMockDraft(null)
+        setMockError('')
+        return true
+      })
+      .catch(() => {
+        setMockError(t('settings.mocks.saveFailed'))
+        return false
+      })
+      .finally(() => {
+        pendingSave.current = null
+        setSavingMocks(false)
+      })
+    return pendingSave.current
   }
-  const commitMocks = () => {
-    if (mockDraft === null) return
-    try {
-      const parsed: unknown = JSON.parse(mockDraft)
-      if (!Array.isArray(parsed)) throw new Error('expected a rule array')
-      if (
-        parsed.some(
-          (rule) => typeof rule?.apiName === 'string' && requiresRealAuth(rule.apiName.trim())
-        )
-      ) {
-        useApp.getState().showToast(t('settings.mocks.auth'))
-        return
-      }
-      const rules = parseMockRules(parsed)
-      setMockDraft(null)
-      void setSetting('mockRules', rules)
-    } catch {
-      useApp.getState().showToast(t('settings.mocks.invalid'))
+  const closeSettings = async () => {
+    const [locationSaved, saved, proxySaved] = await Promise.all([
+      commitLocation(),
+      commitMocks(),
+      commitProxy()
+    ])
+    const app = useApp.getState()
+    if (app.modal !== 'settings') return
+    if (!proxySaved) {
+      setTab('network')
+      requestAnimationFrame(focusProxy)
+    } else if (locationSaved && saved) app.openModal(null)
+    else {
+      setTab('debug')
+      if (!locationSaved)
+        requestAnimationFrame(() => {
+          const invalid = document.querySelector<HTMLInputElement>(
+            '.locationPair [aria-invalid=true]'
+          )
+          ;(invalid ?? document.getElementById('set-location-lat'))?.focus()
+        })
     }
   }
+
+  if (form) return <MockRuleEditor form={form} />
 
   const seg = <V extends string>(
     labelledBy: string,
@@ -96,7 +226,12 @@ export function SettingsModal() {
   )
 
   return (
-    <Modal title={t('settings.title')} width={620} className="settings">
+    <Modal
+      title={t('settings.title')}
+      width={620}
+      className="settings"
+      onClose={() => void closeSettings()}
+    >
       <div className="settingsPage">
         {info?.accountStorage === 'memoryOnly' && (
           <div className="settingsStorageWarning" role="status">
@@ -125,6 +260,7 @@ export function SettingsModal() {
           ))}
         </div>
 
+        {tab === 'shortcuts' && <ShortcutEditor />}
         {tab === 'general' && (
           <div
             id="settings-panel-general"
@@ -163,18 +299,48 @@ export function SettingsModal() {
                     (v) => void setSetting('language', v)
                   )}
                 </div>
+                <p className="settingsHint">{t('settings.language.hint')}</p>
+                <EnvironmentSetting env={settings.env} key={settings.env} />
                 <div className="field">
-                  <span id="set-env">{t('settings.env')}</span>
-                  {seg<FeishuEnv>(
-                    'set-env',
-                    settings.env,
-                    [
-                      ['feishu', t('settings.env.feishu')],
-                      ['lark', t('settings.env.lark')]
-                    ],
-                    (v) => void setSetting('env', v)
-                  )}
+                  <label htmlFor="set-startup-panel">{t('settings.startupPanel')}</label>
+                  <select
+                    id="set-startup-panel"
+                    value={settings.startupPanel}
+                    aria-describedby="startup-panel-hint"
+                    onChange={(event) => {
+                      const panel = DEBUG_PANELS.find((key) => key === event.target.value)
+                      if (panel)
+                        void setSetting('startupPanel', panel).catch(() =>
+                          useApp.getState().showToast(t('settings.reopenFailed'))
+                        )
+                    }}
+                  >
+                    <option value="devtools">DevTools</option>
+                    <option value="jsapi">{t('trace.title')}</option>
+                    <option value="network">{t('network.short')}</option>
+                    <option value="console">{t('console.title')}</option>
+                  </select>
                 </div>
+                <p id="startup-panel-hint" className="settingsHint">
+                  {t(settings.showDevTools ? 'settings.panelHint' : 'settings.panelHidden')}
+                </p>
+                <div className="field">
+                  <label htmlFor="set-reopen">{t('settings.reopen')}</label>
+                  <input
+                    id="set-reopen"
+                    type="checkbox"
+                    checked={settings.reopenLastUrl}
+                    aria-describedby="reopen-hint"
+                    onChange={(e) =>
+                      void setSetting('reopenLastUrl', e.target.checked).catch(() =>
+                        useApp.getState().showToast(t('settings.reopenFailed'))
+                      )
+                    }
+                  />
+                </div>
+                <p id="reopen-hint" className="settingsHint">
+                  {t('settings.reopenHint')}
+                </p>
               </div>
             </section>
 
@@ -204,74 +370,7 @@ export function SettingsModal() {
             aria-labelledby="settings-tab-network"
             className="settingsPanel"
           >
-            <section className="settingsSection" aria-labelledby="settings-proxy">
-              <h3 id="settings-proxy" className="section-title">
-                {t('settings.proxy')}
-              </h3>
-              <div className="settingsRows">
-                <div className="field">
-                  <span id="set-proxy">{t('settings.proxy')}</span>
-                  {seg<ProxySettings['mode']>(
-                    'set-proxy',
-                    proxy.mode,
-                    [
-                      ['system', t('settings.proxy.system')],
-                      ['none', t('settings.proxy.none')],
-                      ['manual', t('settings.proxy.manual')]
-                    ],
-                    (mode) => {
-                      const next = { ...proxy, mode }
-                      setProxy(next)
-                      // "Manual" with no address is an editable draft, not a request to silently
-                      // use the system proxy. Commit after the address is valid.
-                      if (mode !== 'manual' || next.url.trim()) commitProxy(next)
-                    }
-                  )}
-                </div>
-                {proxy.mode === 'manual' && (
-                  <>
-                    <div className="field">
-                      <label htmlFor="set-proxy-url">{t('settings.proxy.url')}</label>
-                      <div className="fieldControl">
-                        <input
-                          id="set-proxy-url"
-                          type="text"
-                          placeholder="http://127.0.0.1:7890"
-                          value={proxy.url}
-                          onChange={(e) => setProxy({ ...proxy, url: e.target.value })}
-                          onBlur={() => {
-                            const next = { ...proxy, url: proxy.url.trim() }
-                            if (next.url) commitProxy(next)
-                            else {
-                              setProxy(settings.proxy)
-                              useApp.getState().showToast(t('settings.proxy.urlRequired'))
-                            }
-                          }}
-                          required
-                          aria-invalid={!proxy.url.trim()}
-                          aria-describedby="set-proxy-url-error"
-                        />
-                        {!proxy.url.trim() && (
-                          <span id="set-proxy-url-error" className="fieldValidation" role="alert">
-                            {t('settings.proxy.urlRequired')}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                    <div className="field">
-                      <label htmlFor="set-proxy-bypass">{t('settings.proxy.bypass')}</label>
-                      <input
-                        id="set-proxy-bypass"
-                        type="text"
-                        value={proxy.bypass}
-                        onChange={(e) => setProxy({ ...proxy, bypass: e.target.value })}
-                        onBlur={() => commitProxy(proxy)}
-                      />
-                    </div>
-                  </>
-                )}
-              </div>
-            </section>
+            {proxyEditor}
           </div>
         )}
 
@@ -282,74 +381,118 @@ export function SettingsModal() {
             aria-labelledby="settings-tab-debug"
             className="settingsPanel"
           >
-            <section className="settingsSection" aria-labelledby="settings-location">
+            {locationEditor}
+            <CompassControl />
+            <AccelerometerControl />
+            <BacklightControl />
+            <section className="settingsSection" aria-labelledby="settings-web-preview">
               <div className="settingsSectionHead">
-                <h3 id="settings-location" className="section-title">
-                  {t('settings.location')}
+                <h3 id="settings-web-preview" className="section-title">
+                  {t('schema.title')}
                 </h3>
-                <p>{t('settings.location.hint')}</p>
+                <p id="schema-help">{t('schema.hint')}</p>
               </div>
               <div className="settingsRows">
-                <div className="field locationField">
-                  <label htmlFor="set-location-lat">{t('settings.lat')}</label>
+                <div className="field">
+                  <label htmlFor="set-web-preview">{t('schema.label')}</label>
                   <input
-                    id="set-location-lat"
-                    type="number"
-                    inputMode="decimal"
-                    placeholder={t('settings.latPlaceholder')}
-                    step="any"
-                    min={-90}
-                    max={90}
-                    aria-invalid={invalidLat}
-                    value={lat}
-                    onChange={(e) => setLat(e.target.value)}
-                    onBlur={commitLocation}
-                  />
-                </div>
-                <div className="field locationField">
-                  <label htmlFor="set-location-lng">{t('settings.lng')}</label>
-                  <input
-                    id="set-location-lng"
-                    type="number"
-                    inputMode="decimal"
-                    placeholder={t('settings.lngPlaceholder')}
-                    step="any"
-                    min={-180}
-                    max={180}
-                    aria-invalid={invalidLng}
-                    value={lng}
-                    onChange={(e) => setLng(e.target.value)}
-                    onBlur={commitLocation}
+                    id="set-web-preview"
+                    type="checkbox"
+                    checked={webPreview}
+                    aria-describedby="schema-help"
+                    onChange={toggleWebPreview}
                   />
                 </div>
               </div>
             </section>
-
-            {(invalidLat || invalidLng) && (
-              <p role="alert" className="fieldValidation">
-                {t('settings.location.range')}
-              </p>
-            )}
             <section className="settingsSection" aria-labelledby="settings-mocks">
               <div className="settingsSectionHead">
                 <h3 id="settings-mocks" className="section-title">
                   {t('settings.mocks')}
                 </h3>
                 <p>{t('settings.mocks.hint')}</p>
+                <button
+                  type="button"
+                  className="btn"
+                  id="add-mock-rule"
+                  disabled={savingMocks || mockDraft !== null}
+                  onClick={() => beginRule(null)}
+                >
+                  {t('settings.mocks.create')}
+                </button>
               </div>
               <div className="settingsRows">
-                <div className="field fieldColumn">
-                  <label htmlFor="set-mock-rules">{t('settings.mocks.rules')}</label>
-                  <textarea
-                    id="set-mock-rules"
-                    className="mockRulesEditor"
-                    spellCheck={false}
-                    value={mockDraft ?? JSON.stringify(settings.mockRules, null, 2)}
-                    onChange={(e) => setMockDraft(e.target.value)}
-                    onBlur={commitMocks}
-                    rows={10}
-                  />
-                </div>
+                <MockRoutingPanel
+                  rules={settings.mockRules}
+                  disabled={savingMocks || mockDraft !== null}
+                  onChange={(rules) => {
+                    const text = JSON.stringify(rules, null, 2)
+                    setMockDraft(text)
+                    void commitMocks(text, rules)
+                  }}
+                />
+                <button
+                  type="button"
+                  id="toggle-mock-json"
+                  aria-expanded={bulk || !!mockError}
+                  disabled={mockDraft !== null || savingMocks}
+                  onClick={() => setBulk(!bulk)}
+                >
+                  {t('settings.mocks.bulk')}
+                </button>
+                {(bulk || mockError) && (
+                  <div className="field fieldColumn">
+                    <label htmlFor="set-mock-rules">{t('settings.mocks.rules')}</label>
+                    <textarea
+                      id="set-mock-rules"
+                      className="mockRulesEditor"
+                      spellCheck={false}
+                      value={mockDraft ?? JSON.stringify(settings.mockRules, null, 2)}
+                      aria-invalid={!!mockError}
+                      aria-describedby={mockError ? 'mock-rules-error' : undefined}
+                      readOnly={savingMocks}
+                      onChange={(e) => {
+                        setMockDraft(e.target.value)
+                        setMockError('')
+                      }}
+                      onBlur={(e) => {
+                        if (e.relatedTarget?.id !== 'discard-mock-draft') void commitMocks()
+                      }}
+                      rows={10}
+                    />
+                    {mockError && (
+                      <span id="mock-rules-error" role="alert" className="fieldValidation">
+                        {mockError}
+                      </span>
+                    )}
+                    {mockDraft !== null && (
+                      <div className="mockEditorActions">
+                        <button
+                          id="discard-mock-draft"
+                          className="btn"
+                          type="button"
+                          disabled={savingMocks}
+                          onMouseDown={(event) => event.preventDefault()}
+                          onClick={() => {
+                            setMockDraft(null)
+                            setMockError('')
+                          }}
+                        >
+                          {t('settings.mocks.discard')}
+                        </button>
+                        <button
+                          className="btn primary"
+                          type="button"
+                          disabled={savingMocks}
+                          onMouseDown={(event) => event.preventDefault()}
+                          onClick={() => void commitMocks()}
+                        >
+                          {t('settings.mocks.save')}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             </section>
 
@@ -436,8 +579,8 @@ export function SettingsModal() {
                       onChange={(e) => setMcpPort(e.target.value)}
                       onBlur={commitMcpPort}
                     />
-                    <span className={mcp.error ? 'error' : ''}>
-                      {mcp.error ?? (mcp.running ? mcp.url : 'off')}
+                    <span role="status" className={mcp.error ? 'error' : ''}>
+                      {mcp.label}
                     </span>
                   </div>
                 </div>

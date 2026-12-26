@@ -1,3 +1,6 @@
+import { spawn } from 'node:child_process'
+import { EventEmitter } from 'node:events'
+import { PassThrough } from 'node:stream'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -9,10 +12,10 @@ import {
 } from '../src/main/rust-sidecar'
 
 const { spawnSync } = vi.hoisted(() => ({ spawnSync: vi.fn() }))
-vi.mock('node:child_process', async (original) => ({
-  ...(await original<typeof import('node:child_process')>()),
-  spawnSync
-}))
+vi.mock('node:child_process', async (original) => {
+  const mod = await original<typeof import('node:child_process')>()
+  return { ...mod, spawn: vi.fn(mod.spawn), spawnSync }
+})
 
 describe('RustSettingsFile', () => {
   let dir: string
@@ -22,6 +25,26 @@ describe('RustSettingsFile', () => {
   })
   afterEach(() => {
     rmSync(dir, { recursive: true, force: true })
+  })
+
+  it('skips a blocking load only for a missing file and still saves and reads via Rust', () => {
+    const file = new RustSettingsFile(dir, 'binary')
+    expect(file.load()).toBeNull()
+    expect(spawnSync).not.toHaveBeenCalled()
+    const reply = (result: unknown) => ({
+      status: 0,
+      stdout: JSON.stringify({ jsonrpc: '2.0', id: 1, result })
+    })
+    spawnSync
+      .mockReturnValueOnce(reply({ ok: true }))
+      .mockReturnValueOnce(reply({ contents: '{}' }))
+    expect(file.save('{}')).toBe(true)
+    writeFileSync(join(dir, 'settings.json'), '{}')
+    expect(file.load()).toBe('{}')
+    expect(spawnSync.mock.calls.map((call) => JSON.parse(call[2].input).method)).toEqual([
+      'settings.save',
+      'settings.load'
+    ])
   })
 
   it('recognizes an already committed save after losing the reply', () => {
@@ -71,6 +94,91 @@ describe('RustSettingsFile', () => {
 })
 
 describe('RustSidecarClient', () => {
+  function pipe(recoverOnTimeout: boolean) {
+    const child = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      kill: vi.fn()
+    })
+    const sent: { id: number; method: string; params: unknown }[] = []
+    child.stdin.on('data', (line) => sent.push(JSON.parse(String(line))))
+    vi.mocked(spawn).mockReturnValueOnce(child as never)
+    const client = new RustSidecarClient({
+      executablePath: 'test',
+      timeoutMs: 50,
+      recoverOnTimeout
+    })
+    const reply = (id: unknown, data: object) =>
+      child.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, ...data }) + '\n')
+    return { sent, client, reply }
+  }
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it.each([{ result: 'pong' }, { error: { code: -32601, message: 'Method not found' } }])(
+    'uses one probe for a stalled batch, drops delayed replies and resumes on %j',
+    async (response) => {
+      vi.useFakeTimers()
+      const { sent, client, reply } = pipe(true)
+      try {
+        const batch = Promise.all(
+          ['jsapi.routes', 'jsapi.feedback', 'devices.profiles'].map((m) =>
+            client.tryRequest(m, {})
+          )
+        )
+        await vi.advanceTimersByTimeAsync(50)
+        expect(await batch).toEqual([null, null, null])
+        expect(sent.map((v) => v.method)).toEqual([
+          'jsapi.routes',
+          'jsapi.feedback',
+          'devices.profiles',
+          'system.ping'
+        ])
+        expect(sent[3].params).toEqual({})
+        const id = sent[3].id
+        reply(sent[0].id, { result: 'pong' })
+        reply(String(id), { result: 'pong' })
+        reply(id, { result: true })
+        reply(id, { result: 'pong', jsonrpc: '1.0' })
+        reply(id, { error: { code: -32601 } })
+        reply(id, { result: 'pong', error: { code: -32601, message: 'bad' } })
+        for (const method of ['jsapi.exit_plan', 'url.normalize', 'openapi.prepare']) {
+          await expect(client.tryRequest(method, {})).resolves.toBeNull()
+        }
+        expect(sent).toHaveLength(4)
+        expect(vi.getTimerCount()).toBe(0)
+        reply(id, response)
+        const fresh = client.request('jsapi.routes', {})
+        expect(sent.map((v) => v.method).slice(4)).toEqual(['jsapi.routes'])
+        reply(sent[2].id, { result: 'late' })
+        reply(sent[4].id, { result: 'new' })
+        await expect(fresh).resolves.toBe('new')
+        const stuck = client.tryRequest('url.normalize', {})
+        await vi.advanceTimersByTimeAsync(50)
+        expect(await stuck).toBeNull()
+        expect(sent.filter((v) => v.method === 'system.ping')).toHaveLength(2)
+      } finally {
+        await client.close()
+      }
+      expect(vi.getTimerCount()).toBe(0)
+    }
+  )
+
+  it('never probes a dedicated transport after timeout', async () => {
+    vi.useFakeTimers()
+    const { client, sent } = pipe(false)
+    try {
+      const pending = client.tryRequest('logs.append', { line: 'test' })
+      await vi.advanceTimersByTimeAsync(50)
+      expect(await pending).toBeNull()
+      expect(sent.map((v) => v.method)).toEqual(['logs.append'])
+    } finally {
+      await client.close()
+    }
+  })
+
   it('falls back when the optional executable is absent', async () => {
     const client = new RustSidecarClient({ executablePath: '/path/that/does/not/exist' })
     await expect(

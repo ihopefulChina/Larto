@@ -2,17 +2,19 @@ import { APP_NAME, GITHUB_URL, WEBSITE_URL } from '@shared/constants'
 import { invoke } from '@/lib/bridge'
 import { useApp, useT } from '@/store/app'
 import iconUrl from '@/assets/icon.png'
+import { useMcpStatus } from '@/lib/mcp-status'
 import { Modal } from '../Modal'
+import { RosettaHint } from '../RosettaHint'
 
 export function AboutModal() {
   const t = useT()
   const info = useApp((s) => s.info)
-  const mcp = useApp((s) => s.mcp)
+  const mcp = useMcpStatus()
   const diagnostics = info
     ? [
-        `${APP_NAME} ${info.version} (${info.arch}${info.isPackaged ? '' : ', dev'})`,
+        `${APP_NAME} ${info.version} (${info.arch}${info.rosetta ? ', Rosetta' : ''}${info.isPackaged ? '' : ', dev'})`,
         `Electron ${info.electron} / Chromium ${info.chrome} / Node ${info.node}`,
-        `MCP: ${mcp.running ? mcp.url : 'off'}`,
+        `MCP: ${mcp.label}`,
         `Logs: ${info.logPath}`
       ].join('\n')
     : ''
@@ -33,7 +35,15 @@ export function AboutModal() {
       width={380}
       footer={
         <>
-          <button type="button" className="btn" onClick={() => void invoke('app:openLogFolder')}>
+          <button
+            type="button"
+            className="btn"
+            onClick={() =>
+              void invoke('app:openLogFolder').catch(() =>
+                useApp.getState().showToast(t('app.logsError'))
+              )
+            }
+          >
             {t('menu.openLogs')}
           </button>
           <button
@@ -56,6 +66,7 @@ export function AboutModal() {
           <br />
           {link(WEBSITE_URL, 'Website')} · {link(GITHUB_URL, 'GitHub')} · MIT License
         </div>
+        <RosettaHint />
       </div>
     </Modal>
   )

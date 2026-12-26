@@ -1,0 +1,121 @@
+.accelControl {
+  color: var(--fg);
+  line-height: 1.5;
+  font-size: 12px;
+  border-top: 1px solid var(--url-border);
+  margin-top: 10px;
+  padding-top: 10px;
+}
+.settingsPanel > .accelControl {
+  padding-block: 14px;
+  border-bottom: 1px solid var(--url-border);
+  border-top: 0;
+  margin: 0;
+}
+.systemPanel .menu:has(.accelBody) {
+  max-height: min(calc(100vh - 112px), 610px);
+}
+.tracePanel .traceDetail:has(.accelBody) {
+  max-height: min(74%, 445px);
+}
+.traceDetail .accelControl {
+  border-bottom: 1px solid var(--url-border);
+  padding-bottom: 10px;
+}
+.accelHeader,
+.accelAxis {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.accelHeader {
+  cursor: pointer;
+}
+.accelHeader strong {
+  flex: 1;
+  font-size: 13px;
+  font-weight: 550;
+}
+.accelControl input {
+  margin: 0;
+  accent-color: var(--command);
+}
+.accelHeader span,
+.accelBody small {
+  color: var(--fg-secondary);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.accelControl[data-state='active'] .accelHeader span {
+  color: var(--command);
+}
+.accelBody {
+  display: grid;
+  gap: 7px;
+  margin-top: 10px;
+}
+.accelModes {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.accelModes button,
+.traceDetail .accelModes button {
+  flex: 1 0 auto;
+  background: var(--bg-input);
+  border: 1px solid var(--url-border);
+  border-radius: var(--radius-xs);
+  margin: 0;
+  padding: 3px 6px;
+  font-size: 12px;
+  color: var(--fg);
+}
+.accelModes button:hover:enabled {
+  text-decoration: none;
+  background: var(--bg-hover);
+}
+.accelModes button:disabled {
+  opacity: 0.5;
+}
+.accelModes button[aria-pressed='true'],
+.accelModes button[data-motion='shake']:enabled {
+  color: var(--command);
+  border-color: var(--command);
+  background: var(--command-bg);
+}
+.accelPlot {
+  border: 1px solid var(--url-border);
+  background: var(--bg-input);
+  border-radius: var(--radius-xs);
+  overflow: hidden;
+}
+.accelPlot svg {
+  width: 100%;
+  height: 56px;
+  display: block;
+}
+.accelBody [data-axis='x'] {
+  color: light-dark(#be503b, #ff937e);
+}
+.accelBody [data-axis='y'] {
+  color: var(--command);
+}
+.accelBody [data-axis='z'] {
+  color: light-dark(#366bc9, #8cbaff);
+}
+.accelAxis {
+  font: 600 12px var(--mono);
+}
+.accelAxis input {
+  flex: 1;
+  min-width: 0;
+  accent-color: currentColor;
+  color: inherit;
+  cursor: pointer;
+}
+.accelAxis output {
+  min-width: 7ch;
+  text-align: right;
+  font-weight: 500;
+  color: var(--fg);
+}

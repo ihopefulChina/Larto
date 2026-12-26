@@ -1,0 +1,114 @@
+.backlight {
+  font-size: 12px;
+  color: var(--fg);
+  line-height: 1.5;
+  border-top: 1px solid var(--url-border);
+  padding-top: 10px;
+  margin-top: 10px;
+}
+.settingsPanel > .backlight {
+  padding-block: 14px;
+  border-top: 0;
+  margin: 0;
+  border-bottom: 1px solid var(--url-border);
+}
+.traceDetail .backlight {
+  border-bottom: 1px solid var(--url-border);
+  padding-bottom: 10px;
+}
+.systemPanel .menu:has(.backlightBody) {
+  max-height: min(calc(100vh - 112px), 560px);
+}
+.tracePanel .traceDetail:has(.backlightBody) {
+  max-height: min(65%, 320px);
+}
+.backlightHeader,
+.backlightSlider,
+.backlightIdle {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.backlightHeader {
+  cursor: pointer;
+}
+.backlightHeader strong {
+  font-size: 13px;
+  font-weight: 550;
+}
+.backlightHeader span {
+  font-size: 11px;
+}
+.backlightHeader strong,
+.backlightIdle span {
+  flex: 1;
+}
+.backlightHeader span,
+.backlightBody small {
+  color: var(--fg-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.backlightHeader:has(:checked) span,
+.backlightIdle [data-idle='held'],
+.backlightIdle [data-idle='keep'] {
+  font-weight: 600;
+  color: var(--command);
+}
+.backlight input {
+  accent-color: var(--command);
+  margin: 0;
+  cursor: pointer;
+}
+.backlightBody {
+  display: grid;
+  gap: 9px;
+  margin-top: 9px;
+}
+.backlightBody small {
+  font-size: 11px;
+}
+.backlightSlider input {
+  min-width: 0;
+  flex: 1;
+}
+.backlightBody button,
+.traceDetail .backlightBody button {
+  padding: 3px 9px;
+  margin: 0;
+  border: 1px solid var(--url-border);
+  border-radius: var(--radius-xs);
+  background: var(--bg-input);
+  color: var(--fg);
+  font-size: 12px;
+}
+.backlightBody button:disabled {
+  opacity: 0.5;
+}
+.backlightBody button:hover:not(:disabled) {
+  background: var(--bg-hover);
+  text-decoration: none;
+}
+.simulatorChrome .deviceMetrics[data-light] {
+  background: var(--command-bg);
+  color: var(--command);
+}
+.screenWake {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  color: #c4cbd5;
+  background: #08090b;
+  font-size: 15px;
+  letter-spacing: 0.02em;
+}
+.screenWake:focus-visible {
+  outline-offset: -4px;
+}
+.webviewContainer:has(.screenWake) webview {
+  pointer-events: none;
+}
+/* Leave timers and prompt drafts mounted. The wake button must own the
+   whole surface, including the centre of a masked loading indicator. */
+.webviewContainer:has(> .screenWake) > .overlay {
+  display: none;
+}

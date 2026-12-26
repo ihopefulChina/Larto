@@ -89,7 +89,7 @@ describe('host window sizing', () => {
   it('uses the startup preset before any native frame exists', () => {
     const { sizeFor } = open()
     expect(sizeFor).toHaveBeenCalledExactlyOnceWith(phone, 75)
-    expect(newWindow).toHaveBeenCalledWith(expect.objectContaining({ width: 1180, height: 736 }))
+    expect(newWindow).toHaveBeenCalledWith(expect.objectContaining({ width: 1180, height: 766 }))
   })
 
   it('restores saved outer bounds then measures the frame and clamps to a left-hand display', () => {
@@ -100,6 +100,13 @@ describe('host window sizing', () => {
     expect(sizeFor).toHaveBeenCalledExactlyOnceWith(phone, 100)
     expect(win.setMinimumSize).toHaveBeenCalledWith(975, 694)
     expect(win.setBounds).toHaveBeenCalledWith({ x: -1196, y: 10, width: 1196, height: 1000 }, true)
+  })
+
+  it('allows a tablet to use a compact window without growing it in auto mode', () => {
+    const { win, sizeFor } = open(saved)
+    fitWindowToDevice(findDevice('ipad-pro'), 100, sizeFor, true)
+    expect(win.setMinimumSize).toHaveBeenCalledWith(925, 694)
+    expect(win.setBounds).not.toHaveBeenCalled()
   })
 
   it('does not force a PC to its initial size or shrink an already larger window', () => {

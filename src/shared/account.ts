@@ -1,5 +1,18 @@
 import type { FeishuEnv } from './settings'
 
+export type LoginIssue =
+  | 'offline'
+  | 'proxy'
+  | 'dns'
+  | 'certificate'
+  | 'timeout'
+  | 'connection'
+  | 'server'
+  | 'rateLimit'
+  | 'storage'
+  | 'unknown'
+export type LoginResult = AccountState | { status: 'failed'; reason: LoginIssue }
+
 /** Public (non-secret) shape of the signed-in account, safe to send to the renderer. */
 export interface AccountUser {
   id: string
@@ -30,8 +43,32 @@ export interface AccountInfo {
   tenantList: AccountTenant[]
 }
 
+export type TenantListIssue = 'sessions' | 'bindings' | 'cached'
+
+export function tenantChoiceStatus(
+  tenant: AccountTenant,
+  currentUser: string,
+  issue?: TenantListIssue
+) {
+  if (tenant.userId === currentUser) return 'current'
+  if (!tenant.isLogin) return issue === 'sessions' || issue === 'cached' ? 'unknown' : 'inactive'
+  return tenant.credentialId.trim() && tenant.userId.trim() ? 'available' : 'incomplete'
+}
+
+export type AccountSaveIssue = 'memoryOnly' | 'stale'
+export type SaveRetryResult = 'ignored' | 'saved' | 'failed'
+export type AccountRestoreIssue = 'unreadable' | 'locked' | 'unprotected'
+export type RestoreResult = 'failed' | 'empty' | 'restored' | 'ignored'
+export type AccountCleanup = 'storage' | 'cookies' | 'both'
+
 export type AccountState =
-  | { status: 'signedOut' }
-  | { status: 'signingIn' }
-  | { status: 'signedIn'; account: AccountInfo }
-  | { status: 'expired'; account: AccountInfo }
+  | { status: 'signedOut'; cleanup?: AccountCleanup; restoreIssue?: AccountRestoreIssue }
+  | { status: 'signingIn'; stage: 'preparing' | 'waiting' | 'confirming' | 'syncing' }
+  | {
+      status: 'signedIn'
+      account: AccountInfo
+      tenantIssue?: TenantListIssue
+      cookieSyncFailed?: true
+      saveIssue?: AccountSaveIssue
+    }
+  | { status: 'expired'; account: AccountInfo; cleanup?: AccountCleanup }

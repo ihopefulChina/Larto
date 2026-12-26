@@ -1,0 +1,134 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; media-src 'self' blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'"
+    />
+    <style>
+      :root {
+        color-scheme: light dark;
+        font: 14px system-ui;
+        accent-color: #08a36b;
+      }
+      body {
+        display: flex;
+        margin: 20px;
+        gap: 16px;
+        align-items: center;
+      }
+      video {
+        width: 128px;
+        height: 84px;
+        border-radius: 6px;
+        background: #151719;
+      }
+      main {
+        flex: 1;
+      }
+      header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+      }
+      progress {
+        display: block;
+        width: 100%;
+        margin: 6px 0 10px;
+      }
+      button {
+        float: right;
+        padding: 3px 14px;
+      }
+    </style>
+  </head>
+  <body>
+    <video playsinline preload="auto"></video>
+    <main>
+      <header><strong></strong><span>0%</span></header>
+      <progress max="1" value="0"></progress>
+      <button type="button"></button>
+    </main>
+    <script>
+      // No preload or IPC. The isolated partition serves only this page and one
+      // in-memory selection. The parent mutes output so capture keeps its audio.
+      const video = document.querySelector('video')
+      const progress = document.querySelector('progress')
+      video.ontimeupdate = () => {
+        if (!Number.isFinite(video.duration) || video.duration <= 0) return
+        progress.value = video.currentTime / video.duration
+        document.querySelector('span').textContent = Math.floor(progress.value * 100) + '%'
+      }
+      function inspect(element, url) {
+        return new Promise((resolve, reject) => {
+          element.onerror = () => reject(new Error('Unreadable video'))
+          element.onloadeddata = () =>
+            resolve({
+              width: element.videoWidth,
+              height: element.videoHeight,
+              duration: element.duration
+            })
+          element.src = url
+        })
+      }
+      function loadClip() {
+        return inspect(video, '/clip')
+      }
+      function encodeClip(bitrate, maxSize, label, cancel) {
+        document.querySelector('strong').textContent = label
+        const button = document.querySelector('button')
+        button.textContent = cancel
+        const cancelled = new Promise((resolve) => {
+          button.onclick = () => resolve('cancelled')
+        })
+        return Promise.race([cancelled, recordAndCheck(bitrate, maxSize)])
+      }
+      async function recordAndCheck(bitrate, maxSize) {
+        const stream = video.captureStream()
+        const audio = stream.getAudioTracks().length > 0
+        const mimeType = audio
+          ? 'video/mp4;codecs=avc1.42E01E,mp4a.40.2'
+          : 'video/mp4;codecs=avc1.42E01E'
+        if (!MediaRecorder.isTypeSupported(mimeType)) return null
+        const recorder = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: bitrate })
+        const chunks = []
+        let size = 0
+        const stopped = new Promise((resolve, reject) => {
+          recorder.onerror = video.onerror = () => reject(new Error('Cannot encode clip'))
+          recorder.onstop = resolve
+          video.onended = () => {
+            if (recorder.state !== 'inactive') recorder.stop()
+          }
+        })
+        recorder.ondataavailable = ({ data }) => {
+          size += data.size
+          if (size < maxSize) chunks.push(data)
+          else if (recorder.state !== 'inactive') recorder.stop()
+        }
+        recorder.start(500)
+        await Promise.all([video.play(), stopped])
+        if (video.error) throw new Error('Unreadable video')
+        if (size >= maxSize) return null
+        // The source played successfully. An unusable recording must not
+        // replace the selection or turn a valid source into a format error.
+        if (!video.ended || !size) return null
+        const blob = new Blob(chunks, { type: 'video/mp4' })
+        const result = document.createElement('video')
+        result.preload = 'auto'
+        const info = await inspect(result, URL.createObjectURL(blob)).catch(() => null)
+        if (
+          !info ||
+          info.width !== video.videoWidth ||
+          info.height !== video.videoHeight ||
+          !Number.isFinite(info.duration) ||
+          info.duration <= 0 ||
+          Math.abs(info.duration - video.duration) > 0.5 ||
+          (audio && !result.captureStream().getAudioTracks().length)
+        )
+          return null
+        return { info, data: await blob.arrayBuffer() }
+      }
+    </script>
+  </body>
+</html>

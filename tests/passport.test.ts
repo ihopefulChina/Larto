@@ -1,11 +1,19 @@
 import { describe, expect, it } from 'vitest'
 import {
   brandMatchesEnv,
+  checkSwitchCode,
   parseSessionCookies,
   SessionExpiredError,
   toUserEntries,
   unwrapPassport
 } from '../src/main/passport'
+
+it('checks the switch decision independently of Set-Cookie and retains legacy success', () => {
+  for (const code of [undefined, 0]) expect(() => checkSwitchCode(code)).not.toThrow()
+  for (const code of [4, 34, 4401]) expect(() => checkSwitchCode(code)).toThrow(SessionExpiredError)
+  for (const code of [200, 500, false, '0', null])
+    expect(() => checkSwitchCode(code)).toThrow('tenant switch rejected')
+})
 
 describe('unwrapPassport', () => {
   it('returns the data field of the { code, data } envelope', () => {
@@ -52,6 +60,52 @@ describe('toUserEntries', () => {
     expect(entries.map((e) => e.user.id)).toEqual(['a', 'b'])
   })
 
+  it('keeps usable tenant entries around malformed optional rows without treating strings as login flags', () => {
+    const malformed = [
+      { user: alice, is_login: 'false' },
+      { user: { ...alice, tenant: { id: 42 } } },
+      { user: { ...alice, login_credential_id: {} } },
+      { user: { ...alice, id: '' } },
+      null
+    ]
+    expect(
+      toUserEntries({
+        step_info: {
+          credential_binding_identities: [
+            null,
+            { user_list: [...malformed, { user: bob, is_login: false }] },
+            { user_list: [{ user: alice }] }
+          ]
+        }
+      })
+    ).toEqual([{ user: bob, is_login: false }, { user: alice }])
+  })
+
+  it('distinguishes an empty list from missing or malformed entries without discarding valid rows', () => {
+    let partial = false
+    const unavailable = () => {
+      partial = true
+    }
+    for (const empty of [
+      [],
+      { user_list: [] },
+      { step_info: { credential_binding_identities: [] } }
+    ]) {
+      expect(toUserEntries(empty, unavailable)).toEqual([])
+      expect(partial).toBe(false)
+    }
+    for (const data of [{}, [null], { step_info: { credential_binding_identities: [{}] } }]) {
+      partial = false
+      expect(toUserEntries(data, unavailable)).toEqual([])
+      expect(partial).toBe(true)
+    }
+    partial = false
+    expect(toUserEntries([{ user: alice }, { user: bob, is_login: 1 }], unavailable)).toEqual([
+      { user: alice }
+    ])
+    expect(partial).toBe(true)
+  })
+
   it('returns [] for unknown shapes', () => {
     expect(toUserEntries(null)).toEqual([])
     expect(toUserEntries({ foo: 1 })).toEqual([])
@@ -77,6 +131,15 @@ describe('parseSessionCookies', () => {
       ])
     ).toEqual({ session: 'XN0YXJ0', sessionList: ['XN0YXJ0', 'YWJj'] })
     expect(parseSessionCookies([])).toEqual({})
+  })
+
+  it.each([
+    'session=A, session_list=A_B',
+    'session_list=A_B,session=A',
+    'session_list=A_B , other=1, session=A ',
+    'session=old, session_list=A_B; Expires=Wed, 21 Oct 2026 07:28:00 GMT, session=A'
+  ])('separates joined cookies without attributes (%s)', (header) => {
+    expect(parseSessionCookies([header])).toEqual({ session: 'A', sessionList: ['A', 'B'] })
   })
 
   it('finds session cookies when Chromium joins Set-Cookie values', () => {

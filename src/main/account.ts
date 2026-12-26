@@ -1,6 +1,15 @@
+import { isDeepStrictEqual } from 'node:util'
+import type { RustSidecarClient } from './rust-sidecar'
 import { EventEmitter } from 'node:events'
 import { app, BrowserWindow, session, type Session } from 'electron'
-import type { AccountInfo, AccountState, AccountTenant, AccountUser } from '@shared/account'
+import type {
+  AccountInfo,
+  TenantListIssue,
+  AccountState,
+  AccountUser,
+  SaveRetryResult,
+  RestoreResult
+} from '@shared/account'
 import {
   ENV_ENDPOINTS,
   LOGIN_PARTITION_PREFIX,
@@ -13,13 +22,20 @@ import { HttpError, requestJson } from './http'
 import { createLogger } from './logger'
 import { summarizeErrorForLog } from './log-summary'
 import { applyProxyToSession } from './proxy'
-import { passportCookiePair } from './guest-passport'
-import { canCommitAccountWork, canStartAccountRefresh } from './account-work'
+import { eligibleContextCookies, passportCookiePair } from './guest-passport'
 import {
-  brandMatchesEnv,
-  NOT_LOGIN_CODE,
+  canCommitAccountWork,
+  canStartAccountRefresh,
+  deferredProfileRefresh,
+  TenantSwitchGate
+} from './account-work'
+import { mergeTenants, switchFields, tenantFromUser } from './tenant-plan'
+import {
+  consistentIdentity,
+  alignTenant,
+  matchesSwitchTarget,
+  checkSwitchCode,
   parseSessionCookies,
-  SESSION_EXPIRED_CODES,
   SessionExpiredError,
   toUserEntries,
   unwrapPassport,
@@ -33,6 +49,16 @@ export { hasSecureAccountStorage } from './account-storage'
 const log = createLogger('account')
 
 const LOGIN_TIMEOUT_MS = 180_000
+
+export class LoginCancelledError extends Error {}
+
+function localLoginRoutes() {
+  const routes = (env: FeishuEnv) => ({
+    'zh-CN': buildLoginUrl(env, 'zh-CN'),
+    'en-US': buildLoginUrl(env, 'en-US')
+  })
+  return { feishu: routes('feishu'), lark: routes('lark') }
+}
 
 /**
  * A captured login cookie in the shape `session.cookies.set` accepts, so the guest partition
@@ -56,8 +82,13 @@ export interface Secrets {
   extra: AdoptCookieSpec[]
 }
 
+interface AccountProfile {
+  account: AccountInfo
+  tenantIssue?: TenantListIssue
+}
+
 export interface AccountEvents {
-  change: [state: AccountState]
+  change: [state: AccountState, reason?: 'prompt' | 'storage' | 'profile' | 'cookies']
 }
 
 export function cookieHeader(secrets: Secrets): string {
@@ -75,15 +106,23 @@ export function denyAllSessionPermissions(
 export class AccountService extends EventEmitter<AccountEvents> {
   private secrets: Secrets | null = null
   private state: AccountState = { status: 'signedOut' }
+  // The cookie write outlives the temporary sign-in prompt and any
+  // snapshots restored on cancellation. Only a new write supersedes it.
+  private cookieOwner = this.state
   private accountGeneration = 0
+  private readonly switchGate = new TenantSwitchGate()
   private refreshSequence = 0
+  private loginRoutes = localLoginRoutes()
   private loginWindow: BrowserWindow | null = null
+  private pendingLogin?: { previous: AccountState }
+  private updateLoginProxy?: (proxy: ProxySettings) => Promise<void>
 
   constructor(
     private readonly getEnv: () => FeishuEnv,
     private readonly getLang: () => ResolvedLanguage,
     private readonly getProxy: () => ProxySettings,
-    private readonly store = new AccountStorage(app.getPath('userData'), null)
+    private readonly store = new AccountStorage(app.getPath('userData'), null),
+    private readonly client?: Pick<RustSidecarClient, 'request'>
   ) {
     super()
   }
@@ -94,10 +133,7 @@ export class AccountService extends EventEmitter<AccountEvents> {
 
   /** Reconfigure an already-open login window as part of a live proxy policy change. */
   async applyProxy(proxy: ProxySettings): Promise<void> {
-    const win = this.loginWindow
-    if (!win || win.isDestroyed()) return
-    await applyProxyToSession(win.webContents.session, proxy)
-    if (this.loginWindow === win && !win.isDestroyed()) win.webContents.reload()
+    await this.updateLoginProxy?.(proxy)
   }
 
   /** Cookie header for open platform / passport calls, or null when signed out. */
@@ -115,6 +151,7 @@ export class AccountService extends EventEmitter<AccountEvents> {
     const secrets = this.secrets
     if (!secrets || this.state.status !== 'signedIn') return null
     const env = this.getEnv()
+    if (this.state.account.env !== env) return null
     const domain = `.${ENV_ENDPOINTS[env].domain}`
     return [
       {
@@ -133,7 +170,7 @@ export class AccountService extends EventEmitter<AccountEvents> {
         secure: true,
         httpOnly: true
       },
-      ...secrets.extra.map((c) => {
+      ...eligibleContextCookies(secrets.extra, env).map((c) => {
         if (c.name === 'session') return { ...c, value: secrets.session }
         if (c.name === 'session_list') return { ...c, value: secrets.sessionList.join('_') }
         return c
@@ -146,8 +183,25 @@ export class AccountService extends EventEmitter<AccountEvents> {
   }
 
   private setState(state: AccountState): void {
+    this.cookieOwner = state
     this.state = state
     this.emit('change', state)
+  }
+
+  private showLoginState(state: AccountState) {
+    this.state = state
+    this.emit('change', state, 'prompt')
+  }
+
+  /** A sign-in can be waiting on the first paint or the profile request.
+   * Closing it must not clear the existing account file. */
+  cancelLogin(): void {
+    const pending = this.pendingLogin
+    if (!pending || this.state.status !== 'signingIn') return
+    this.pendingLogin = undefined
+    this.accountGeneration++
+    this.loginWindow?.close()
+    this.showLoginState({ ...pending.previous })
   }
 
   /**
@@ -155,85 +209,273 @@ export class AccountService extends EventEmitter<AccountEvents> {
    * secure-storage backend is selected during application startup.
    */
   restore(): void {
-    const restored = this.store.restore(this.getEnv())
-    if (!restored) return
-    this.secrets = restored.secrets
-    this.state = { status: 'signedIn', account: restored.account }
+    this.state = this.readStoredState()
+    this.cookieOwner = this.state
   }
 
-  /**
-   * Re-fetches the profile; an expired session (HTTP 401 or passport code 34/4401/4) marks the
-   * account expired like the official `sessionExpired` hook. Other errors (offline…) keep state.
-   */
-  async refresh(): Promise<AccountState> {
-    const secrets = this.secrets
+  private readStoredState(): AccountState {
+    const absent: AccountState = { status: 'signedOut' }
+    const restored = this.store.restore(this.getEnv(), (issue) => {
+      if (issue === 'cleanup') absent.cleanup = 'storage'
+      else absent.restoreIssue = issue
+    })
+    if (!restored) return absent
+    this.secrets = restored.secrets
+    // File v1 contains the last known rows, not evidence that Passport
+    // confirmed a sign-out. Wait for live lists before asking for a login.
+    return { status: 'signedIn', account: restored.account, tenantIssue: 'cached' }
+  }
+
+  /** Explicit retries only. Never revive a session after logout, an environment
+   * change, a new login attempt or a failed credential cleanup. */
+  retryRestore(): RestoreResult {
+    const state = this.state
     if (
-      !canStartAccountRefresh({
-        status: this.state.status,
-        hasSecrets: !!secrets
-      }) ||
-      !secrets
-    ) {
-      return this.state
+      state.status !== 'signedOut' ||
+      state.cleanup ||
+      (state.restoreIssue !== 'unreadable' && state.restoreIssue !== 'locked')
+    )
+      return 'ignored'
+    const next = this.readStoredState()
+    if (next.status === 'signedIn') {
+      this.accountGeneration++
+      this.setState(next)
+      return 'restored'
     }
-    // A background validity check cannot supersede an explicit identity change.
-    const generation = this.accountGeneration
-    const sequence = ++this.refreshSequence
-    const current = () => sequence === this.refreshSequence && this.canCommit(generation, secrets)
-    try {
-      const account = await this.loadAccount(this.getEnv(), secrets, true, current)
-      if (!current()) return this.state
-      this.store.save(account, secrets)
-      this.setState({ status: 'signedIn', account })
-    } catch (err) {
-      if (!current()) return this.state
-      if (isSessionExpired(err)) return this.markExpired(err)
-      throw err
-    }
+    // An unsuccessful retry only updates the message. Do not reset the
+    // page's own cookie mirror or interrupt another in-flight identity change.
+    this.showLoginState(next)
+    return next.status === 'signedOut' && !next.cleanup && !next.restoreIssue ? 'empty' : 'failed'
+  }
+
+  restoredProfileRefresh() {
+    return deferredProfileRefresh(
+      () =>
+        this.state.status === 'signedIn' && this.state.account.env === this.getEnv()
+          ? this.state
+          : undefined,
+      () => this.refreshProfile()
+    )
+  }
+
+  async refresh(): Promise<AccountState> {
+    await this.refreshProfile()
     return this.state
   }
 
-  async login(): Promise<AccountState> {
+  refreshTenants() {
+    return this.refreshProfile()
+  }
+
+  private async refreshProfile(): Promise<'ignored' | 'updated' | 'partial'> {
+    const secrets = this.secrets
+    if (
+      !canStartAccountRefresh({ status: this.state.status, hasSecrets: !!secrets }) ||
+      !secrets ||
+      this.switchGate.deferRefresh(secrets)
+    )
+      return 'ignored'
+    const generation = this.accountGeneration
+    const env = this.getEnv()
+    const sequence = ++this.refreshSequence
+    const current = () =>
+      sequence === this.refreshSequence &&
+      env === this.getEnv() &&
+      this.canCommit(generation, secrets)
+    try {
+      const { account, tenantIssue } = await this.loadAccount(env, secrets, true, current)
+      if (!current() || this.state.status !== 'signedIn') return 'ignored'
+      if (!alignTenant(account, this.state.account.tenant))
+        throw new Error('passport: unexpected refresh identity')
+      // Both refresh paths use the same secrets. Preserve the page's cookies,
+      // authorization and pending sync errors, including during startup.
+      const issue = this.store.save(account, secrets)
+      this.state.account = account
+      if (tenantIssue) this.state.tenantIssue = tenantIssue
+      else delete this.state.tenantIssue
+      if (issue) this.state.saveIssue = issue
+      else delete this.state.saveIssue
+      this.emit('change', this.state, 'profile')
+      return tenantIssue ? 'partial' : 'updated'
+    } catch (err) {
+      if (!current()) return 'ignored'
+      if (!isSessionExpired(err)) throw err
+      this.markExpired(err)
+      return 'ignored'
+    }
+  }
+
+  /** Pin all four public URLs before showing any sign-in window. Never send
+   * redirects, browser cookies or the user's current environment to the sidecar. */
+  async prepareLoginRoutes(client?: Pick<RustSidecarClient, 'request'>) {
+    const expected = localLoginRoutes()
+    try {
+      const routes = await client?.request<typeof expected>('passport.login_routes', {})
+      if (routes && isDeepStrictEqual(routes, expected)) {
+        this.loginRoutes = routes
+        return 'Rust'
+      }
+    } catch {
+      // Login must also work without a sidecar or with an older binary.
+    }
+    this.loginRoutes = expected
+    return 'TypeScript'
+  }
+
+  async login(waitForNetwork?: () => Promise<void>): Promise<AccountState> {
     if (this.state.status === 'signingIn') {
-      this.loginWindow?.focus()
+      if (this.state.stage === 'waiting' && this.loginWindow && !this.loginWindow.isDestroyed())
+        this.loginWindow.focus()
       return this.state
     }
     const env = this.getEnv()
     const lang = this.getLang()
     const previous = this.state
     const generation = ++this.accountGeneration
-    this.setState({ status: 'signingIn' })
+    const pending = { previous }
+    this.pendingLogin = pending
+    this.showLoginState({ status: 'signingIn', stage: 'preparing' })
     try {
+      // Claim and expose this attempt before waiting for a proxy transition.
+      // A second click can only focus it, and a cancellation supersedes the wait.
+      if (waitForNetwork) {
+        try {
+          await waitForNetwork()
+        } catch {
+          throw Object.assign(new Error('proxy unavailable'), {
+            code: 'ERR_PROXY_CONNECTION_FAILED'
+          })
+        }
+        if (generation !== this.accountGeneration || this.pendingLogin !== pending)
+          return this.state
+      }
       const secrets = await this.openLoginWindow(env, lang)
       if (generation !== this.accountGeneration) return this.state
-      const account = await this.loadAccount(env, secrets, false)
+      this.showLoginState({ status: 'signingIn', stage: 'confirming' })
+      const profile = await this.loadAccount(env, secrets, false)
       if (generation !== this.accountGeneration) return this.state
-      this.store.save(account, secrets)
-      this.secrets = secrets
-      this.setState({ status: 'signedIn', account })
-      log.info(`signed in (${account.tenantList.length} tenant(s), env=${env})`)
+      this.commitAccount(profile, secrets)
+      log.info(`signed in (${profile.account.tenantList.length} tenant(s), env=${env})`)
     } catch (err) {
-      log.warn('login failed', summarizeErrorForLog(err))
       if (generation !== this.accountGeneration) return this.state
+      if (!(err instanceof LoginCancelledError)) log.warn('login failed', summarizeErrorForLog(err))
       // A cancelled re-login must not throw away a still valid session, nor the expired
       // account the menu was showing.
-      const keep = (previous.status === 'signedIn' && this.secrets) || previous.status === 'expired'
-      this.setState(keep ? previous : { status: 'signedOut' })
+      this.showLoginState(
+        previous.status === 'signedIn' && !this.secrets ? { status: 'signedOut' } : { ...previous }
+      )
       throw err
+    } finally {
+      if (this.pendingLogin === pending) this.pendingLogin = undefined
     }
     return this.state
   }
 
   logout(): AccountState {
+    this.pendingLogin = undefined
     this.accountGeneration++
     this.loginWindow?.close()
+    return this.revoke({ status: 'signedOut' })
+  }
+
+  private revoke(next: Extract<AccountState, { status: 'signedOut' | 'expired' }>): AccountState {
     this.secrets = null
     try {
       this.store.clear()
-    } finally {
-      this.setState({ status: 'signedOut' })
+    } catch (error) {
+      log.warn('could not clear account file', summarizeErrorForLog(error))
+      next.cleanup = 'storage'
     }
+    this.setState(next)
     return this.state
+  }
+
+  private cookieTarget(): AccountState {
+    return this.state.status === 'signingIn' && this.pendingLogin
+      ? this.pendingLogin.previous
+      : this.state
+  }
+
+  /** Finalize the public state before notifying the shell. Never attach an
+   * older jar failure to a newer sign-in or a completed retry. */
+  cookieSyncFailed(owner: AccountState) {
+    const state = this.cookieTarget()
+    if ((owner !== this.cookieOwner && owner !== state) || state.status === 'signingIn') return
+    if (state.status === 'signedIn') {
+      state.cookieSyncFailed = true
+      return
+    }
+    state.cleanup = state.cleanup === 'storage' || state.cleanup === 'both' ? 'both' : 'cookies'
+  }
+
+  /** A partition wipe can finish after a switch or explicit retry. Capture
+   * the owner when the jar is repopulated, not when deletion starts. */
+  async observeCookieRestore(sync: Promise<void>): Promise<void> {
+    const write = this.cookieOwner
+    const failed = await sync.then(
+      () => false,
+      () => true
+    )
+    const owner = this.cookieTarget()
+    if (write !== this.cookieOwner || owner.status === 'signingIn') return
+    const previous =
+      owner.status === 'signedIn'
+        ? !!owner.cookieSyncFailed
+        : owner.cleanup === 'both' || owner.cleanup === 'cookies'
+    if (previous === failed) return
+    if (failed) this.cookieSyncFailed(owner)
+    else if (owner.status === 'signedIn') delete owner.cookieSyncFailed
+    else if (owner.cleanup === 'both') owner.cleanup = 'storage'
+    else delete owner.cleanup
+    if (owner === this.state) this.emit('change', owner, 'cookies')
+  }
+
+  private commitAccount(profile: AccountProfile, secrets: Secrets): void {
+    const saveIssue = this.store.save(profile.account, secrets)
+    this.secrets = secrets
+    this.setState({ status: 'signedIn', ...profile, ...(saveIssue && { saveIssue }) })
+  }
+
+  /** Only use the current credentials. Never replay a login, switch, or cookie write. */
+  retrySave(): SaveRetryResult {
+    const current = this.state
+    if (
+      current.status !== 'signedIn' ||
+      !current.saveIssue ||
+      !this.secrets ||
+      current.account.env !== this.getEnv()
+    )
+      return 'ignored'
+    try {
+      const issue = this.store.save(current.account, this.secrets)
+      if (issue) current.saveIssue = issue
+      else delete current.saveIssue
+    } catch (err) {
+      log.warn('session save retry failed', summarizeErrorForLog(err))
+      return 'failed'
+    }
+    this.emit('change', current, 'storage')
+    return current.saveIssue ? 'failed' : 'saved'
+  }
+
+  retrySync(): void {
+    const current = this.state
+    if (current.status === 'signedIn' && current.cookieSyncFailed) {
+      const next = { ...current }
+      delete next.cookieSyncFailed
+      this.setState(next)
+      return
+    }
+    if ((current.status !== 'signedOut' && current.status !== 'expired') || !current.cleanup) return
+    const next =
+      current.status === 'expired'
+        ? { status: 'expired' as const, account: current.account }
+        : {
+            status: 'signedOut' as const,
+            ...(current.restoreIssue && { restoreIssue: current.restoreIssue })
+          }
+    if (current.cleanup === 'cookies') this.setState(next)
+    else this.revoke(next)
   }
 
   /**
@@ -254,77 +496,68 @@ export class AccountService extends EventEmitter<AccountEvents> {
         throw new Error('account adoption superseded')
     }
     checkCurrent()
-    const account = await this.loadAccount(env, secrets, true, isCurrent)
+    const profile = await this.loadAccount(env, secrets, true, isCurrent)
     checkCurrent()
-    this.store.save(account, secrets)
-    this.secrets = secrets
-    this.setState({ status: 'signedIn', account })
+    this.commitAccount(profile, secrets)
     return this.state
   }
 
   async switchTenant(tenantUserId: string): Promise<AccountState> {
-    if (!this.secrets || this.state.status !== 'signedIn') throw new Error('not signed in')
     const previous = this.secrets
     const env = this.getEnv()
+    if (!previous || this.state.status !== 'signedIn' || this.state.account.env !== env)
+      throw new Error('not signed in')
+    if (tenantUserId === this.state.account.user.id) return this.state
     const target = this.state.account.tenantList.find((t) => t.userId === tenantUserId)
-    if (!target) throw new Error('unknown tenant')
+    if (!target) throw new Error('tenant is unavailable')
+    const body = switchFields(target, env)
+    const finish = this.switchGate.begin(previous)
     const generation = ++this.accountGeneration
-    const ep = ENV_ENDPOINTS[env]
-    // Official `switchTenant`: POST { user_id, credential_id } of the *target* identity and read
-    // the new `session` / `session_list` cookies from the response headers.
-    let res: { status: number; headers: Headers; data: Envelope<unknown> }
+    const current = () =>
+      this.canCommit(generation, previous) &&
+      this.state.status === 'signedIn' &&
+      env === this.getEnv()
+    let checkingTarget = false
     try {
-      res = await requestJson<Envelope<unknown>>(`${ep.passport}/accounts/web/switch`, {
-        method: 'POST',
-        passport: { env, locale: this.getLang(), operation: 'switch' },
-        isCurrent: () =>
-          generation === this.accountGeneration &&
-          env === this.getEnv() &&
-          previous === this.secrets,
-        cookie: cookieHeader(this.secrets),
-        body: {
-          user_id: target.userId,
-          credential_id: target.credentialId || this.state.account.user.loginCredentialId
+      const res = await requestJson<Envelope<unknown>>(
+        ENV_ENDPOINTS[env].passport + '/accounts/web/switch',
+        {
+          method: 'POST',
+          passport: { env, locale: this.getLang(), operation: 'switch' },
+          isCurrent: current,
+          cookie: cookieHeader(previous),
+          body
         }
-      })
-    } catch (err) {
-      if (generation !== this.accountGeneration) return this.state
-      if (isSessionExpired(err)) return this.markExpired(err)
-      throw err
-    }
-    if (generation !== this.accountGeneration) return this.state
-    const cookies = parseSessionCookies(res.headers.getSetCookie?.() ?? [])
-    if (!cookies.session) {
-      const code = res.data?.code ?? 0
-      if (SESSION_EXPIRED_CODES.has(code) || code === NOT_LOGIN_CODE) {
-        return this.markExpired(new SessionExpiredError(code))
-      }
-      throw new Error(
-        `switch tenant failed: ${res.data?.message ?? res.data?.msg ?? `code ${code}, no session cookie`}`
       )
-    }
-    // Swap cookies and state together: if the new identity cannot be loaded (network…), the
-    // old session and the old tenant stay in place instead of drifting apart.
-    const next: Secrets = {
-      session: cookies.session,
-      sessionList: cookies.sessionList ?? previous.sessionList,
-      // The device context survives a tenant switch — the same jar issued the new session.
-      extra: previous.extra
-    }
-    try {
-      const account = await this.loadAccount(env, next, true)
-      if (generation !== this.accountGeneration) return this.state
-      this.store.save(account, next)
-      this.secrets = next
-      this.setState({ status: 'signedIn', account })
+      if (!current()) return this.state
+      checkSwitchCode(res.data?.code)
+      const cookies = parseSessionCookies(res.headers.getSetCookie?.() ?? [])
+      if (!cookies.session) throw new Error('passport: missing switch session')
+      const next: Secrets = {
+        session: cookies.session,
+        sessionList: cookies.sessionList ?? previous.sessionList,
+        extra: previous.extra
+      }
+      checkingTarget = true
+      const profile = await this.loadAccount(env, next, true, current)
+      if (!current()) return this.state
+      if (!alignTenant(profile.account, target))
+        throw new Error('passport: unexpected switch identity')
+      this.commitAccount(profile, next)
     } catch (err) {
-      if (generation !== this.accountGeneration) return this.state
-      if (!isSessionExpired(err)) throw err
-      // Passport may have rotated the old credentials. Revalidate the displayed identity
-      // without installing the rejected tenant's session, even if the recheck goes offline.
-      const state = await this.refresh()
-      if (generation !== this.accountGeneration || state.status !== 'signedIn') return state
+      if (!current()) return this.state
+      if (isSessionExpired(err)) {
+        if (!checkingTarget) return this.markExpired(err)
+        // An expired candidate does not prove the previous session expired.
+        this.switchGate.deferRefresh(previous)
+      }
       throw err
+    } finally {
+      if (finish() && current()) {
+        // Keep a rejected switch separate from an offline recheck. Recheck
+        // only the original session, never the newly selected account.
+        await this.refreshProfile().catch(() => undefined)
+      }
     }
     return this.state
   }
@@ -345,13 +578,9 @@ export class AccountService extends EventEmitter<AccountEvents> {
       this.state.status === 'signedIn' || this.state.status === 'expired'
         ? this.state.account
         : null
-    this.secrets = null
-    try {
-      this.store.clear()
-    } finally {
-      this.setState(previous ? { status: 'expired', account: previous } : { status: 'signedOut' })
-    }
-    return this.state
+    return this.revoke(
+      previous ? { status: 'expired', account: previous } : { status: 'signedOut' }
+    )
   }
 
   /**
@@ -365,7 +594,7 @@ export class AccountService extends EventEmitter<AccountEvents> {
     secrets: Secrets,
     signedIn: boolean,
     active?: () => boolean
-  ): Promise<AccountInfo> {
+  ): Promise<AccountProfile> {
     const ep = ENV_ENDPOINTS[env]
     const generation = this.accountGeneration
     const locale = this.getLang()
@@ -385,9 +614,16 @@ export class AccountService extends EventEmitter<AccountEvents> {
       signedIn
     )
     const u = me.user
-    if (!u || typeof u.id !== 'string') throw new Error('passport: /accounts/web/user has no user')
+    if (!u || typeof u.id !== 'string' || !u.id.trim())
+      throw new Error('passport: /accounts/web/user has no user')
 
+    let tenantIssue: TenantListIssue | undefined
     const optional = async (label: 'web_list' | 'user_center'): Promise<PassportUserEntry[]> => {
+      const markPartial = () => {
+        // A missing session list takes precedence if both lists are incomplete.
+        if (label === 'web_list') tenantIssue = 'sessions'
+        else tenantIssue ??= 'bindings'
+      }
       try {
         const res = await requestJson<Envelope<unknown>>(
           `${ep.passport}/accounts/security/user/${label}`,
@@ -400,9 +636,10 @@ export class AccountService extends EventEmitter<AccountEvents> {
         )
         // Optional tenant lists: treat code 4 as a missing list, not a dead session. 34/4401
         // and HTTP 401 still expire via `requestJson` / `unwrapPassport`.
-        return toUserEntries(unwrapPassport(res.data, false))
+        return toUserEntries(unwrapPassport(res.data, false), markPartial)
       } catch (err) {
         if (isSessionExpired(err)) throw err
+        markPartial()
         log.warn(`${label} failed; continuing without it`, summarizeErrorForLog(err))
         return []
       }
@@ -417,29 +654,24 @@ export class AccountService extends EventEmitter<AccountEvents> {
       avatar: u.avatar_url ?? '',
       loginCredentialId: u.login_credential_id ?? ''
     }
-    const toTenant = (pu: PassportUser, isLogin: boolean): AccountTenant => ({
-      id: pu.tenant?.id ?? '',
-      name: pu.tenant?.name ?? '',
-      avatar: pu.tenant?.icon_url ?? '',
-      brand: pu.tenant?.tenant_brand ?? env,
-      isLogin,
-      userId: pu.id,
-      credentialId: pu.login_credential_id ?? ''
-    })
-    const seen = new Set<string>()
-    const tenantList: AccountTenant[] = []
-    const add = (pu: PassportUser, isLogin: boolean) => {
-      if (seen.has(pu.id) || !brandMatchesEnv(pu.tenant?.tenant_brand, env)) return
-      seen.add(pu.id)
-      tenantList.push(toTenant(pu, isLogin))
-    }
-    for (const e of loggedIn) add(e.user, e.is_login ?? true)
-    for (const e of bound) add(e.user, false)
-    if (!seen.has(u.id)) tenantList.unshift(toTenant(u, true))
-    const tenant = tenantList.find((t) => t.userId === u.id) ?? toTenant(u, true)
+    if (!auth.isCurrent()) throw new Error('profile superseded')
+    const tenantList = await mergeTenants(env, loggedIn, bound, this.client)
+    if (!auth.isCurrent()) throw new Error('profile superseded')
+    const current = tenantFromUser(u, true, env)
+    const fromList = tenantList.find((t) => t.userId === u.id)
+    const primary = { env, user, tenant: current, tenantList }
+    if (!consistentIdentity(primary) || (fromList && !matchesSwitchTarget(primary, fromList)))
+      throw new Error('passport: primary account conflicts with tenant list')
+    if (!fromList) tenantList.unshift(current)
+    const tenant = fromList ?? current
+    if (!tenant.id) tenant.id = current.id
+    if (!tenant.name) tenant.name = current.name
+    if (!tenant.avatar) tenant.avatar = current.avatar
     // The current identity is by definition logged in even if web_list omitted it.
     tenant.isLogin = true
-    return { env, user, tenant, tenantList }
+    const profile = { env, user, tenant, tenantList }
+    if (!consistentIdentity(profile)) throw new Error('passport: inconsistent account')
+    return { account: profile, ...(tenantIssue && { tenantIssue }) }
   }
 
   /**
@@ -453,13 +685,14 @@ export class AccountService extends EventEmitter<AccountEvents> {
       const ses = session.fromPartition(partition)
       denyAllSessionPermissions(ses)
       const parent = BrowserWindow.getAllWindows().find((w) => !w.isDestroyed() && w.isVisible())
+      const brand = env === 'lark' ? 'Lark' : lang === 'zh-CN' ? '飞书' : 'Feishu'
       const win = new BrowserWindow({
         width: 600,
         height: 720,
         resizable: false,
         minimizable: false,
         ...(process.platform === 'darwin' ? { titleBarStyle: 'hiddenInset' as const } : {}),
-        title: lang === 'zh-CN' ? '登录飞书' : 'Sign in to Feishu',
+        title: lang === 'zh-CN' ? '登录' + brand : 'Sign in to ' + brand,
         show: false,
         ...(parent ? { parent } : {}),
         webPreferences: { partition, sandbox: true, contextIsolation: true, nodeIntegration: false }
@@ -474,18 +707,27 @@ export class AccountService extends EventEmitter<AccountEvents> {
         if (!win.isDestroyed()) win.close()
         void ses.clearStorageData().catch(() => undefined)
       }
-      const timer = setTimeout(
-        () => finish(() => reject(new Error('login timeout'))),
-        LOGIN_TIMEOUT_MS
-      )
+      const fail = (code: string) =>
+        finish(() => reject(Object.assign(new Error('login failed'), { code })))
+      const timer = setTimeout(() => fail('LOGIN_TIMEOUT'), LOGIN_TIMEOUT_MS)
 
       win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+      win.webContents.on('will-prevent-unload', (event) => event.preventDefault())
+      win.webContents.on('render-process-gone', () => fail('LOGIN_RENDERER_GONE'))
       win.webContents.on('did-finish-load', () => {
-        void win.webContents.insertCSS(
-          '.passport-layout-web-login.web-v3-layout-box{padding:20px 5px;height:calc(100% - 40px);width:auto}'
-        )
+        if (settled || win.isDestroyed()) return
+        void win.webContents
+          .insertCSS(
+            '.passport-layout-web-login.web-v3-layout-box{padding:20px 5px;height:calc(100% - 40px);width:auto}'
+          )
+          .catch(() => undefined)
       })
-      win.webContents.on('did-navigate', (_e, url) => {
+      win.webContents.on('did-navigate', (_e, url, status) => {
+        if (settled) return
+        if (Number.isInteger(status) && status >= 400 && status <= 599) {
+          finish(() => reject(new HttpError(status, '', '')))
+          return
+        }
         if (!isSuccessPage(url, env)) return
         void ses.cookies
           .get({})
@@ -505,21 +747,69 @@ export class AccountService extends EventEmitter<AccountEvents> {
           })
           .catch((err) => finish(() => reject(err)))
       })
-      win.once('ready-to-show', () => win.show())
-      win.on('closed', () => {
-        this.loginWindow = null
-        finish(() => reject(new Error('login cancelled')))
+      win.once('ready-to-show', () => {
+        if (settled || win.isDestroyed() || this.loginWindow !== win) return
+        // macOS can omit the show event for an occluded child. Once shown,
+        // the window can be raised even if another application covers it.
+        win.show()
+        if (!settled && this.loginWindow === win && this.state.status === 'signingIn')
+          this.showLoginState({ status: 'signingIn', stage: 'waiting' })
       })
-      // This throw-away partition is not one of the long-lived sessions configured at startup.
-      // Apply the current policy before its first request so QR/password login never bypasses the
-      // proxy selected in Settings. Proxy and navigation failures reject the existing login flow.
-      void Promise.resolve()
-        .then(() => applyProxyToSession(ses, this.getProxy()))
-        .then(() => {
-          if (!settled && !win.isDestroyed()) return win.loadURL(buildLoginUrl(env, lang))
-          return undefined
+      win.on('closed', () => {
+        if (this.loginWindow === win) {
+          this.loginWindow = null
+          this.updateLoginProxy = undefined
+        }
+        finish(() => reject(new LoginCancelledError('login cancelled')))
+      })
+      // Serialize policy writes, not the passport navigation itself. A newer
+      // policy can abort an in-flight first load without cancelling sign-in.
+      let generation = 0
+      let loaded = false
+      let applyingProxy = false
+      // The first navigation is owned by its generation-checked loadURL promise.
+      // Later redirects and reloads have no such promise.
+      win.webContents.on('did-fail-load', (_event, number, description, _url, mainFrame) => {
+        if (
+          !loaded ||
+          !mainFrame ||
+          applyingProxy ||
+          number === -3 ||
+          description === 'ERR_ABORTED'
+        )
+          return
+        fail(description)
+      })
+      let queue = Promise.resolve()
+      this.updateLoginProxy = (proxy) => {
+        const revision = ++generation
+        const current = () => !settled && !win.isDestroyed() && generation === revision
+        const change = queue.then(async () => {
+          if (!current()) return
+          applyingProxy = true
+          try {
+            await applyProxyToSession(ses, proxy)
+          } finally {
+            applyingProxy = false
+          }
+          if (!current()) return
+          if (loaded) win.webContents.reload()
+          else
+            void win.loadURL(this.loginRoutes[env][lang]).then(
+              () => {
+                if (current()) loaded = true
+              },
+              (err) => {
+                if (current()) finish(() => reject(err))
+              }
+            )
         })
-        .catch((err) => finish(() => reject(err)))
+        queue = change.catch(() => undefined)
+        return change
+      }
+      void this.updateLoginProxy(this.getProxy()).catch(() => {
+        if (generation === 1) fail('ERR_PROXY_CONNECTION_FAILED')
+      })
     })
   }
 }
@@ -541,6 +831,7 @@ export function captureExtraCookies(
     path?: string
     secure?: boolean
     httpOnly?: boolean
+    sameSite?: Electron.Cookie['sameSite']
     expirationDate?: number
     session?: boolean
   }>,
@@ -562,7 +853,8 @@ export function captureExtraCookies(
       path: c.path || '/',
       secure: !!c.secure,
       httpOnly: !!c.httpOnly,
-      ...(c.expirationDate ? { expirationDate: c.expirationDate } : {})
+      ...(c.sameSite ? { sameSite: c.sameSite } : {}),
+      ...(c.expirationDate !== undefined ? { expirationDate: c.expirationDate } : {})
     }))
 }
 

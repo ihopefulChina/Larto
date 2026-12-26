@@ -595,6 +595,36 @@ code {
     border-color 150ms ease;
 }
 
+.asset-group[data-mac-arch] strong {
+  display: none;
+}
+
+.asset-group.is-recommended > span {
+  color: var(--blue);
+}
+
+.asset-group.is-recommended strong {
+  display: inline-block;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font: 600 11px/1.4 var(--font-sans);
+  background: var(--blue-soft);
+}
+
+.asset-group.is-recommended a:first-of-type {
+  background: var(--button-blue);
+  border-color: var(--button-blue);
+  color: #fff;
+}
+
+.asset-group.is-recommended a:first-of-type:hover {
+  background: var(--button-blue-hover);
+}
+
+.asset-group.is-recommended a:first-of-type small {
+  color: inherit;
+}
+
 .asset-group a:hover {
   color: var(--blue);
   border-color: var(--blue);

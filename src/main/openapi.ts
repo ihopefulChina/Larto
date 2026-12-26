@@ -5,7 +5,7 @@
  */
 import { ENV_ENDPOINTS } from '@shared/constants'
 import type { AccessConsentInfo } from '@shared/ipc'
-import type { JsapiConfigParams } from '@shared/jsapi'
+import { JSAPI_ERROR, type JsapiConfigParams } from '@shared/jsapi'
 import type { FeishuEnv } from '@shared/settings'
 import { requestJson } from './http'
 
@@ -55,13 +55,29 @@ export async function verifyJsapiSignature(
 
 /** Maps open platform verify codes to the JSAPI error code the JSSDK expects. */
 export function verifyCodeToJsapiError(code: number): number {
+  if (!Number.isSafeInteger(code) || code <= 0) return JSAPI_ERROR.NETWORK
   const str = String(code)
   return str.length >= 8 ? code : Number(`333${str.slice(2)}`)
 }
 
+function incomplete(message: string): never {
+  throw Object.assign(new Error(message), { code: JSAPI_ERROR.ACCESS_INTERNAL })
+}
+
+/** These checks stay next to the real response. No credentials go to the planner. */
+export function authorizationCode(value: unknown): string {
+  if (typeof value !== 'string' || !value.trim()) incomplete('missing authorization code')
+  return value
+}
+
+export function automaticConsent(flag: unknown): boolean {
+  if (flag !== undefined && typeof flag !== 'boolean') incomplete('invalid auto_confirm')
+  return flag === true
+}
+
 export async function requestAuthCode(
   s: OpenApiSession,
-  appId: string,
+  appId: unknown,
   url: string
 ): Promise<{ code: string }> {
   const ep = ENV_ENDPOINTS[s.env]
@@ -75,17 +91,17 @@ export async function requestAuthCode(
         env: s.env,
         action: { operation: 'requestAuthCode', appId }
       },
-      body: { appid: appId, sessionid: s.session, url }
+      body: { appid: String(appId ?? ''), sessionid: s.session, url }
     }
   )
-  if (res.data.code !== 0 || !res.data.data?.code) {
+  if (res.data.code !== 0) {
     throw Object.assign(new Error(res.data.msg ?? 'LoginH5 failed'), { code: res.data.code })
   }
-  return { code: res.data.data.code }
+  return { code: authorizationCode(res.data.data?.code) }
 }
 
 export interface RequestAccessParams {
-  appId: string
+  appId: unknown
   scopeList: string[]
   state?: string
 }
@@ -123,8 +139,11 @@ export function parseAccessConsent(d: AuthInfoInnerData): AccessConsentInfo | nu
     suiteIconUrl: str(d.suite_info?.suite_icon_url),
     userName: str(d.current_user?.user_name),
     tenantIconUrl: str(d.current_user?.tenant_icon_url),
-    scopes: (d.current_user?.scope_list ?? [])
-      .map((sc) => ({ name: str(sc.name), desc: str(sc.desc) || str(sc.name) }))
+    scopes: (Array.isArray(d.current_user?.scope_list) ? d.current_user.scope_list : [])
+      .map((sc) => ({
+        name: str(sc?.name).trim(),
+        desc: str(sc?.desc).trim() || str(sc?.name).trim()
+      }))
       .filter((sc) => sc.desc)
   }
 }
@@ -151,7 +170,7 @@ async function postAuthen(
         }
       },
       body: {
-        app_id: p.appId,
+        app_id: String(p.appId ?? ''),
         scope: p.scopeList.join(' '),
         state: p.state ?? '',
         open_app_type: 2,
@@ -170,13 +189,23 @@ export async function requestAccess(
   url: string
 ): Promise<RequestAccessResult> {
   const d = await postAuthen(s, 'get_auth_info_inner', p, url)
-  const consent = parseAccessConsent(d)
-  return {
-    autoConfirm: !!d.auto_confirm,
-    ...(d.code ? { code: d.code } : {}),
-    ...(d.state ? { state: d.state } : {}),
-    ...(consent ? { consent } : {})
+  if (automaticConsent(d.auto_confirm)) {
+    return {
+      autoConfirm: true,
+      code: authorizationCode(d.code),
+      ...(typeof d.state === 'string' && d.state ? { state: d.state } : {})
+    }
   }
+  const consent = parseAccessConsent(d)
+  const rows = d.current_user?.scope_list
+  if (
+    !consent?.appName.trim() ||
+    !consent.userName.trim() ||
+    (rows !== undefined && (!Array.isArray(rows) || rows.length !== consent.scopes.length)) ||
+    (p.scopeList.length > 0 && !consent.scopes.length)
+  )
+    incomplete('incomplete authorization prompt')
+  return { autoConfirm: false, consent }
 }
 
 /**
@@ -189,9 +218,13 @@ export async function confirmAccess(
   url: string
 ): Promise<{ code: string; state: string }> {
   const d = await postAuthen(s, 'confirm_inner', p, url)
-  if (!d.code) throw Object.assign(new Error('confirm_inner returned no code'), { code: 20050 })
-  return { code: d.code, state: d.state ?? p.state ?? '' }
+  return {
+    code: authorizationCode(d.code),
+    state: typeof d.state === 'string' ? d.state : (p.state ?? '')
+  }
 }
+
+export class PreviewRejected extends Error {}
 
 export async function pushPcPreview(
   s: OpenApiSession,
@@ -212,5 +245,6 @@ export async function pushPcPreview(
       body: { preview_url: previewUrl, app_id: appId ?? '' }
     }
   )
-  if (res.data.code !== 0) throw new Error(res.data.msg ?? `push_preview failed (${res.data.code})`)
+  if (!Number.isInteger(res.data?.code)) throw new Error('invalid preview response')
+  if (res.data.code !== 0) throw new PreviewRejected('preview rejected')
 }

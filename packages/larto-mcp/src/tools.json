@@ -76,37 +76,7 @@
         "type": "object",
         "properties": {
           "deviceId": {
-            "type": "string",
-            "enum": [
-              "iphone-13",
-              "iphone-14-pro",
-              "iphone-14-pro-max",
-              "iphone-15",
-              "iphone-15-plus",
-              "iphone-16",
-              "iphone-16-plus",
-              "iphone-16-pro",
-              "iphone-17-pro",
-              "iphone-16-pro-max",
-              "iphone-air",
-              "iphone-13-mini",
-              "iphone-13-pro-max",
-              "iphone-12",
-              "iphone-12-mini",
-              "iphone-12-pro-max",
-              "iphone-x",
-              "iphone-11",
-              "iphone-xs-max",
-              "iphone-8",
-              "iphone-8-plus",
-              "nexus-5",
-              "nexus-5x",
-              "nexus-6",
-              "ipad-pro",
-              "ipad",
-              "pc-mac",
-              "pc-windows"
-            ]
+            "type": "string"
           }
         },
         "required": ["deviceId"]
@@ -186,14 +156,14 @@
     {
       "name": "screenshot",
       "title": "Screenshot",
-      "description": "Capture a PNG of the page viewport (default), of the Larto shell window (toolbar + simulator frame), or of the docked DevTools panel.",
+      "description": "Capture a PNG of the page viewport (default), shell window without native DevTools, DevTools alone, or workspace including the visible docked DevTools. A detached inspector is a separate window.",
       "inputSchema": {
         "$schema": "http://json-schema.org/draft-07/schema#",
         "type": "object",
         "properties": {
           "target": {
             "type": "string",
-            "enum": ["page", "window", "devtools"]
+            "enum": ["page", "window", "devtools", "workspace"]
           }
         }
       },
@@ -323,6 +293,29 @@
         "$schema": "http://json-schema.org/draft-07/schema#",
         "type": "object",
         "properties": {
+          "limit": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 300
+          }
+        }
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
+      "name": "network_log",
+      "title": "Inspect page requests",
+      "description": "Recent HTTP(S) requests from the simulator, newest first. Returns request IDs, origins, timing and failures without paths, query strings, headers or bodies. Slow means at least 1000 ms. Filters apply before the limit.",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "filter": {
+            "type": "string",
+            "enum": ["all", "failed", "slow", "pending", "xhr"]
+          },
           "limit": {
             "type": "integer",
             "exclusiveMinimum": 0,

@@ -6,6 +6,8 @@
 export type DevicePlatform = 'ios' | 'android' | 'pc'
 
 export interface DeviceSpec {
+  /** Custom screens inherit the template OS, chrome and UA, independently of their label. */
+  baseId?: string
   /** Stable identifier persisted in settings and exposed via MCP. */
   id: string
   /** Display name, identical to the official tool's dropdown labels. */
@@ -147,8 +149,29 @@ export const DEFAULT_DEVICE_ID = 'iphone-17-pro'
 export const ZOOM_LEVELS: readonly number[] = [50, 75, 85, 100, 125, 150]
 export const DEFAULT_ZOOM = 100
 
+export interface FitCanvas {
+  deviceId: string
+  width: number
+  height: number
+}
+
+/** Prefer manual stops, allowing smaller whole percentages only for a single fit. */
+export function fitDeviceZoom(
+  { deviceId, width, height }: FitCanvas,
+  device = findDevice(deviceId)
+): number | null {
+  if (device.id !== deviceId || device.platform === 'pc') return null
+  if (![width, height].every((n) => Number.isInteger(n) && n > 0 && n <= 0xffffffff)) return null
+  const limit = Math.min(
+    100,
+    Math.floor((width * 100) / device.width),
+    Math.floor((height * 100) / device.height)
+  )
+  return ZOOM_LEVELS.filter((z) => z <= limit).at(-1) ?? (limit || null)
+}
+
 export function zoomScale(zoom: number): number {
-  return (ZOOM_LEVELS.includes(zoom) ? zoom : DEFAULT_ZOOM) / 100
+  return (Number.isInteger(zoom) && zoom > 0 && zoom <= 150 ? zoom : DEFAULT_ZOOM) / 100
 }
 
 /** Map a visually scaled gadgetBox rect back to the CSS viewport CDP should emulate. */
@@ -192,7 +215,7 @@ export function findDevice(id: string | undefined): DeviceSpec {
 export function deviceCornerRadius(device: DeviceSpec): number {
   if (device.platform === 'pc') return 8
   if (device.notch) return device.statusBarHeight
-  if (device.id === 'ipad-pro') return 18
+  if ((device.baseId ?? device.id) === 'ipad-pro') return 18
   return 12
 }
 
@@ -214,7 +237,7 @@ export function deviceHasIsland(device: DeviceSpec): boolean {
 export function deviceMenuGroup(device: DeviceSpec): 'iphone' | 'android' | 'ipad' | 'pc' {
   if (device.platform === 'pc') return 'pc'
   if (device.platform === 'android') return 'android'
-  if (device.id.startsWith('ipad')) return 'ipad'
+  if ((device.baseId ?? device.id).startsWith('ipad')) return 'ipad'
   return 'iphone'
 }
 
@@ -249,6 +272,7 @@ function iosUserAgentVersion(system: string): { os: string; version: string } {
  * (__LarkPCSDK__) or anything else (LkWebViewJavascriptBridge).
  */
 export function buildUserAgent(device: DeviceSpec, locale: 'zh_CN' | 'en_US'): string {
+  if (device.baseId) device = findDevice(device.baseId)
   const lark = `Lark/${LARK_UA_VERSION} LarkLocale/${locale}`
   switch (device.platform) {
     case 'ios': {

@@ -1,0 +1,163 @@
+.toolBar-actions,
+.toolBar-account {
+  flex: none;
+}
+.toolbarMeasure {
+  position: absolute;
+  visibility: hidden;
+  display: flex;
+  pointer-events: none;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+}
+.toolbarMeasure .networkMenu {
+  /* The chevron takes one fixed slot even in the hidden measuring row. */
+  flex: none;
+}
+.toolBar-actions > .tbtn svg[fill='none'] {
+  fill: none;
+}
+.toolbarMore .menu-item svg:not([fill]),
+.toolbarEditor label svg:not([fill]) {
+  fill: currentColor;
+}
+.toolbarEditor {
+  --accent: var(--command);
+}
+:root[data-theme='dark'] .toolbarEditor .btn.primary {
+  color: #122821;
+}
+.toolbarColumns .tbtn.icon svg {
+  width: 16px;
+  height: 16px;
+}
+@media (max-width: 1090px) {
+  .toolPanel .toolBar-content {
+    gap: 5px;
+  }
+  .toolPanel .toolBar-actions > .tbtn {
+    padding-inline: 4px;
+    min-width: 46px;
+  }
+  .toolPanel .toolBar-brand {
+    min-width: 0;
+  }
+  .toolPanel .toolBar-brand img {
+    display: none;
+  }
+}
+.toolbarMore .menu {
+  min-width: 185px;
+  max-height: calc(100vh - 70px);
+  overflow: auto;
+}
+.toolbarMore .menu-item {
+  gap: 9px;
+  justify-content: flex-start;
+}
+.toolbarMore .menu-item svg,
+.toolbarEditor label svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+.toolbarMore .menu-item:not(:has(svg)) {
+  padding-left: 35px;
+}
+.toolbarEditor p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--fg-secondary);
+}
+.toolbarEditor [role='alert'] {
+  color: var(--danger);
+}
+.toolbarEditor .restore {
+  margin-right: auto;
+}
+.toolbarColumns {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+  margin: 18px 0 16px;
+}
+.toolbarColumns h3 {
+  font-size: 12px;
+  font-weight: 600;
+  margin: 0 0 8px;
+}
+.toolbarColumns ul {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow: hidden;
+}
+.toolbarColumns li {
+  display: flex;
+  align-items: center;
+  height: 43px;
+  padding: 0 6px 0 12px;
+  user-select: none;
+}
+.toolbarColumns li + li {
+  border-top: 1px solid var(--border);
+}
+.toolbarColumns li[data-over] {
+  background: var(--command-bg);
+}
+.toolbarColumns li[draggable='true'] {
+  cursor: grab;
+}
+.toolbarColumns label {
+  font-size: 13px;
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  flex: 1;
+  align-self: stretch;
+  cursor: pointer;
+  color: var(--fg-secondary);
+}
+.toolbarColumns label:has(:checked) {
+  color: var(--fg);
+}
+.toolbarColumns label:has(:checked) svg {
+  color: var(--command);
+}
+.toolbarColumns input {
+  margin: 0;
+  accent-color: var(--command);
+  width: 14px;
+  height: 14px;
+}
+.toolbarColumns .tbtn.icon {
+  width: 26px;
+  padding: 0;
+  justify-content: center;
+}
+.toolbarColumns [data-move='-1'] svg {
+  transform: rotate(180deg);
+}
+.toolbarColumns button:disabled {
+  opacity: 0.25;
+}
+
+@media (max-width: 970px) {
+  .toolPanel .toolBar-brand span {
+    max-width: 65px;
+    white-space: normal;
+    line-height: 12px;
+  }
+  .toolPanel .toolBar-account > .tbtn.text {
+    padding-inline: 2px;
+  }
+  .toolPanel .toolBar-actions > .tbtn {
+    padding-inline: 2px;
+    min-width: 42px;
+  }
+}

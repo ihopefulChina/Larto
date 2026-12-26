@@ -4,7 +4,11 @@
  * lives in `settings-schema.ts` (main process only).
  */
 import { DEFAULT_DEVICE_ID, DEFAULT_ZOOM } from './devices'
+import type { CustomDevice } from './custom-devices'
+import type { ShortcutOverrides } from './shortcuts'
+import { DEFAULT_TOOLBAR, type ToolbarAction } from './toolbar'
 import type { MockRule } from './mock-rules'
+import type { Bookmark } from './addresses'
 
 export type ThemeMode = 'system' | 'light' | 'dark'
 export type Language = 'system' | 'zh-CN' | 'en-US'
@@ -26,24 +30,40 @@ export interface McpSettings {
   port: number
 }
 
+export const DEBUG_PANELS = ['devtools', 'jsapi', 'network', 'console'] as const
+export type DebugPanel = (typeof DEBUG_PANELS)[number]
+
 export interface Settings {
   version: 1
   theme: ThemeMode
   language: Language
   env: FeishuEnv
   deviceId: string
+  customDevices: CustomDevice[]
   zoom: number
+  /** Follow mobile layout changes without replacing the manual percentage. */
+  autoFit: boolean
+  toolbar: ToolbarAction[]
+  shortcutOverrides: ShortcutOverrides
   showDevTools: boolean
+  /** Initial tab when the dock is visible. Selecting a tab does not change this preference. */
+  startupPanel: DebugPanel
   /** Most recent first, at most MAX_URL_HISTORY entries. */
   urlHistory: string[]
+  bookmarks: Bookmark[]
   lastUrl: string
+  /** Reopen the most recently submitted address on launch. Explicit links always win. */
+  reopenLastUrl: boolean
   proxy: ProxySettings
   mcp: McpSettings
   autoCheckUpdates: boolean
   /** "Skip this version" in the update dialog: automatic checks stay quiet about this version. */
   skippedUpdateVersion: string | null
   /** Manual geolocation override used by the JSAPI geolocation bridge. */
-  mockLocation: { latitude: number; longitude: number } | null
+  mockLocation: { latitude: number; longitude: number; accuracy?: number } | null
+  /** Independent of the coordinates so clearing them never selects the system provider. */
+  syncBrowserLocation: boolean
+  simulateLocationUpdates: boolean
   /**
    * Guest-side JSAPI mock rule engine (official `$syncMockList` shape):
    * apiName + paramRules(regExp) + response; synced to the guest preload on
@@ -83,16 +103,25 @@ export const DEFAULT_SETTINGS: Settings = {
   language: 'system',
   env: 'feishu',
   deviceId: DEFAULT_DEVICE_ID,
+  customDevices: [],
   zoom: DEFAULT_ZOOM,
+  autoFit: false,
+  toolbar: DEFAULT_TOOLBAR,
+  shortcutOverrides: {},
   /** The debugger is what people open the tool for; start with it docked. */
   showDevTools: true,
+  startupPanel: 'devtools',
   urlHistory: [],
+  bookmarks: [],
   lastUrl: '',
+  reopenLastUrl: true,
   proxy: { mode: 'system', url: '', bypass: '<local>' },
   mcp: { enabled: true, port: DEFAULT_MCP_PORT },
   autoCheckUpdates: true,
   skippedUpdateVersion: null,
   mockLocation: null,
+  syncBrowserLocation: false,
+  simulateLocationUpdates: false,
   mockRules: [],
   guestDebugIdentity: false,
   remoteDebugging: false,
@@ -107,12 +136,20 @@ export const WritableSettingKeys = [
   'language',
   'env',
   'deviceId',
+  'customDevices',
   'zoom',
+  'autoFit',
+  'toolbar',
+  'shortcutOverrides',
   'showDevTools',
+  'startupPanel',
+  'reopenLastUrl',
   'proxy',
   'mcp',
   'autoCheckUpdates',
   'mockLocation',
+  'syncBrowserLocation',
+  'simulateLocationUpdates',
   'mockRules',
   'guestDebugIdentity',
   'remoteDebugging',

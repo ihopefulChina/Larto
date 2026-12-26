@@ -39,6 +39,9 @@ export function createMenuTemplate(
   const lang = deps.getLang()
   const t = (k: I18nKey) => translate(lang, k)
   const s = deps.settings.get()
+  const mobile = deps.deviceProfiles.some(
+    (p) => p.device.id === s.deviceId && p.device.platform !== 'pc'
+  )
   const cmd = (c: ShellCommand) => () => deps.sendCommand(c)
 
   const appearance = (mode: ThemeMode, key: I18nKey): MenuItemConstructorOptions => ({
@@ -61,7 +64,7 @@ export function createMenuTemplate(
     {
       label: t('menu.copyDiagnostics'),
       click: () => {
-        clipboard.writeText(deps.diagnostics())
+        void clipboard.writeText(deps.diagnostics()).catch(() => {})
       }
     },
     {
@@ -146,22 +149,47 @@ export function createMenuTemplate(
         { role: 'cut' },
         { role: 'copy' },
         { role: 'paste' },
-        { role: 'selectAll' }
+        { role: 'selectAll' },
+        { type: 'separator' },
+        // A registered accelerator would also capture the DevTools frontend.
+        { label: t('find.title') + '…', click: cmd({ type: 'findInPage', action: 'open' }) },
+        { label: t('find.next'), click: cmd({ type: 'findInPage', action: 'next' }) },
+        { label: t('find.previous'), click: cmd({ type: 'findInPage', action: 'previous' }) }
       ]
     },
     {
       label: t('menu.view'),
       submenu: [
+        // Only the page and shell handle the shortcut, never the bundled inspector.
+        { label: t('quick.title') + '…', click: cmd({ type: 'quickActions' }) },
+        { type: 'separator' },
         { label: t('menu.reload'), accelerator: 'CmdOrCtrl+R', click: cmd({ type: 'reload' }) },
+        {
+          label: t('menu.forceReload'),
+          accelerator: 'CmdOrCtrl+Shift+R',
+          click: cmd({ type: 'reload', ignoreCache: true })
+        },
         {
           label: t('menu.focusUrl'),
           accelerator: 'CmdOrCtrl+L',
           click: cmd({ type: 'focusUrlBar' })
         },
         {
+          label: t('address.current'),
+          accelerator: 'CmdOrCtrl+D',
+          click: cmd({ type: 'bookmark' })
+        },
+        {
           label: t('menu.toggleDevTools'),
           accelerator: 'CmdOrCtrl+Shift+D',
-          click: cmd({ type: 'toggleDevTools' })
+          // The shell may still be waiting for the saved settings snapshot.
+          click: () =>
+            deps.sendCommand({ type: 'toggleDevTools', show: !deps.settings.get().showDevTools })
+        },
+        {
+          label: t('capture.title'),
+          accelerator: 'CmdOrCtrl+Alt+S',
+          click: cmd({ type: 'capture' })
         },
         {
           label: t('menu.clearCache'),
@@ -180,12 +208,25 @@ export function createMenuTemplate(
         },
         {
           label: t('menu.zoom'),
-          submenu: ZOOM_LEVELS.map((z) => ({
-            label: `${z}%`,
-            type: 'radio' as const,
-            checked: s.zoom === z,
-            click: () => deps.sendCommand({ type: 'setZoom', zoom: z })
-          }))
+          submenu: [
+            ...(mobile
+              ? [
+                  {
+                    label: t('toolbar.autoFit'),
+                    type: 'checkbox' as const,
+                    checked: s.autoFit,
+                    click: () => deps.sendCommand({ type: 'setAutoFit', enabled: !s.autoFit })
+                  },
+                  { type: 'separator' as const }
+                ]
+              : []),
+            ...ZOOM_LEVELS.map((z) => ({
+              label: `${z}%`,
+              type: 'radio' as const,
+              checked: !(mobile && s.autoFit) && s.zoom === z,
+              click: () => deps.sendCommand({ type: 'setZoom', zoom: z })
+            }))
+          ]
         },
         {
           label: t('menu.appearance'),

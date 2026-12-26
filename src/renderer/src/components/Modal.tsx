@@ -59,7 +59,9 @@ export function Modal({
     starter?.focus()
 
     const onKey = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return
       if (e.key === 'Escape') {
+        if (e.target instanceof Element && e.target.closest('[data-escape-scope]')) return
         if (!dismissible) return
         e.preventDefault()
         e.stopPropagation()
@@ -108,6 +110,7 @@ export function Modal({
             <button
               type="button"
               className="tbtn icon"
+              disabled={!dismissible}
               onClick={close}
               title={t('common.close')}
               aria-label={t('common.close')}

@@ -20,6 +20,9 @@
   }
   var assetsByKey = Object.create(null)
   var environment = { platform: 'unknown', arch: 'unknown' }
+  // The Intel app can detect Rosetta even when a Mac browser hides its
+  // architecture. This fixed hint only selects existing links, never a URL.
+  var nativeMac = typeof location !== 'undefined' && location.search === '?download=mac-arm64'
 
   function formatBytes(bytes) {
     if (!Number.isFinite(bytes) || bytes <= 0) return ''
@@ -84,6 +87,9 @@
         ? 'unknown'
         : normalizeArch(userAgent.match(/arm64|aarch64|amd64|x86_64|win64/i)?.[0])
 
+    if (nativeMac && fallbackPlatform === 'mac') {
+      return Promise.resolve({ platform: 'mac', arch: 'arm64', suggested: true })
+    }
     if (!uaData || typeof uaData.getHighEntropyValues !== 'function') {
       return Promise.resolve({ platform: fallbackPlatform, arch: fallbackArch })
     }
@@ -151,7 +157,9 @@
           : '已识别 Linux；当前提供 x64 AppImage / DEB / RPM / tar.gz'
     } else if (environment.platform === 'mac' && environment.arch === 'arm64') {
       label = '下载 macOS Apple Silicon 版'
-      note = '已识别 macOS arm64 · DMG · 包内 App 为 ad-hoc 签名，未公证'
+      note = environment.suggested
+        ? 'Larto 推荐 Apple Silicon 版，适用于 M 系列芯片 · DMG · 未公证'
+        : '已识别 macOS arm64 · DMG · 包内 App 为 ad-hoc 签名，未公证'
       href = downloadUrl
     } else if (environment.platform === 'mac' && environment.arch === 'x64') {
       label = '下载 macOS Intel 版'
@@ -168,6 +176,12 @@
     })
     document.querySelectorAll('[data-platform-note]').forEach(function (element) {
       element.textContent = note
+    })
+    document.querySelectorAll('[data-mac-arch]').forEach(function (group) {
+      group.classList.toggle(
+        'is-recommended',
+        environment.platform === 'mac' && group.dataset.macArch === environment.arch
+      )
     })
     document.querySelectorAll('[data-platform-row]').forEach(function (row) {
       row.classList.toggle('is-detected', row.dataset.platformRow === environment.platform)

@@ -1,0 +1,108 @@
+.clearScopes {
+  display: flex;
+  gap: 3px;
+  padding: 3px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  margin-bottom: 16px;
+}
+.clearScopes label {
+  flex: 1;
+  position: relative;
+  padding: 7px 2px;
+  border-radius: var(--radius-xs);
+  font-size: 13px;
+  text-align: center;
+  cursor: pointer;
+}
+.clearScopes label:has(:checked) {
+  background: var(--bg-popover);
+  box-shadow: 0 1px 3px #0002;
+  font-weight: 600;
+}
+.clearScopes label:has(:disabled) {
+  color: var(--fg-tertiary);
+  cursor: default;
+}
+.clearScopes label:has(:focus-visible) {
+  outline: 2px solid var(--accent);
+}
+.clearScopes input {
+  position: absolute;
+  opacity: 0;
+  inset: 0;
+  cursor: inherit;
+}
+.clearTarget {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.clearTarget button {
+  flex: none;
+  padding: 4px;
+  border: none;
+  background: transparent;
+  font: inherit;
+  color: var(--command);
+  cursor: pointer;
+}
+.clearTarget button:hover {
+  text-decoration: underline;
+}
+.clearOrigin {
+  overflow-wrap: anywhere;
+  font: 600 14px/1.6 var(--mono);
+}
+.siteData p {
+  color: var(--fg-secondary);
+  font-size: 13px;
+  line-height: 1.6;
+  margin: 6px 0 0;
+}
+.clearTypes {
+  margin: 14px 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-panel);
+  padding: 0 12px;
+}
+.clearTypes label {
+  display: flex;
+  align-items: center;
+  min-height: 37px;
+  gap: 9px;
+  cursor: pointer;
+}
+.clearTypes label + label {
+  border-top: 1px solid var(--border);
+}
+/* These are a draft selection, not switches that take effect immediately. */
+.siteData .clearTypes input[type='checkbox'] {
+  appearance: auto;
+  min-width: 15px;
+  width: 15px;
+  height: 15px;
+  accent-color: var(--command);
+}
+.siteData .clearTypes input[type='checkbox']::after {
+  content: none;
+}
+.clearTypes span:last-child {
+  margin-left: auto;
+  color: var(--fg-secondary);
+  font: 12px var(--mono);
+}
+.siteData .clearTypes + p {
+  font-size: 12px;
+}
+.siteData .btn.clearAll {
+  color: white;
+  background: #bf3534;
+  border-color: transparent;
+}
+.siteData .btn.clearAll:hover:not(:disabled) {
+  background: #a12727;
+}

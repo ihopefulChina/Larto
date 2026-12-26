@@ -57,10 +57,10 @@ pub fn run(port: u16, version: String) -> io::Result<()> {
             catalog,
             host,
         });
-        let app = Router::new().fallback(handle).with_state(service);
+        let app = Router::new().fallback(handle).with_state(service.clone());
         tokio::select! {
             outcome = axum::serve(listener, app) => outcome,
-            outcome = host::run(port, calls) => outcome,
+            outcome = host::run(port, calls, &service.catalog) => outcome,
         }
     });
     // A pending blocking stdin read must not keep a failed listener alive.
@@ -318,6 +318,27 @@ async fn handle(State(service): State<Arc<Service>>, req: Request) -> Response {
         .into_response()
 }
 
+// Accept both spellings of the two parameterless live reads on the existing
+// pipe. Metadata, task requests and unusual inputs need the full SDK validator.
+fn tool_params(mut params: Value) -> Value {
+    let Some(fields) = params.as_object_mut() else {
+        return params;
+    };
+    if fields.len() == 2
+        && matches!(
+            fields.get("name").and_then(Value::as_str),
+            Some("get_state" | "list_devices")
+        )
+        && fields
+            .get("arguments")
+            .and_then(Value::as_object)
+            .is_some_and(|args| args.is_empty())
+    {
+        fields.remove("arguments");
+    }
+    params
+}
+
 impl Service {
     async fn dispatch(&self, mut message: Value) -> String {
         let id = message["id"].take();
@@ -356,7 +377,7 @@ impl Service {
                         }]}}).to_string();
                     }
                 }
-                if let Some(mut reply) = self.host.request("mcp.tool", params).await {
+                if let Some(mut reply) = self.host.request("mcp.tool", tool_params(params)).await {
                     reply.id = id;
                     return serde_json::to_string(&reply).expect("serializable host response");
                 }
@@ -380,6 +401,30 @@ mod tests {
             catalog: serde_json::from_str(CATALOG).unwrap(),
             host,
         })
+    }
+
+    #[test]
+    fn only_plain_reads_drop_empty_arguments() {
+        for name in ["get_state", "list_devices"] {
+            let simple = json!({"name":name});
+            assert_eq!(tool_params(json!({"name":name,"arguments":{}})), simple);
+            for original in [
+                simple,
+                json!({"name":name,"arguments":null}),
+                json!({"name":name,"arguments":[]}),
+                json!({"name":name,"arguments":{"other":1}}),
+                json!({"name":name,"arguments":{},"task":{}}),
+                json!({"name":name,"arguments":{},"_meta":{}}),
+            ] {
+                assert_eq!(tool_params(original.clone()), original);
+            }
+        }
+        for original in [
+            json!({"name":"clear_console","arguments":{}}),
+            json!({"name":"set_zoom","arguments":{}}),
+        ] {
+            assert_eq!(tool_params(original.clone()), original);
+        }
     }
 
     #[test]
@@ -413,7 +458,7 @@ mod tests {
         let list = server.dispatch(json!({"method":"tools/list","id":0})).await;
         let reply: Value = serde_json::from_str(&list).unwrap();
         assert_eq!(reply["id"], 0);
-        assert_eq!(reply["result"]["tools"].as_array().unwrap().len(), 18);
+        assert_eq!(reply["result"]["tools"].as_array().unwrap().len(), 19);
     }
 
     #[tokio::test]

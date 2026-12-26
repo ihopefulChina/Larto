@@ -1,9 +1,50 @@
 use std::net::Ipv4Addr;
 
+use base64::{engine::general_purpose::STANDARD, Engine};
+use rxing::qrcode::{common::ErrorCorrectionLevel, encoder::qrcode_encoder};
 use serde::{Deserialize, Serialize};
 use url::form_urlencoded;
 
+mod qr_mask;
+
 use crate::url::local_preview_url;
+
+/// The host supplies only the first two IPv4 octets and a virtual-interface hint.
+/// Preserve system order within each class. This is not a connectivity check.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LanKind {
+    Private,
+    Other,
+    Virtual,
+    LinkLocal,
+}
+
+pub fn lan_plan(rows: &[(u16, bool)]) -> Vec<(usize, LanKind)> {
+    let mut choices: Vec<_> = rows
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &(prefix, virtual_adapter))| {
+            let [a, b] = prefix.to_be_bytes();
+            if matches!(a, 0 | 127 | 224..=255) {
+                return None;
+            }
+            let ip = Ipv4Addr::new(a, b, 0, 0);
+            let kind = if ip.is_link_local() {
+                LanKind::LinkLocal
+            } else if virtual_adapter {
+                LanKind::Virtual
+            } else if ip.is_private() {
+                LanKind::Private
+            } else {
+                LanKind::Other
+            };
+            Some((i, kind))
+        })
+        .collect();
+    choices.sort_by_key(|row| row.1);
+    choices
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -46,9 +87,90 @@ pub fn mobile(request: MobileRequest) -> MobilePreview {
     }
 }
 
+/// A bounded, row-major QR symbol, without image metadata or a quiet zone.
+/// The host checks the symbol against the exact URL before drawing any pixels.
+#[derive(Serialize)]
+pub struct Symbol {
+    size: u32,
+    mask: i32,
+    modules: String,
+}
+
+pub fn qr(schema: &str) -> Option<Symbol> {
+    // URLSearchParams produces ASCII. Version 40-M fits 2331 byte-mode
+    // characters. Longer mixed-mode links can still use the host segmenter.
+    if schema.len() > 2331
+        || !schema.is_ascii()
+        || !schema.starts_with("lark://client/web?isDev=1&url=")
+    {
+        return None;
+    }
+    let default = qrcode_encoder::encode(schema, ErrorCorrectionLevel::M).ok()?;
+    let code = qr_mask::choose(schema, default);
+    let matrix = code.getMatrix().as_ref()?;
+    Some(Symbol {
+        size: matrix.getWidth(),
+        mask: code.getMaskPattern(),
+        modules: STANDARD.encode(matrix.getArray().concat()),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lan_plan_prefers_private_networks_without_hiding_virtual_or_link_local_choices() {
+        use LanKind::*;
+        let rows = [
+            (0xa9fe, false),
+            (0xac10, true),
+            (0xc000, false),
+            (0xc0a8, false),
+            (0xac0f, false),
+            (0xac10, false),
+            (0xac1f, false),
+            (0xac20, false),
+            (0x0aff, false),
+            (0x7fff, false),
+            (0x00ff, true),
+            (0xe000, false),
+            (0xffff, false),
+            (0xa9fe, true),
+        ];
+        assert_eq!(
+            lan_plan(&rows),
+            vec![
+                (3, Private),
+                (5, Private),
+                (6, Private),
+                (8, Private),
+                (2, Other),
+                (4, Other),
+                (7, Other),
+                (1, Virtual),
+                (0, LinkLocal),
+                (13, LinkLocal)
+            ]
+        );
+        assert!(lan_plan(&[]).is_empty());
+    }
+
+    #[test]
+    fn dense_preview_encodes_a_bounded_symbol_without_truncating_the_link() {
+        let prefix = "lark://client/web?isDev=1&url=https%3A%2F%2Fexample.org%2F";
+        let mut schema = format!("{prefix}{}", "a".repeat(2331 - prefix.len()));
+        let max = qr(&schema).unwrap();
+        assert_eq!(max.size, 177);
+        assert!((0..8).contains(&max.mask));
+        let cells = STANDARD.decode(max.modules).unwrap();
+        assert_eq!(cells.len(), 177 * 177);
+        assert!(cells.iter().all(|cell| *cell <= 1));
+        schema.push('x');
+        assert!(qr(&schema).is_none());
+        assert!(qr("https://example.org").is_none());
+        assert!(qr(&format!("{prefix}中文")).is_none());
+    }
 
     fn request(url: &str) -> MobileRequest {
         MobileRequest {

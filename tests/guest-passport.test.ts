@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
+  eligibleContextCookies,
   isPassportApiUrl,
   mergeCookieHeader,
   passportApiOrigins,
+  passportCookieChange,
   passportCookiePair,
   rewriteCookieHeader
 } from '../src/main/guest-passport'
@@ -10,6 +12,94 @@ import {
 const ORIGINS = passportApiOrigins('feishu')
 const OPEN = ORIGINS.find((o) => o.includes('open.')) ?? 'https://open.feishu.cn'
 const PASSPORT = ORIGINS.find((o) => o.includes('passport.')) ?? 'https://passport.feishu.cn'
+
+it.each(['feishu', 'lark'] as const)('checks auth against the selected %s cookie scope', (env) => {
+  const root = env === 'feishu' ? 'feishu.cn' : 'larksuite.com'
+  const scopes = ['accounts.' + root, '.passport.' + root, '.' + root]
+  for (const [i, selected] of scopes.entries()) {
+    for (const [j, changed] of scopes.entries()) {
+      expect(passportCookieChange(env, selected, changed)).toBe(j > i ? 'secondary' : 'possible')
+    }
+    expect(passportCookieChange(env, undefined, selected)).toBe('possible')
+    expect(passportCookieChange(env, selected, 'other.' + root)).toBe('unrelated')
+  }
+})
+
+it.each(['feishu', 'lark'] as const)(
+  'limits restored context to live %s cookies and complete scopes',
+  (env) => {
+    const root = env === 'feishu' ? 'feishu.cn' : 'larksuite.com'
+    const base = {
+      name: 'context',
+      value: '',
+      domain: '.device.' + root,
+      path: '/',
+      secure: true,
+      httpOnly: true,
+      sameSite: 'strict' as const,
+      expirationDate: 11
+    }
+    const first = { ...base, name: 'session', domain: 'accounts.' + root }
+    const list = { ...first, name: 'session_list' }
+    expect(
+      eligibleContextCookies(
+        [
+          base,
+          first,
+          list,
+          { ...base, expirationDate: 10 },
+          { ...base, expirationDate: NaN },
+          { ...base, path: 'relative' },
+          { ...base, domain: 'other' + root },
+          { ...base, domain: 'other.invalid/.' + root },
+          { ...base, domain: 'other.invalid' },
+          { ...base, sameSite: 'invalid' as never }
+        ],
+        env,
+        10
+      )
+    ).toEqual([base, first, list])
+    for (const other of [
+      { ...list, path: '/different' },
+      { ...list, domain: '.' + first.domain },
+      { ...list, expirationDate: 9 },
+      { ...list, secure: false }
+    ])
+      expect(eligibleContextCookies([first, other], env, 10)).toEqual([])
+    for (const domain of ['other.' + root, 'accounts.other.invalid']) {
+      expect(
+        eligibleContextCookies(
+          [
+            { ...first, domain },
+            { ...list, domain }
+          ],
+          env,
+          10
+        )
+      ).toEqual([])
+    }
+  }
+)
+
+it.each(['feishu', 'lark'] as const)('ignores empty normalized %s session lists', (env) => {
+  const root = env === 'feishu' ? 'feishu.cn' : 'larksuite.com'
+  const domain = 'accounts.' + root
+  const pair = [
+    { name: 'session', value: 'a', domain, path: '/' },
+    { name: 'session_list', value: '___', domain, path: '/' }
+  ] as Electron.Cookie[]
+  expect(passportCookiePair(pair, env)).toBeNull()
+  expect(
+    passportCookiePair(
+      [
+        ...pair,
+        { ...pair[0]!, domain: root, value: 'b' },
+        { ...pair[1]!, domain: root, value: '_c__d_' }
+      ],
+      env
+    )
+  ).toEqual({ session: 'b', sessionList: ['c', 'd'] })
+})
 
 describe('isPassportApiUrl', () => {
   it('scopes requests and cookie pairs to one environment and cookie scope', () => {

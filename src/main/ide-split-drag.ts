@@ -5,7 +5,8 @@ import {
   isSplitRelease,
   sameIdeSplitLayout,
   sashViewBounds,
-  type IdeSplitLayout
+  type IdeSplitLayout,
+  type SplitPointer
 } from '@shared/ide-split'
 import type { SettingsStore } from './store'
 import { getMainWindow, sendToRenderer } from './window'
@@ -22,7 +23,6 @@ import { getMainWindow, sendToRenderer } from './window'
 export class IdeSplitController {
   private layout: IdeSplitLayout | null = null
   private seed: { startX: number; startWidth: number; latest: number } | null = null
-  private dragging = false
   private sash: WebContentsView | null = null
   private overlay: WebContentsView | null = null
   private ticker: ReturnType<typeof setInterval> | null = null
@@ -30,13 +30,22 @@ export class IdeSplitController {
   private readonly ready = new WeakSet<WebContents>()
   private blurWin: Electron.BrowserWindow | null = null
 
-  constructor(private readonly settings: SettingsStore) {}
+  constructor(
+    private readonly settings: SettingsStore,
+    private readonly hint: () => string
+  ) {
+    settings.on('change', (_next, keys) => {
+      if (keys.includes('language')) this.setSashMark(!this.seed)
+    })
+  }
 
   setLayout(layout: IdeSplitLayout): void {
     if (this.layout && sameIdeSplitLayout(this.layout, layout)) return
     this.layout = layout
-    if (!layout.enabled) {
-      this.cancel()
+    if (layout.fit) this.settings.reportAutoFit(layout.fit.deviceId, layout.fit.zoom)
+    if (!layout.enabled || layout.covered) {
+      this.end('cancel')
+      this.hideSash()
       return
     }
     this.syncSash()
@@ -51,10 +60,11 @@ export class IdeSplitController {
     this.syncSash()
   }
 
-  handleRendererPointer(type: 'down' | 'move' | 'up'): void {
+  handleRendererPointer(type: SplitPointer): void {
     if (type === 'down') this.begin()
-    else if (type === 'move' && this.dragging) this.track()
-    else if (type === 'up') this.finish()
+    else if (type === 'move' && this.seed) this.track()
+    else if (type === 'up') this.end('commit')
+    else if (type === 'cancel') this.end('cancel')
   }
 
   private watchBlur(): void {
@@ -67,33 +77,52 @@ export class IdeSplitController {
   }
 
   private readonly onBlur = (): void => {
-    this.finish()
+    this.end('cancel')
   }
 
   private hook(wc: WebContents, role: 'sash' | 'overlay' | 'window'): void {
     if (wc.isDestroyed() || this.hooked.has(wc)) return
     this.hooked.add(wc)
-    const onInput = (_event: Electron.Event, input: InputEvent) => {
-      if (isSplitRelease(input.type)) {
-        if (this.dragging) this.finish()
-        return
-      }
-      if (role === 'window' || !this.ready.has(wc)) return
-      if (isSplitPress(input.type)) {
-        const clickCount = 'clickCount' in input ? Number(input.clickCount) : 1
-        if (clickCount >= 2) this.resetToAuto()
-        else this.begin()
+    const onKey = (event: Electron.Event, input: Electron.Input) => {
+      if (this.seed && input.type === 'keyDown' && input.key === 'Escape') {
+        event.preventDefault()
+        this.end('cancel')
       }
     }
+    const onInput = (_event: Electron.Event, input: InputEvent) => {
+      if (input.type === 'pointerCancel') {
+        this.end('cancel')
+        return
+      }
+      if (!isSplitPress(input.type) && !isSplitRelease(input.type)) return
+      if (
+        'button' in input &&
+        input.button !== undefined &&
+        input.button !== 'left' &&
+        input.button !== 0
+      )
+        return
+      if (isSplitRelease(input.type)) {
+        this.end('commit')
+        return
+      }
+      if (role !== 'sash' || !this.ready.has(wc)) return
+      if ('clickCount' in input && Number(input.clickCount) >= 2) this.end('reset')
+      else this.begin()
+    }
+    wc.on('before-input-event', onKey)
     wc.on('input-event', onInput)
     if (role !== 'window') {
       wc.once('did-finish-load', () => {
         this.ready.add(wc)
-        if (role === 'sash') this.setSashMark(!this.dragging)
+        if (role === 'sash') this.setSashMark(!this.seed)
       })
       if (wc.getURL() && !wc.isLoading()) this.ready.add(wc)
     }
-    wc.once('destroyed', () => wc.off('input-event', onInput))
+    wc.once('destroyed', () => {
+      wc.off('input-event', onInput)
+      wc.off('before-input-event', onKey)
+    })
   }
 
   private screenX(): number {
@@ -102,8 +131,7 @@ export class IdeSplitController {
 
   private begin(): void {
     const layout = this.layout
-    if (!layout?.enabled || this.dragging) return
-    this.dragging = true
+    if (!layout?.enabled || layout.covered || this.seed) return
     this.seed = {
       startX: this.screenX(),
       startWidth: layout.columnWidth,
@@ -115,54 +143,46 @@ export class IdeSplitController {
     this.emit(layout.columnWidth, true)
   }
 
-  private track(): void {
-    const layout = this.layout
+  private currentWidth(): number | null {
     const seed = this.seed
-    if (!layout || !seed || !this.dragging) return
-    const next = clampSimulatorColumnWidth(
+    if (!this.layout || !seed) return null
+    return clampSimulatorColumnWidth(
       seed.startWidth + this.screenX() - seed.startX,
-      layout.panelWidth
+      this.layout.panelWidth
     )
-    if (next === seed.latest) return
-    seed.latest = next
+  }
+
+  private track(): void {
+    const next = this.currentWidth()
+    if (!this.seed || next === null || next === this.seed.latest) return
+    this.seed.latest = next
     this.emit(next, true)
   }
 
-  private finish(): void {
+  private end(action: 'commit' | 'cancel' | 'reset'): void {
     const seed = this.seed
-    const wasDragging = this.dragging
+    if (action === 'reset') {
+      if (!this.layout?.enabled || this.layout.covered) return
+    } else if (!seed) return
+
+    // Release can precede the first tick. A click or a drag back to the
+    // starting point must preserve automatic sizing and any clamped preference.
+    const width = action === 'commit' ? this.currentWidth() : null
     this.stopTicker()
     this.hideOverlay()
-    this.dragging = false
     this.seed = null
     this.syncSash()
     this.setSashMark(true)
-    if (!wasDragging || !seed) return
-    if (this.settings.get().simulatorColumnWidth !== seed.latest) {
-      this.settings.patchWritable({ simulatorColumnWidth: seed.latest })
+    const changed = action === 'reset' || (width !== null && width !== seed?.startWidth)
+    if (changed && this.settings.get().simulatorColumnWidth !== width) {
+      try {
+        this.settings.patchWritable({ simulatorColumnWidth: width })
+      } catch {
+        sendToRenderer('split:changed', { width: 0, dragging: false, failed: true })
+        return
+      }
     }
-    this.emit(seed.latest, false)
-  }
-
-  private cancel(): void {
-    this.stopTicker()
-    this.hideOverlay()
-    this.dragging = false
-    this.seed = null
-    this.hideSash()
-  }
-
-  private resetToAuto(): void {
-    this.stopTicker()
-    this.hideOverlay()
-    this.dragging = false
-    this.seed = null
-    if (this.settings.get().simulatorColumnWidth !== null) {
-      this.settings.patchWritable({ simulatorColumnWidth: null })
-    }
-    this.syncSash()
-    this.setSashMark(true)
-    this.emit(0, false)
+    this.emit(width ?? 0, false)
   }
 
   private emit(width: number, dragging: boolean): void {
@@ -183,7 +203,7 @@ export class IdeSplitController {
   private syncSash(): void {
     const win = getMainWindow()
     const layout = this.layout
-    if (!win || win.isDestroyed() || !layout?.enabled || this.dragging) return
+    if (!win || win.isDestroyed() || !layout?.enabled || this.seed) return
     if (layout.covered) {
       this.hideSash()
       return
@@ -217,9 +237,10 @@ export class IdeSplitController {
     const view = this.sash
     if (!view || view.webContents.isDestroyed()) return
     const display = visible ? 'block' : 'none'
+    const hint = JSON.stringify(this.hint())
     void view.webContents
       .executeJavaScript(
-        `(() => { const el = document.getElementById('mark'); if (el) el.style.display = '${display}'; })()`
+        `(() => { document.body.title = ${hint}; const el = document.getElementById('mark'); if (el) el.style.display = '${display}'; })()`
       )
       .catch(() => undefined)
   }

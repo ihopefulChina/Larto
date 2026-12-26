@@ -1,0 +1,167 @@
+.compassControl {
+  color: var(--fg);
+  font-size: 12px;
+  line-height: 1.5;
+  container-type: inline-size;
+}
+.systemPanel .compassControl {
+  border-top: 1px solid var(--url-border);
+  padding-top: 10px;
+  margin-top: 10px;
+}
+.systemPanel .menu:has(.compassBody) {
+  max-height: min(calc(100vh - 112px), 560px);
+}
+.tracePanel .traceDetail:has(.compassBody) {
+  max-height: min(65%, 330px);
+}
+.traceDetail .compassModes button {
+  margin: 0;
+  color: var(--fg-secondary);
+}
+.traceDetail .compassModes button[aria-pressed='true'] {
+  color: var(--command);
+}
+.traceDetail .compassModes button:hover {
+  text-decoration: none;
+}
+.traceDetail .compassControl {
+  border-block: 1px solid var(--url-border);
+  margin-top: 10px;
+  padding: 10px 0;
+}
+.settingsPanel > .compassControl {
+  border-block: 1px solid var(--url-border);
+  padding: 14px 0;
+}
+.compassHeader,
+.compassBody,
+.compassValue,
+.compassModes {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.compassHeader {
+  cursor: pointer;
+}
+.compassHeader strong {
+  font-size: 13px;
+  font-weight: 550;
+  flex: 1;
+}
+.compassHeader span {
+  color: var(--fg-secondary);
+  font-size: 11px;
+}
+.compassControl[data-state='active'] .compassHeader span {
+  color: var(--command);
+}
+.compassBody {
+  margin-top: 11px;
+  gap: 14px;
+}
+.compassDial {
+  width: 104px;
+  flex: none;
+  touch-action: none;
+  cursor: crosshair;
+  border-radius: 50%;
+  user-select: none;
+}
+.compassDial:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.compassDial svg {
+  display: block;
+  width: 100%;
+  pointer-events: none;
+  fill: var(--fg);
+  text-anchor: middle;
+  dominant-baseline: central;
+  font: 600 10px var(--font);
+}
+.compassOptions {
+  min-width: 0;
+  flex: 1;
+  display: grid;
+  gap: 7px;
+}
+.compassOptions small {
+  display: block;
+  color: var(--fg-secondary);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.compassValue {
+  gap: 3px;
+  font-size: 16px;
+}
+.compassValue input {
+  box-sizing: border-box;
+  width: 90px;
+  min-width: 0;
+  padding: 3px 6px;
+  font: 600 16px var(--mono);
+  font-variant-numeric: tabular-nums;
+  border-radius: var(--radius-xs);
+  background: var(--bg-input);
+  border: 1px solid var(--url-border);
+  color: var(--fg);
+}
+.compassValue input[aria-invalid='true'] {
+  border-color: var(--danger);
+}
+.compassValue b {
+  color: var(--command);
+  margin-left: 5px;
+  font-weight: 600;
+  font-size: 13px;
+}
+.compassModes {
+  border: 1px solid var(--url-border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-input);
+  padding: 2px;
+  gap: 2px;
+  max-width: 244px;
+}
+.compassModes button {
+  flex: 1;
+  line-height: 22px;
+  font-size: 11.5px;
+  color: var(--fg-secondary);
+  margin: 0;
+  border-radius: 3px;
+  padding: 0 3px;
+}
+.compassModes button[aria-pressed='true'] {
+  background: var(--command-bg);
+  color: var(--command);
+  font-weight: 600;
+}
+.compassModes button:hover {
+  background: var(--bg-hover);
+  color: var(--fg);
+  text-decoration: none;
+}
+@container (max-width:280px) {
+  .compassDial {
+    width: 86px;
+  }
+  .compassBody {
+    gap: 8px;
+  }
+  .compassModes button {
+    padding-inline: 1px;
+  }
+}
+@container (max-width:245px) {
+  .compassBody {
+    flex-direction: column;
+  }
+  .compassHeader {
+    flex-wrap: wrap;
+  }
+}

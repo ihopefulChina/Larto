@@ -23,13 +23,39 @@ const { execute, guest, patch } = vi.hoisted(() => ({
   guest: { attached: false, url: 'http://127.0.0.1/test' },
   patch: vi.fn()
 }))
-vi.mock('../src/main/guest', async () => ({
-  guestManager: {
-    contents: { executeJavaScript: execute },
-    state: guest,
-    deviceProfiles: (await import('../src/shared/devices')).LOCAL_DEVICE_PROFILES
+vi.mock('../src/main/guest', async () => {
+  const profiles = (await import('../src/shared/devices')).LOCAL_DEVICE_PROFILES
+  return {
+    guestManager: {
+      contents: { executeJavaScript: execute },
+      network: {
+        read: async () => ({
+          rows: [
+            { id: 3, state: 'complete', path: '/sensitive', origin: 'http://example.test' },
+            {
+              id: 2,
+              state: 'failed',
+              path: '/sensitive',
+              origin: 'http://example.test',
+              status: 404
+            },
+            {
+              id: 1,
+              state: 'failed',
+              path: '/sensitive',
+              origin: 'http://example.test',
+              status: 503
+            }
+          ]
+        })
+      },
+      state: guest,
+      get deviceProfiles() {
+        return profiles
+      }
+    }
   }
-}))
+})
 vi.mock('../src/main/mcp-sidecar', async (original) => {
   const mod = await original<typeof import('../src/main/mcp-sidecar')>()
   return { ...mod, startMcpSidecar: vi.fn(mod.startMcpSidecar) }
@@ -121,6 +147,41 @@ beforeEach(() => {
   guest.attached = false
 })
 
+it('never follows redirects or waits past the smoke deadline for an unfinished event', async () => {
+  const { server, port } = await listenOnFreePort()
+  vi.mocked(startMcpSidecar).mockReturnValueOnce({
+    pid: undefined,
+    ready: Promise.resolve('ready'),
+    close: async () => close(server)
+  })
+  const service = serviceFor({ enabled: true, port }, 'probe-only')
+  await service.start()
+  const urls: string[] = []
+  const timer = new AbortController()
+  server.on('request', (req, res) => {
+    req.resume()
+    urls.push(req.url!)
+    if (urls.length === 1) return res.writeHead(307, { location: '/other' }).end()
+    if (req.url !== '/mcp') return res.writeHead(404).end()
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    res.write('data: {')
+  })
+  expect(await service.verifyRustListener(guest.url)).toBe(false)
+  expect(urls).toEqual(['/mcp'])
+  const deadline = vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(timer.signal)
+  try {
+    const pending = service.verifyRustListener(guest.url)
+    await vi.waitFor(() => expect(urls).toEqual(['/mcp', '/mcp']))
+    expect(deadline).toHaveBeenCalledWith(5000)
+    timer.abort(new DOMException('probe timed out', 'TimeoutError'))
+    await expect(pending).rejects.toMatchObject({ name: 'TimeoutError' })
+  } finally {
+    deadline.mockRestore()
+    timer.abort()
+    server.closeAllConnections()
+  }
+})
+
 describe.each(modes)('McpService %s', (mode) => {
   const create = (mcp: { enabled: boolean; port: number }) =>
     serviceFor(mcp, mode === 'Rust' ? native : undefined)
@@ -134,6 +195,73 @@ describe.each(modes)('McpService %s', (mode) => {
     return { port, service }
   }
   describe('McpService offline tool catalog', () => {
+    it('filters requests before applying limits and never exposes local paths', async () => {
+      const { port } = await start()
+      const [reply] = await frames(
+        await post(port, call('network_log', { filter: 'failed', limit: 1 }))
+      )
+      expect(JSON.parse(reply.result.content[0].text)).toEqual([
+        { id: 2, state: 'failed', origin: 'http://example.test', status: 404 }
+      ])
+      for (const args of [{ limit: 0 }, { limit: 301 }, { filter: 'bogus' }]) {
+        expect((await frames(await post(port, call('network_log', args))))[0].result.isError).toBe(
+          true
+        )
+      }
+    })
+    it('clears JSAPI records and rejects late writes from the previous identity', async () => {
+      const { port, service } = await start()
+      const read = async () => {
+        const [reply] = await frames(await post(port, call('get_jsapi_log')))
+        return JSON.parse(reply.result.content[0].text)
+      }
+      const entry = {
+        ts: 12,
+        method: 'openSchema',
+        handler: 'mock' as const,
+        ok: true,
+        params: { schema: 'https://example.invalid/?code=private' },
+        result: { token: 'private' }
+      }
+      const previous = service.jsapiLogRevision
+      service.recordJsapi(entry, previous)
+      expect(await read()).toEqual([{ ...entry, params: {}, result: {} }])
+      const current = service.clearJsapiLog()
+      service.recordJsapi(entry, previous)
+      expect(await read()).toEqual([])
+      service.recordJsapi({ ...entry, ts: 19 }, current)
+      expect(await read()).toEqual([{ ...entry, ts: 19, params: {}, result: {} }])
+    })
+    it('bounds batched host copies and refuses stale rows after a clear', async () => {
+      const { port, service } = await start()
+      const entry = (ts: number) => ({
+        ts,
+        method: 'getBluetoothDevices',
+        ok: true,
+        handler: 'mock' as const,
+        params: ts === 305 ? { debug: '大'.repeat(4000) } : { ts },
+        result: { devices: [] }
+      })
+      const read = async () => {
+        const [reply] = await frames(await post(port, call('get_jsapi_log', { limit: 300 })))
+        return JSON.parse(reply.result.content[0].text)
+      }
+      const revision = service.jsapiLogRevision
+      for (let i = 0; i < 310; i += 10)
+        service.recordJsapi(
+          Array.from({ length: 10 }, (_, j) => entry(i + j)),
+          revision
+        )
+      const rows = await read()
+      expect(rows).toHaveLength(300)
+      expect(rows[0]).toEqual(entry(10))
+      expect(rows[295]).toEqual({ ...entry(305), payloadOmitted: true, params: {}, result: {} })
+      expect(rows.at(-1)).toEqual(entry(309))
+      const current = service.clearJsapiLog()
+      service.recordJsapi([entry(0), entry(2)], revision)
+      service.recordJsapi(Array(33).fill(entry(0)), current)
+      expect(await read()).toEqual([])
+    })
     it('keeps list_devices ordered and excludes internal viewport and UA profiles', async () => {
       const { port } = await start()
       const [reply] = await frames(await post(port, call('list_devices')))
@@ -157,7 +285,7 @@ describe.each(modes)('McpService %s', (mode) => {
       )
       expect(reply).toBeDefined()
       expect(reply.error).toBeUndefined()
-      expect(reply.result.tools).toHaveLength(18)
+      expect(reply.result.tools).toHaveLength(19)
 
       const catalog = new URL('../packages/larto-mcp/src/tools.json', import.meta.url)
       // Regenerate only after intentionally changing the public tool contract:
@@ -177,7 +305,7 @@ describe.each(modes)('McpService %s', (mode) => {
     try {
       await client.connect(transport)
       expect(client.getServerVersion()).toEqual({ name: 'larto', version: '0.1.1' })
-      expect((await client.listTools()).tools).toHaveLength(18)
+      expect((await client.listTools()).tools).toHaveLength(19)
       const result = await client.callTool({ name: 'set_zoom', arguments: { zoom: 75 } })
       expect(result.isError).toBeFalsy()
       expect(patch).toHaveBeenCalledExactlyOnceWith({ zoom: 75 })
@@ -464,6 +592,21 @@ describe.each(modes)('McpService %s', (mode) => {
   })
 })
 
+it('stops a native listener with an obsolete catalog before accepting network_log', async () => {
+  const port = await freePort()
+  const service = serviceFor({ port, enabled: true }, 'legacy-sidecar')
+  const legacy = spawn(process.execPath, [
+    '-e',
+    `const s=require('node:net').createServer().listen(${port},'127.0.0.1',()=>console.log(JSON.stringify({jsonrpc:'2.0',method:'mcp.ready',params:{port:${port}}})))`
+  ])
+  vi.mocked(spawn).mockReturnValueOnce(legacy)
+  await service.start()
+  expect(await lastChild().ready).toBe('unavailable')
+  expect(legacy.killed).toBe(true)
+  const [reply] = await frames(await post(port, call('network_log', { limit: 1 })))
+  expect(JSON.parse(reply.result.content[0].text)[0].id).toBe(3)
+})
+
 it('starts the HTTP fallback after spawn failure', async () => {
   const port = await freePort()
   const service = serviceFor({ port, enabled: true }, '/non-existent/larto-sidecar')
@@ -492,6 +635,157 @@ it('stops an older sidecar waiting on stdin before serving the same port in Type
   }
   expect((await frames(await post(port, rpc('ping'))))[0].result).toEqual({})
 })
+
+if (native) {
+  it('reads live state without loading the SDK only for plain get_state calls', async () => {
+    const port = await freePort()
+    const service = serviceFor({ enabled: true, port }, native)
+    await service.start()
+    const host = vi.mocked(startMcpSidecar).mock.calls.at(-1)![3]
+    const tools = vi.spyOn(host, 'tools')
+    const read = async (extra: Record<string, unknown> = {}) =>
+      (
+        await frames(await post(port, rpc('tools/call', { name: 'get_state', ...extra }, 'probe')))
+      )[0]
+    const initial = await read()
+    expect(JSON.parse(initial.result.content[0].text).guest.attached).toBe(false)
+    guest.attached = true
+    const live = await read({ arguments: {} })
+    expect(JSON.parse(live.result.content[0].text).guest.attached).toBe(true)
+    expect(tools).not.toHaveBeenCalled()
+    expect(await read({ arguments: {}, _meta: { progressToken: 42 } })).toStrictEqual(live)
+    expect(tools).toHaveBeenCalledOnce()
+    const invalid = await read({ arguments: null })
+    expect(invalid.error).toBeDefined()
+    expect(invalid.result).toBeUndefined()
+  })
+
+  it('rejects an incomplete device catalog even when the packaged state matches', async () => {
+    const service = serviceFor({ enabled: true, port: await freePort() }, native)
+    await service.start()
+    const host = vi.mocked(startMcpSidecar).mock.calls.at(-1)![3]
+    const tools = vi.spyOn(host, 'tools')
+    guest.attached = true
+    vi.spyOn(host, 'devices').mockReturnValueOnce({ content: [{ type: 'text', text: '[]' }] })
+    expect(await service.verifyRustListener(guest.url)).toBe(false)
+    expect(await service.verifyRustListener(guest.url)).toBe(true)
+    expect(tools).not.toHaveBeenCalled()
+  })
+
+  it('lists live devices with no SDK load and matches SDK text after profile changes', async () => {
+    const port = await freePort()
+    const service = serviceFor({ enabled: true, port }, native)
+    await service.start()
+    const tools = vi.spyOn(vi.mocked(startMcpSidecar).mock.calls.at(-1)![3], 'tools')
+    const list = async (extra: Record<string, unknown> = {}) =>
+      (await frames(await post(port, rpc('tools/call', { name: 'list_devices', ...extra }))))[0]
+    const original = await list()
+    expect(JSON.parse(original.result.content[0].text)).toHaveLength(DEVICES.length)
+    const { guestManager } = await import('../src/main/guest')
+    const profiles = guestManager.deviceProfiles
+    const base = profiles[0]!
+    const custom = {
+      ...base,
+      device: {
+        ...base.device,
+        id: 'custom-screen',
+        baseId: base.device.id,
+        name: '本地 📱',
+        dpr: 2.625
+      }
+    }
+    const current = [...profiles, custom]
+    const spy = vi.spyOn(guestManager, 'deviceProfiles', 'get').mockImplementation(() => current)
+    try {
+      const added = await list({ arguments: {} })
+      const rows = JSON.parse(added.result.content[0].text)
+      expect(rows.slice(0, -1)).toStrictEqual(JSON.parse(original.result.content[0].text))
+      expect(rows.at(-1)).toStrictEqual({
+        id: custom.device.id,
+        name: custom.device.name,
+        width: base.device.width,
+        height: base.device.height,
+        dpr: 2.625,
+        platform: base.device.platform
+      })
+      current.pop()
+      expect(await list()).toStrictEqual(original)
+      expect(tools).not.toHaveBeenCalled()
+      current.push(custom)
+      expect(await list({ arguments: {}, _meta: { progressToken: 42 } })).toStrictEqual(added)
+      expect(tools).toHaveBeenCalledOnce()
+      expect((await list({ arguments: null })).error).toBeDefined()
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('keeps the Rust listener alive and drops exception details after a failed state read', async () => {
+    const port = await freePort()
+    const service = serviceFor({ enabled: true, port }, native)
+    await service.start()
+    const host = vi.mocked(startMcpSidecar).mock.calls.at(-1)![3]
+    vi.spyOn(host, 'state').mockImplementationOnce(() => {
+      throw new Error('private test detail')
+    })
+    const [first] = await frames(await post(port, call('get_state')))
+    expect(first.error).toEqual({ code: -32603, message: 'Tool host unavailable' })
+    const [second] = await frames(await post(port, call('get_state')))
+    expect(JSON.parse(second.result.content[0].text).mcp.running).toBe(true)
+  })
+
+  it('lazily connects one SDK tool host per Rust listener and starts fresh after a port switch', async () => {
+    const mcp = { enabled: true, port: await freePort() }
+    const service = serviceFor(mcp, native)
+    await service.start()
+    const host = vi.mocked(startMcpSidecar).mock.calls.at(-1)![3]
+    const tools = vi.spyOn(host, 'tools')
+    await frames(await post(mcp.port, rpc('tools/list')))
+    await fetch(`http://127.0.0.1:${mcp.port}/health`).then((r) => r.json())
+    expect(tools).not.toHaveBeenCalled()
+    const calls = await Promise.all(
+      [75, 100, 75].map(async (zoom) => {
+        const [reply] = await frames(await post(mcp.port, call('set_zoom', { zoom }, 'shared-id')))
+        expect(reply.id).toBe('shared-id')
+        return JSON.parse(reply.result.content[0].text).zoom
+      })
+    )
+    expect(calls).toEqual([75, 100, 75])
+    expect(tools).toHaveBeenCalledOnce()
+    const server = await tools.mock.results[0]!.value
+    const close = vi.spyOn(server, 'close')
+    mcp.port = await freePort()
+    await service.start()
+    expect(close).toHaveBeenCalledOnce()
+    const fresh = vi.spyOn(vi.mocked(startMcpSidecar).mock.calls.at(-1)![3], 'tools')
+    const [next] = await frames(await post(mcp.port, call('set_zoom', { zoom: 75 })))
+    expect(JSON.parse(next.result.content[0].text).zoom).toBe(75)
+    expect(fresh).toHaveBeenCalledOnce()
+    expect(tools).toHaveBeenCalledOnce()
+  })
+
+  it('drops a delayed first tool when the Rust listener was shut down during SDK loading', async () => {
+    const port = await freePort()
+    const service = serviceFor({ enabled: true, port }, native)
+    await service.start()
+    const host = vi.mocked(startMcpSidecar).mock.calls.at(-1)![3]
+    const create = host.tools
+    const gate = Promise.withResolvers<void>()
+    const tools = vi.spyOn(host, 'tools').mockImplementation(async () => {
+      await gate.promise
+      return create()
+    })
+    const pending = post(port, call('set_zoom', { zoom: 75 }))
+      .then((r) => r.text())
+      .catch(() => null)
+    await vi.waitFor(() => expect(tools).toHaveBeenCalledOnce())
+    await service.shutdown()
+    gate.resolve()
+    await Promise.all([pending, tools.mock.results[0]!.value])
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(patch).not.toHaveBeenCalled()
+  })
+}
 
 if (native)
   it('takes over the same port after a crash without replaying an in-flight operation', async () => {
@@ -527,3 +821,16 @@ if (native)
     expect(await lastChild().ready).toBe('ready')
     expect(lastChild().pid).not.toBe(child.pid)
   })
+
+it('waits for the latest socket transition only when reading user-facing status', async () => {
+  const port = await freePort()
+  const mcp = { enabled: false, port }
+  const service = serviceFor(mcp)
+  const start = service.start()
+  const status = service.settledStatus()
+  mcp.enabled = true
+  const restart = service.start()
+  await Promise.all([start, restart])
+  expect(await status).toEqual(service.status())
+  expect(service.status().url).toBe('http://127.0.0.1:' + mcp.port + '/mcp')
+})

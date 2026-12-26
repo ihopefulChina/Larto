@@ -1,0 +1,278 @@
+.methodCatalog {
+  font-size: 13px;
+}
+.methodCatalog .modal-body {
+  padding: 0;
+  background: var(--bg-card);
+}
+.methodCatalog button:enabled,
+.sdkMapping button {
+  cursor: pointer;
+}
+.methodsHeader,
+.methodsHeader label,
+.methodTabs,
+.methodLabel,
+.methodActions,
+.sdkChoices button,
+#methodList button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.methodsHeader {
+  padding: 15px 18px 10px;
+  gap: 18px;
+}
+.methodsHeader label {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--url-border);
+  border-radius: 6px;
+  padding: 0 10px;
+  background: var(--bg-url);
+  color: var(--fg-secondary);
+}
+.methodsHeader label:focus-within {
+  border-color: var(--command);
+}
+.methodsHeader svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+.methodsHeader input[type='search'] {
+  width: 100%;
+  height: 32px;
+  outline: 0;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  color: var(--fg);
+}
+.methodsHeader span {
+  max-width: 34%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-weight: 500;
+}
+.methodTabs {
+  padding: 0 14px 12px;
+  flex-wrap: wrap;
+  gap: 4px;
+  border-bottom: 1px solid var(--border);
+}
+.methodTabs button {
+  font-size: 12px;
+  padding: 5px 9px;
+  border-radius: 5px;
+  color: var(--fg-secondary);
+}
+.methodTabs button:hover,
+#methodList button:hover,
+.sdkChoices button:hover {
+  background: var(--bg-hover);
+}
+.methodTabs button[aria-pressed='true'],
+#methodList button[aria-selected='true'],
+.sdkChoices button[aria-pressed='true'] {
+  background: var(--command-bg);
+  color: var(--command);
+}
+.methodTabs span {
+  font: 11px var(--mono);
+  margin-left: 3px;
+}
+.methodGrid {
+  display: grid;
+  grid-template-columns: 44% minmax(0, 1fr);
+  height: clamp(302px, 54vh, 462px);
+}
+#methodList {
+  padding: 6px 0;
+  overflow: auto;
+  border-right: 1px solid var(--border);
+  overscroll-behavior: contain;
+}
+#methodList button {
+  width: 100%;
+  height: 34px;
+  padding: 0 13px 0 18px;
+  text-align: left;
+  justify-content: space-between;
+}
+#methodList [aria-selected='true'] {
+  box-shadow: inset 3px 0 var(--command);
+}
+#methodList code {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 12px var(--mono);
+}
+#methodList span {
+  font-size: 11px;
+  flex: none;
+}
+.methodDetails {
+  padding: 18px 21px;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  overflow-wrap: anywhere;
+}
+.methodDetails > * {
+  flex: none;
+}
+.methodDetails h3 {
+  font: 600 17px/1.45 var(--mono);
+  margin: -4px 0 8px;
+}
+.methodLabel {
+  font-size: 12px;
+  color: var(--fg-secondary);
+  justify-content: space-between;
+}
+.methodLabel button,
+.methodLink,
+.tracePanel .traceMethods {
+  color: var(--command);
+  font-weight: 500;
+}
+.methodLabel button:hover,
+.methodLink:hover {
+  text-decoration: underline;
+}
+.methodDetails p,
+.methodsEmpty p,
+.methodFoot {
+  font-size: 12px;
+  color: var(--fg-secondary);
+  margin: 0;
+  line-height: 1.65;
+}
+.sdkChoices {
+  display: grid;
+  gap: 4px;
+}
+.sdkChoices button {
+  justify-content: space-between;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  padding: 8px;
+  text-align: left;
+  border-radius: 5px;
+}
+.sdkChoices code {
+  font: 12px/1.5 var(--mono);
+}
+.sdkChoices code + code {
+  flex: none;
+  font-size: 11px;
+}
+.methodDefault {
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+  line-height: 1.5;
+  border-top: 1px solid var(--border);
+  padding-top: 14px;
+  margin-top: 5px;
+}
+.methodDefault .methodLabel {
+  width: 100%;
+}
+.methodDefault strong {
+  font-size: 13px;
+}
+.methodCatalog [data-path] {
+  color: var(--fg-secondary);
+}
+.methodCatalog [data-path='auth'],
+.methodDefault b {
+  color: var(--command);
+}
+.methodCatalog [data-path='fixed'] {
+  color: var(--trace-waiting, #88570a);
+}
+.methodCatalog [data-path='unsupported'] {
+  color: var(--trace-danger, #b43832);
+}
+[data-theme='dark'] .methodCatalog {
+  --trace-waiting: #ebbb6d;
+  --trace-danger: #ff9087;
+}
+.methodActions {
+  margin-top: auto;
+  justify-content: flex-end;
+  padding-top: 12px;
+  flex-wrap: wrap;
+}
+.methodFoot {
+  padding: 10px 18px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-panel);
+}
+.methodsEmpty {
+  grid-column: 1/-1;
+  grid-row: 1;
+  place-self: center;
+  text-align: center;
+  padding: 16px;
+}
+#methodList:empty {
+  display: none;
+}
+.methodsEmpty strong {
+  display: block;
+  margin-bottom: 6px;
+}
+.methodDetails .methodCallbacks {
+  border-inline-start: 2px solid var(--command);
+  padding-inline-start: 9px;
+  color: var(--fg);
+}
+.mockProbe .sdkMapping {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  align-items: baseline;
+}
+.sdkMapping {
+  font-size: 12px;
+  color: var(--fg-secondary);
+  overflow-wrap: anywhere;
+}
+.sdkMapping button {
+  white-space: nowrap;
+}
+@container (max-width:360px) {
+  .tracePanel .traceActions button.traceFiles svg {
+    display: none;
+  }
+  .tracePanel .traceActions button {
+    letter-spacing: -0.02em;
+  }
+}
+@media (max-width: 700px) {
+  .methodGrid {
+    height: auto;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  #methodList {
+    max-height: 146px;
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .methodDetails {
+    padding: 14px 18px;
+  }
+  .methodsHeader {
+    gap: 8px;
+  }
+  .sdkChoices button {
+    flex-wrap: wrap;
+  }
+}

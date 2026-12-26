@@ -1,13 +1,14 @@
 import { isDeepStrictEqual } from 'node:util'
-import QRCode from 'qrcode'
-import { isLocalPreviewUrl } from '@shared/url'
+import { isLocalPreviewUrl, isPreviewableUrl } from '@shared/url'
 import { LARK_OPEN_SCHEMA, buildMobilePreviewSchema } from '@shared/constants'
-import type { IpcArgs, PreviewQrResult } from '@shared/ipc'
+import type { IpcArgs, PcPreviewResult, PcPreviewTarget, PreviewQrResult } from '@shared/ipc'
 import { shell } from 'electron'
 import type { AccountService } from './account'
 import type { SettingsStore } from './store'
 import { getLanIp } from './jsapi-backend'
-import { pushPcPreview } from './openapi'
+import { previewLan } from './preview-lan'
+import { HttpError } from './http'
+import { PreviewRejected, pushPcPreview } from './openapi'
 import type { RustSidecarClient } from './rust-sidecar'
 
 type MobileRequest = IpcArgs<'preview:mobileQr'>[0]
@@ -25,13 +26,32 @@ export function toLanUrl(
   return { url: target.href, replaced: true }
 }
 
+function interfaces({ useLanIp, url, appId }: MobileRequest, client?: PreviewClient) {
+  if (!useLanIp || !isLocalPreviewUrl(url)) return { addresses: [], adapters: [] }
+  return previewLan(
+    useLanIp === true && (appId === undefined || typeof appId === 'string') ? client : undefined
+  )
+}
+
 export async function prepareMobilePreview(
-  { url, appId, useLanIp = false }: MobileRequest,
+  req: MobileRequest,
   client?: PreviewClient
 ): Promise<MobilePreview> {
-  // Both implementations must see the same interface, even if the network changes mid-RPC.
+  const { addresses } = await interfaces(req, client)
+  return prepare(req, addresses, client)
+}
+
+async function prepare(
+  { url, appId, useLanIp = false, preferredLanIp }: MobileRequest,
+  addresses: string[],
+  client?: PreviewClient
+): Promise<MobilePreview> {
   const local = isLocalPreviewUrl(url)
-  const lanIp = useLanIp && local ? getLanIp() : null
+  // A removed VPN or Wi-Fi address must not silently reroute an explicitly chosen QR code.
+  const lanIp =
+    preferredLanIp === undefined
+      ? (addresses[0] ?? null)
+      : (addresses.find((ip) => ip === preferredLanIp) ?? null)
   const target = toLanUrl(url, local, lanIp)
   const warnings: string[] = []
   if (local && !target.replaced) {
@@ -68,32 +88,80 @@ export async function buildMobilePreviewQr(
   req: MobileRequest,
   rustSidecar?: PreviewClient
 ): Promise<PreviewQrResult> {
-  const { schema, warnings } = await prepareMobilePreview(req, rustSidecar)
-  // Official layout: 240×240 canvas with a 200×200 code. `margin` is in modules; 4 modules ≈ 20px at this size.
-  const dataUrl = await QRCode.toDataURL(schema, {
-    width: 240,
-    margin: 2,
-    errorCorrectionLevel: 'M',
-    color: { dark: '#000000ff', light: '#ffffffff' }
-  })
-  return { schema, dataUrl, warnings }
+  if (!isPreviewableUrl(req.url)) throw new Error('unsupported preview address')
+  const { addresses, adapters } = await interfaces(req, rustSidecar)
+  const link = await prepare(req, addresses, rustSidecar)
+  if (req.useLanIp && link.warnings.length) return { ...link, addresses, adapters, dataUrl: '' }
+  try {
+    const { renderPreviewQr } = await import('./preview-qr')
+    return { ...link, addresses, adapters, ...(await renderPreviewQr(link.schema, rustSidecar)) }
+  } catch {
+    return { ...link, addresses, adapters, dataUrl: '', error: 'render' }
+  }
+}
+
+// A failed handoff must never be retried by issuing another PUT.
+export async function launchPreviewClient(): Promise<PcPreviewResult> {
+  try {
+    await shell.openExternal(LARK_OPEN_SCHEMA)
+    return { ok: true }
+  } catch {
+    return { ok: false, reason: 'sent' }
+  }
+}
+
+// Bind the displayed recipient to the active page before reading any credentials.
+// A same-URL reload can have a different document, and the shell may still be
+// showing the previous account while its replacement's cookies are syncing.
+export function matchesPcTarget(
+  target: PcPreviewTarget | undefined,
+  current: { env: PcPreviewTarget['env']; userId: string; tenantId: string },
+  isDocument: (id: number, documentId: string) => boolean
+): boolean {
+  return (
+    !!target &&
+    Number.isSafeInteger(target.webContentsId) &&
+    typeof target.documentId === 'string' &&
+    !!target.documentId &&
+    !!current.userId &&
+    current.userId === target.userId &&
+    current.tenantId === target.tenantId &&
+    current.env === target.env &&
+    isDocument(target.webContentsId, target.documentId)
+  )
 }
 
 export async function pushPcPreviewAndOpen(
   deps: { account: AccountService; settings: SettingsStore },
-  req: { url: string; appId?: string }
-): Promise<{ ok: boolean; message?: string }> {
+  req: Pick<IpcArgs<'preview:pushPc'>[0], 'url' | 'appId'>,
+  currentPage: () => boolean
+): Promise<PcPreviewResult> {
+  if (!isPreviewableUrl(req.url)) return { ok: false, reason: 'unsupported' }
+  if (!currentPage()) return { ok: false, reason: 'changed' }
   const cookie = deps.account.getCookie()
   const session = deps.account.getSession()
-  if (!cookie || !session) return { ok: false, message: 'not signed in' }
+  if (!cookie || !session) return { ok: false, reason: 'signedOut' }
   const env = deps.settings.get().env
-  const isCurrent = () => deps.settings.get().env === env && deps.account.getCookie() === cookie
+  const isCurrent = () =>
+    currentPage() &&
+    deps.settings.get().env === env &&
+    deps.account.getSession() === session &&
+    deps.account.getCookie() === cookie
+  if (!isCurrent()) return { ok: false, reason: 'changed' }
   try {
     await pushPcPreview({ env, session, cookie, isCurrent }, req.url, req.appId)
-    if (!isCurrent()) return { ok: false, message: 'account changed during preview' }
-    await shell.openExternal(LARK_OPEN_SCHEMA)
-    return { ok: true }
   } catch (err) {
-    return { ok: false, message: err instanceof Error ? err.message : String(err) }
+    if (!isCurrent()) return { ok: false, reason: 'changed' }
+    if (err instanceof HttpError && err.status === 401) {
+      await deps.account.refresh().catch(() => undefined)
+      return {
+        ok: false,
+        reason: isCurrent() || !deps.account.getSession() ? 'signedOut' : 'changed'
+      }
+    }
+    // No transport exception or remote message is safe to show as UI copy.
+    return { ok: false, reason: err instanceof PreviewRejected ? 'rejected' : 'unconfirmed' }
   }
+  if (!isCurrent()) return { ok: false, reason: 'changed' }
+  return launchPreviewClient()
 }

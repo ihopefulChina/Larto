@@ -216,6 +216,36 @@ mod tests {
     }
 
     #[test]
+    fn account_validation_rejects_conflicting_current_identities_without_touching_the_record() {
+        let dir = Profile::new();
+        let path = dir.0.join("account.json");
+        let save = |data: &Value| dir.account("account.save", json!({"contents":data.to_string()}));
+        for brand in ["", "feishu", "feishu-pre", "feishu-boe"] {
+            let mut data = record();
+            data["account"]["tenant"]["brand"] = json!(brand);
+            assert_eq!(save(&data)["result"]["ok"], true);
+        }
+        let previous = fs::read_to_string(&path).unwrap();
+        for (field, value) in [
+            ("userId", "other-user"),
+            ("brand", "lark"),
+            ("brand", "lark-boe"),
+            ("brand", "lark-pre"),
+        ] {
+            let mut data = record();
+            data["account"]["tenant"][field] = json!(value);
+            assert_eq!(save(&data)["error"]["code"], -32602);
+            assert_eq!(fs::read_to_string(&path).unwrap(), previous);
+            fs::write(&path, data.to_string()).unwrap();
+            assert_eq!(
+                dir.account("account.load", json!({}))["error"]["code"],
+                -32002
+            );
+            fs::write(&path, &previous).unwrap();
+        }
+    }
+
+    #[test]
     fn account_round_trip_preserves_v1_and_replaces_all_fields_on_clear() {
         let dir = Profile::new();
         let path = dir.0.join("account.json");
@@ -263,6 +293,123 @@ mod tests {
             );
         }
         assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn account_load_normalizes_only_legacy_metadata_and_bad_optional_bytes_in_memory() {
+        let dir = Profile::new();
+        let path = dir.0.join("account.json");
+        for (unversioned, damaged) in [(true, false), (false, true), (true, true)] {
+            let mut old = record();
+            let mut expected = old.clone();
+            if unversioned {
+                old.as_object_mut().unwrap().remove("version");
+            }
+            if damaged {
+                old["extraEnc"] = json!("not sealed");
+                expected["extraEnc"] = Value::Null;
+            }
+            let text = old.to_string();
+            fs::write(&path, &text).unwrap();
+            let result = dir.account("account.load", json!({}));
+            let body = result["result"]["contents"].as_str().unwrap();
+            assert_eq!(serde_json::from_str::<Value>(body).unwrap(), expected);
+            assert_eq!(
+                dir.account("account.save", json!({"contents":text}))["error"]["code"],
+                -32602
+            );
+            assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        }
+        let mut old = record();
+        old.as_object_mut().unwrap().remove("version");
+        for invalid in [
+            json!({"version":1}),
+            json!({"version":0,"account":null,"env":null,"sessionEnc":null,"sessionListEnc":null}),
+            {
+                let mut bad = old.clone();
+                bad["version"] = json!(0);
+                bad
+            },
+            {
+                let mut bad = old.clone();
+                bad["sessionEnc"] = json!("not sealed");
+                bad
+            },
+            {
+                let mut bad = old;
+                bad["cookie"] = json!("not sealed");
+                bad
+            },
+        ] {
+            fs::write(&path, invalid.to_string()).unwrap();
+            let response = dir.account("account.load", json!({}));
+            assert_eq!(response["error"]["code"], -32002);
+            assert!(!response.to_string().contains("not sealed"));
+        }
+    }
+
+    #[test]
+    fn restored_tenant_order_preserves_the_first_usable_entry_and_primary_profile() {
+        let dir = Profile::new();
+        let path = dir.0.join("account.json");
+        let mut data = record();
+        let primary = json!({"userId":"current","id":"a","name":"Primary"});
+        data["account"]["user"]["id"] = json!("current");
+        data["account"]["tenant"] = primary.clone();
+        let first =
+            json!({"userId":"other","id":"b","name":"Bound","brand":"feishu-pre","isLogin":false});
+        let mut second = first.clone();
+        second["isLogin"] = json!(true);
+        let mut foreign = second.clone();
+        foreign["brand"] = json!("lark");
+        let third = json!({"userId":"another","id":"c","name":"Another"});
+        for (list, expected) in [
+            (
+                json!([foreign, first, second, third]),
+                json!([primary, first, third]),
+            ),
+            (
+                json!([first, primary, primary, third]),
+                json!([first, primary, third]),
+            ),
+            (json!([foreign]), json!([])),
+        ] {
+            data["account"]["tenantList"] = list;
+            let original = data.to_string();
+            fs::write(&path, &original).unwrap();
+            let reply = dir.account("account.load", json!({}));
+            let checked: Value =
+                serde_json::from_str(reply["result"]["contents"].as_str().unwrap()).unwrap();
+            assert_eq!(checked["account"]["tenantList"], expected);
+            assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        }
+    }
+
+    #[test]
+    fn non_string_optional_ciphertext_is_not_reflected_or_writable() {
+        let dir = Profile::new();
+        let path = dir.0.join("account.json");
+        for value in [
+            json!({"private":"bad-marker"}),
+            json!(true),
+            json!(3),
+            json!(["bad-marker"]),
+        ] {
+            let mut data = record();
+            data["extraEnc"] = value;
+            let original = data.to_string();
+            fs::write(&path, &original).unwrap();
+            let reply = dir.account("account.load", json!({}));
+            assert!(!reply.to_string().contains("bad-marker"));
+            let checked: Value =
+                serde_json::from_str(reply["result"]["contents"].as_str().unwrap()).unwrap();
+            assert_eq!(checked["extraEnc"], Value::Null);
+            assert_eq!(
+                dir.account("account.save", json!({"contents":original}))["error"]["code"],
+                -32602
+            );
+            assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        }
     }
 
     #[test]

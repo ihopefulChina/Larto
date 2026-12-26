@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { parseAccessConsent, verifyCodeToJsapiError } from '../src/main/openapi'
+import {
+  automaticConsent,
+  authorizationCode,
+  parseAccessConsent,
+  verifyCodeToJsapiError
+} from '../src/main/openapi'
 
 describe('parseAccessConsent', () => {
   it('returns null when the server already issued a code (no app_info)', () => {
@@ -47,8 +52,32 @@ describe('parseAccessConsent', () => {
 })
 
 describe('verifyCodeToJsapiError', () => {
+  it.each([NaN, Infinity, 0, -1, 2.2, Number.MAX_SAFE_INTEGER + 1])(
+    'rejects invalid verification status %s',
+    (value) => {
+      expect(verifyCodeToJsapiError(value)).toBe(1014)
+    }
+  )
+
   it('prefixes short open-platform codes with 333 (official rule)', () => {
     expect(verifyCodeToJsapiError(10012)).toBe(333012)
     expect(verifyCodeToJsapiError(99991663)).toBe(99991663)
+  })
+})
+
+describe('authorization value checks', () => {
+  it('requires an explicit boolean for automatic authorization', () => {
+    expect(automaticConsent(true)).toBe(true)
+    expect(automaticConsent(false)).toBe(false)
+    expect(automaticConsent(undefined)).toBe(false)
+    for (const flag of [null, 0, 1, 'false', 'true', {}, []]) {
+      expect(() => automaticConsent(flag)).toThrow(expect.objectContaining({ code: 20050 }))
+    }
+  })
+
+  it('rejects missing or unusable codes without reporting success', () => {
+    for (const value of [undefined, null, false, 42, [], {}, '', '   ']) {
+      expect(() => authorizationCode(value)).toThrow(expect.objectContaining({ code: 20050 }))
+    }
   })
 })

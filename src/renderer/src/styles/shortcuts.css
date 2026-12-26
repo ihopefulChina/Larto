@@ -1,0 +1,172 @@
+.keyEditor {
+  --accent: var(--command);
+  --accent-hover: var(--command);
+  font-size: 13px;
+  margin-top: -10px;
+}
+.keyEditor .keyHead,
+.keyLine,
+.keyResetPrompt,
+.keyActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.keyHead label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+  color: var(--fg-secondary);
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0 10px;
+}
+.keyHead label:focus-within {
+  border-color: var(--command);
+}
+.keyHead svg {
+  width: 15px;
+  height: 15px;
+}
+.keyHead input {
+  height: 31px;
+  min-width: 0;
+  flex: 1;
+  appearance: none;
+  font: inherit;
+  color: var(--fg);
+  background: none;
+  border: none;
+  outline: none;
+}
+.keyEditor h3 {
+  margin: 18px 0 6px;
+  font-size: 13px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.keyEditor small {
+  font-size: 11px;
+  color: var(--fg-secondary);
+  font-weight: 400;
+}
+.keyEditor p {
+  margin: 5px 0 10px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--fg-secondary);
+}
+.keyEditor button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.keyEditor button:focus-visible {
+  outline: 2px solid var(--command);
+  outline-offset: 2px;
+}
+.keyEditor .keyResetPrompt {
+  margin-top: 10px;
+  padding: 10px 12px;
+  background: var(--command-bg);
+  border-radius: 6px;
+}
+.keyResetPrompt span,
+.keyLine > span {
+  flex: 1;
+}
+.keyList {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.keyRow + .keyRow,
+.keyFixed .keyLine + .keyLine {
+  border-top: 1px solid var(--border);
+}
+.keyRow[data-open='true'] {
+  background: color-mix(in srgb, var(--command-bg) 56%, transparent);
+}
+.keyLine {
+  min-height: 41px;
+  padding: 6px 13px;
+}
+.keyEditor kbd {
+  font:
+    500 12px/1.45 -apple-system,
+    BlinkMacSystemFont,
+    'Segoe UI',
+    sans-serif;
+  letter-spacing: 0.035em;
+}
+.keyLine button {
+  min-width: 62px;
+  height: 27px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg-card);
+  box-shadow: 0 1px 0 var(--border);
+  color: var(--fg);
+}
+.keyLine button[data-changed='true'] {
+  background: var(--command-bg);
+  color: var(--command);
+}
+.keyLine button:hover,
+.keyLine button[aria-expanded='true'] {
+  color: var(--command);
+  border-color: var(--command);
+}
+.keyFixed .keyLine {
+  color: var(--fg-secondary);
+  min-height: 36px;
+}
+.keyEdit {
+  padding: 4px 13px 14px;
+}
+.keyRecorder {
+  width: 100%;
+  height: 36px;
+  background: var(--bg-card);
+  color: var(--command);
+  font-weight: 500;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.keyRecorder:focus {
+  border-color: var(--command);
+  outline: none !important;
+  box-shadow: 0 0 0 2px var(--command-bg);
+}
+.keyEditor .keyEdit p {
+  margin: 8px 0 12px;
+}
+.keyEditor p[data-issue='true'],
+.keyEditor p[role='alert'] {
+  color: #ad351d;
+}
+:root[data-theme='dark'] .keyEditor p[data-issue='true'],
+:root[data-theme='dark'] .keyEditor p[role='alert'] {
+  color: #ffa995;
+}
+.keyActions .keyClear,
+.keyActions .keyDefault {
+  padding: 5px 4px;
+  color: var(--fg-secondary);
+}
+.keyActions .keyClear:hover:not(:disabled),
+.keyActions .keyDefault:hover:not(:disabled) {
+  color: var(--command);
+}
+.keyActions .keyCancel {
+  margin-left: auto;
+}
+.keyEditor .keyEmpty {
+  text-align: center;
+  padding: 46px 8px;
+}

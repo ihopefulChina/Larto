@@ -51,6 +51,22 @@ it('keeps malformed nested JSAPI inputs out of RPC', async () => {
   expect(fetch).toHaveBeenCalledOnce()
 })
 
+it('keeps non-string app IDs out of the planner before legacy conversion', async () => {
+  const request = vi.fn()
+  setHttpSidecar({ request })
+  const appId = ['nested-value']
+  const session = { ...auth, env: 'feishu' as const }
+  await expect(requestAuthCode(session, appId, page)).rejects.toBe(stop)
+  await expect(requestAccess(session, { ...access, appId }, page)).rejects.toBe(stop)
+  await expect(confirmAccess(session, { ...access, appId }, page)).rejects.toBe(stop)
+  expect(request).not.toHaveBeenCalled()
+  expect(fetch).toHaveBeenCalledTimes(3)
+  for (const [, init] of fetch.mock.calls) {
+    const body = JSON.parse(init.body)
+    expect(body.appid ?? body.app_id).toBe('nested-value')
+  }
+})
+
 async function capture(env: OpenApiSession['env']) {
   const s = { ...auth, env }
   const calls = [

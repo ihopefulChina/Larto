@@ -6,6 +6,8 @@ description = "Rust domain core for Larto's cross-platform web debugger"
 license = "MIT"
 
 [dependencies]
+base64 = "0.22"
+rxing = { version = "0.9.4", default-features = false, features = ["encoders", "decoders", "encoding_rs", "qrcode", "oned", "datamatrix", "pdf417"] }
 regex = "1.11"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

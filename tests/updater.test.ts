@@ -1,5 +1,23 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { manualDownload } from '../src/shared/constants'
+
+it('keeps a manual update on the offered release and points translated Macs to the native package', () => {
+  const intel = { platform: 'darwin', arch: 'x64', rosetta: false }
+  expect(manualDownload({ ...intel, rosetta: true }, '0.3.1-rc.1')).toEqual({
+    page: 'https://github.com/ihopefulChina/Larto/releases/tag/v0.3.1-rc.1',
+    macPackage: 'mac-arm64.dmg'
+  })
+  expect(manualDownload({ ...intel, arch: 'arm64' }, '0.4.0').macPackage).toBe('mac-arm64.dmg')
+  expect(manualDownload(intel).macPackage).toBe('mac-x64.dmg')
+  for (const version of [undefined, '', '../latest', '0.4.0?download', '1.2.3#here', '1.2.3/..']) {
+    expect(manualDownload({ ...intel, platform: 'win32' }, version)).toEqual({
+      page: 'https://github.com/ihopefulChina/Larto/releases/latest',
+      macPackage: undefined
+    })
+  }
+})
+
 const updater = vi.hoisted(() => {
   const listeners = new Map<string, ((...args: unknown[]) => void)[]>()
   const checkForUpdates = vi.fn<() => Promise<unknown>>()
@@ -58,6 +76,58 @@ it('settles a manual check when the Linux updater is inactive', async () => {
 })
 
 describe('UpdaterService.check', () => {
+  it('keeps manual and silent requests behind the same active network policy', async () => {
+    const gate = Promise.withResolvers<void>()
+    const wait = vi.fn(() => gate.promise)
+    const service = new UpdaterService({ get: () => ({}) } as never, updatableRuntime, wait)
+    updater.checkForUpdates.mockImplementationOnce(async () => {
+      updater.autoUpdater.emit('update-not-available')
+      return {}
+    })
+    const silent = service.check({ manual: false })
+    expect(service.check()).toBe(silent)
+    expect(service.getState().status).toBe('checking')
+    expect(wait).toHaveBeenCalledOnce()
+    expect(updater.checkForUpdates).not.toHaveBeenCalled()
+    gate.resolve()
+    expect((await silent).status).toBe('notAvailable')
+    expect(updater.checkForUpdates).toHaveBeenCalledOnce()
+  })
+
+  it('blocks update probes and downloads during proxy failure and allows checking again after repair', async () => {
+    const wait = vi.fn<() => Promise<void>>().mockRejectedValue(new Error('private-network'))
+    const service = new UpdaterService({ get: () => ({}) } as never, updatableRuntime, wait)
+    const failed = await service.check()
+    expect(failed).toMatchObject({ status: 'error', reason: 'proxy' })
+    expect(JSON.stringify(failed)).not.toContain('private-network')
+    expect(updater.checkForUpdates).not.toHaveBeenCalled()
+    wait.mockResolvedValueOnce()
+    updater.checkForUpdates.mockImplementationOnce(async () => {
+      updater.autoUpdater.emit('update-available', { version: '2.0.0', releaseDate: '2026' })
+      return {}
+    })
+    expect((await service.check()).status).toBe('available')
+    const first = service.download()
+    await service.download()
+    expect(await first).toMatchObject({ status: 'error', reason: 'proxy' })
+    expect(wait).toHaveBeenCalledTimes(3)
+    expect(updater.downloadUpdate).not.toHaveBeenCalled()
+  })
+
+  it('does not wait on a network for unsupported startup checks, but gates manual release lookups', async () => {
+    const wait = vi.fn().mockRejectedValue(new Error('not ready'))
+    const service = new UpdaterService(
+      { get: () => ({}) } as never,
+      { platform: 'darwin', isPackaged: true },
+      wait
+    )
+    expect((await service.check({ manual: false })).status).toBe('unsupported')
+    expect(wait).not.toHaveBeenCalled()
+    expect((await service.check()).status).toBe('error')
+    expect(wait).toHaveBeenCalledOnce()
+    expect(updater.checkForUpdates).not.toHaveBeenCalled()
+  })
+
   it('enables only package formats that can update in place', () => {
     expect(resolveUpdateCapability({ platform: 'darwin', isPackaged: true })).toEqual({
       enabled: false,
@@ -151,6 +221,7 @@ describe('UpdaterService.check', () => {
     // Up to date: the manual check still reports "already the latest".
     updater.checkForUpdates.mockResolvedValueOnce(null)
     const current = service.check()
+    await vi.waitFor(() => expect(updater.checkForUpdates).toHaveBeenCalledOnce())
     updater.autoUpdater.emit('update-not-available')
     await current
     expect(service.getState()).toMatchObject({ status: 'notAvailable', currentVersion: '1.0.0' })
@@ -187,6 +258,7 @@ describe('UpdaterService.check', () => {
     })
     updater.checkForUpdates.mockResolvedValueOnce(null)
     const check = service.check()
+    await vi.waitFor(() => expect(updater.checkForUpdates).toHaveBeenCalledOnce())
     updater.autoUpdater.emit('update-available', {
       version: '2.0.0',
       releaseDate: '2026-10-13',
@@ -199,10 +271,17 @@ describe('UpdaterService.check', () => {
     })
   })
 
-  it('preserves electron-updater prerelease channel selection', () => {
+  it('initializes the updater only once on first use and preserves prerelease channel selection', async () => {
     const settings = { get: () => ({ skippedUpdateVersion: null }), patch: vi.fn() }
-    new UpdaterService(settings as never)
+    const service = new UpdaterService(settings as never, updatableRuntime)
+    expect(updater.listeners.size).toBe(0)
+    updater.checkForUpdates.mockResolvedValue(null)
+    await service.check()
+    await service.check()
+    expect(updater.listeners.get('update-available')).toHaveLength(1)
     expect(updater.autoUpdater.allowPrerelease).toBe(true)
+    expect(updater.autoUpdater.autoDownload).toBe(false)
+    expect(updater.autoUpdater.autoInstallOnAppQuit).toBe(false)
   })
 
   it('shares one in-flight check and lets a manual caller override silent semantics', async () => {
@@ -219,7 +298,7 @@ describe('UpdaterService.check', () => {
     const manual = service.check({ manual: true })
     const silentJoiner = service.check({ manual: false })
     expect(silentJoiner).toBe(manual)
-    expect(updater.checkForUpdates).toHaveBeenCalledTimes(1)
+    await vi.waitFor(() => expect(updater.checkForUpdates).toHaveBeenCalledTimes(1))
 
     updater.autoUpdater.emit('update-available', {
       version: '2.0.0',
@@ -271,6 +350,9 @@ describe('UpdaterService.check', () => {
       patch: vi.fn()
     }
     const service = new UpdaterService(settings as never, updatableRuntime)
+    updater.checkForUpdates.mockResolvedValueOnce({})
+    await service.check()
+    updater.checkForUpdates.mockClear()
     updater.autoUpdater.emit('update-available', {
       version: '2.0.0',
       releaseDate: '2026-09-04',

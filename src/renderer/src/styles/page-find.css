@@ -1,0 +1,89 @@
+.pageFind,
+.pageFindField {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  gap: 3px;
+}
+.pageFind {
+  max-width: 600px;
+  margin-inline: auto;
+}
+.pageFindField {
+  height: 26px;
+  background: var(--bg-url);
+  border: 1px solid var(--url-border);
+  border-radius: 6px;
+  padding: 0 2px 0 7px;
+  gap: 6px;
+}
+.pageFindField:focus-within {
+  border-color: var(--command);
+}
+.pageFindField input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  font: inherit;
+  font-size: 12px;
+  color: var(--fg);
+  outline: none;
+  padding: 0;
+}
+.pageFindField output {
+  color: var(--fg-secondary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.pageFindField[data-missed='true'] output {
+  color: var(--danger);
+}
+.pageFindField > svg {
+  width: 14px;
+  height: 14px;
+  color: var(--fg-secondary);
+}
+.pageFind button {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 4px;
+  color: var(--fg);
+  flex: none;
+}
+.pageFindField button {
+  height: 20px;
+  font-size: 12px;
+  font-weight: 500;
+}
+.pageFind button:hover:enabled {
+  background: var(--bg-hover);
+}
+.pageFind button[aria-pressed='true'],
+.pageFind button[aria-pressed='true']:hover {
+  color: var(--command);
+  background: var(--command-bg);
+}
+.pageFind button:disabled {
+  opacity: 0.4;
+}
+.pageFind button svg {
+  width: 18px;
+  height: 18px;
+}
+.pageFind [data-step='previous'] svg {
+  transform: rotate(180deg);
+}
+.pageFind .pageFindClose svg {
+  width: 16px;
+  height: 16px;
+}
+.findHint {
+  margin-left: auto;
+  color: var(--fg-secondary);
+  font-size: 11px;
+}

@@ -1,3 +1,11 @@
+import type { ProxyInspection } from './proxy'
+import type { PageTiming } from './network'
+import type { OriginReport, OriginSample } from './network-origins'
+import type { ToolbarPlan } from './toolbar'
+import type { FitSteps } from './auto-fit'
+import type { BacklightProfile } from '@shared/backlight'
+import type { AccelerometerProfile } from '@shared/accelerometer'
+import type { CompassProfile } from '@shared/compass'
 /**
  * Typed IPC contract between the shell renderer and the main process.
  *
@@ -7,10 +15,52 @@
  * Add a new channel here first; `src/preload/shell.ts` and `src/main/ipc.ts` are
  * type-checked against this file so a missing handler is a compile error.
  */
-import type { AccountState } from './account'
-import type { DeviceProfile, DeviceSpec } from './devices'
-import type { IdeSplitLayout } from './ide-split'
-import type { Settings, ThemeMode, WritableSettingKey } from './settings'
+import type { PermissionChange, SitePermissions } from './permissions'
+import type { LocationStatus } from './location'
+import type { ScanFrame, ScanCode } from './scan'
+import type { StorageCommand, StorageResponse } from './web-storage'
+import type { CacheSelection, SiteData } from './site-data'
+import type { AccountState, LoginResult, RestoreResult, SaveRetryResult } from './account'
+import type { AddressInspection } from './url'
+import type { AddressEdit, AddressResult } from './addresses'
+import type { ConsoleChanges, ConsoleCursor, ConsoleReport, ConsoleStatus } from './page-console'
+import type { DeviceSearchRow } from './device-search'
+import type { DeviceProfile, DeviceSpec, FitCanvas } from './devices'
+import type { Display, OrientationCommand } from './orientation'
+import type { IdeSplitLayout, SplitPointer } from './ide-split'
+import type { MethodCatalog } from './jsapi-catalog'
+import type { JsapiMockSync, JsapiRoutes, MockTargets, SimulatorSystemInfo } from './jsapi'
+import type { UpdatePolicy } from '@shared/location'
+import type { FeedbackPolicy } from './feedback'
+import type { PreviewContent, PreviewSave } from './image-preview'
+import type {
+  AuthStop,
+  AuthNetwork,
+  FileIssue,
+  PreviewIssue,
+  TraceObservation,
+  TraceReport
+} from './jsapi-diagnostics'
+import type { ExitReport, ExitRequest } from './page-exit'
+import type { MockEdit, MockEditPlan, MockRoute } from './mock-rules'
+import type {
+  Connectivity,
+  LimitPresets,
+  CustomNetwork,
+  NetworkIssue,
+  NetworkBaseline,
+  NetworkComparison,
+  NetworkProfile,
+  NetworkPreparation,
+  NetworkProfileChange,
+  NetworkReport
+} from './network'
+import type { ResolvedLanguage, Settings, ThemeMode, WritableSettingKey } from './settings'
+
+/** Isolated guest preload only. Registers its per-document token and reads the in-memory rules. */
+export const GUEST_MOCK_SNAPSHOT = 'larto:guest-mock-snapshot'
+/** A new document can start while its target is already simulating offline. */
+export type GuestStartupSnapshot = JsapiMockSync & { offlineSimulation: boolean }
 
 export interface Rect {
   x: number
@@ -48,16 +98,38 @@ export type UpdateState =
       total: number
     }
   | { status: 'downloaded'; info: UpdateInfoLite }
-  | { status: 'error'; message: string }
+  | { status: 'error'; message: string; reason?: 'proxy' }
+
+/** UI metadata only. Never pass selection paths, file bytes, or account keys. */
+export interface VirtualFile {
+  token: string
+  path: string
+  size: number
+  modified: number
+}
+
+export interface VirtualFiles {
+  origin: string
+  limit: number
+  source: 'Rust' | 'TypeScript' | 'memory'
+  temporary: { used: number; entries: VirtualFile[] }
+  saved: { used: number; entries: VirtualFile[] }
+}
+
+export type FileRemoval = 'removed' | 'changed' | 'failed'
 
 export interface AppInfo {
+  /** Validated factory bindings. Settings changes apply without refreshing this snapshot. */
+  shortcuts: import('./shortcuts').Shortcuts
   name: string
+  systemLocale: string
   version: string
   electron: string
   chrome: string
   node: string
   platform: NodeJS.Platform
   arch: string
+  rosetta: boolean
   isPackaged: boolean
   userDataPath: string
   logPath: string
@@ -67,11 +139,46 @@ export interface AppInfo {
   remoteDebugging: { setting: boolean; active: boolean; port: number }
 }
 
+export type PcPreviewResult =
+  | { ok: true }
+  | {
+      ok: false
+      reason: 'signedOut' | 'unsupported' | 'changed' | 'busy' | 'rejected' | 'unconfirmed' | 'sent'
+    }
+
+export type LanKind = 'private' | 'other' | 'virtual' | 'linkLocal'
+
+export interface PreviewLanTarget {
+  webContentsId: number
+  documentId: string
+  url: string
+  address: string
+  adapter: string
+}
+
+export type PreviewLanResult =
+  | { state: 'changed' | 'missing' | 'busy' }
+  | { state: 'connected' | 'refused' | 'timeout' | 'failed'; source: 'Rust' | 'TypeScript' }
+
+export interface PcPreviewTarget {
+  webContentsId: number
+  documentId: string
+  env: Settings['env']
+  userId: string
+  tenantId: string
+}
+
 export interface PreviewQrResult {
   /** lark:// deep link encoded in the QR. */
   schema: string
-  /** PNG data URL (240×240 canvas with 200×200 QR, official layout). */
+  /** Short links retain the 240px canvas. Empty when only the exact links are available. */
   dataUrl: string
+  error?: 'capacity' | 'render'
+  modules?: number
+  qrSource?: 'Rust' | 'TypeScript'
+  /** Same interface snapshot used to select the deep link destination. */
+  addresses: string[]
+  adapters: { name: string; kind: LanKind }[]
   /** Warnings shown under the QR, e.g. "localhost is not reachable from a phone". */
   warnings: string[]
 }
@@ -94,12 +201,18 @@ export interface GuestEmulationRequest {
 }
 
 export interface JsapiBackendRequest {
+  documentId?: string
   method: string
   params: Record<string, unknown>
   url: string
 }
 
 export interface JsapiBackendResponse {
+  /** Inspector only. Never included in data sent to the webview. */
+  authStop?: AuthStop
+  authNetwork?: AuthNetwork
+  fileIssue?: FileIssue
+  previewIssue?: PreviewIssue
   ok: boolean
   data: Record<string, unknown>
 }
@@ -120,6 +233,9 @@ export interface AccessConsentInfo {
 
 export interface AccessConsentPrompt {
   id: string
+  expiresAt: number
+  /** HTTP(S) origin from the current guest, never the full redirect URL. */
+  origin?: string
   info: AccessConsentInfo
 }
 
@@ -131,6 +247,8 @@ export interface AccessConsentClosed {
 }
 
 export interface JsapiLogEntry {
+  /** Oversized or non-JSON diagnostic payload. The page still received the original. */
+  payloadOmitted?: true
   ts: number
   method: string
   params: unknown
@@ -140,39 +258,85 @@ export interface JsapiLogEntry {
   handler: 'main' | 'shell' | 'mock'
 }
 
+/** A queued destination is not the guest's current site. */
+/** Remember only at dispatch, unless cleared since submission. */
+export type HistoryIntent = { since?: number }
+export type StartupLink = {
+  revision: number
+  url: string | null
+  history?: HistoryIntent | undefined
+}
+export type WaitingNavigation = { id: number; order: number; url: string | null }
+export type StartupStage = 'session' | 'network' | 'workspace'
+
 /** request channel → [args, result] */
 export interface IpcRequests {
   'app:getInfo': [[], AppInfo]
+  'app:startup': [[], { stage: StartupStage; lang: ResolvedLanguage; dark: boolean }]
+  'app:shortcutContext': [[import('./shortcuts').ShortcutContext], void]
   'app:openExternal': [[url: string], void]
   'app:openLogFolder': [[], void]
-  'app:relaunch': [[], void]
+  'app:relaunch': [[expectedStage?: StartupStage], void]
   'app:copyText': [[text: string], void]
 
   'settings:get': [[], Settings]
   'settings:set': [[patch: Partial<Pick<Settings, WritableSettingKey>>], Settings]
-  'settings:pushHistory': [[url: string], string[]]
+  'url:inspect': [[input: string], AddressInspection & { history?: HistoryIntent }]
+  'url:normalize': [[input: string], string | null]
+  'settings:pushHistory': [[url: string, history?: HistoryIntent], string[]]
   'settings:clearHistory': [[], string[]]
+  'settings:editAddress': [[edit: AddressEdit], AddressResult]
 
   'theme:resolve': [[], { mode: ThemeMode; dark: boolean }]
 
   'devices:list': [[], DeviceSpec[]]
+  'devices:searchIndex': [[], DeviceSearchRow[]]
+  'toolbar:plan': [[], { source: 'Rust' | 'TypeScript'; plan: ToolbarPlan }]
+  'devices:fitSteps': [[], FitSteps]
   'devices:profiles': [[], readonly DeviceProfile[]]
+  'devices:fitZoom': [[canvas: FitCanvas], void]
+  'devices:systemInfo': [[], SimulatorSystemInfo]
 
-  'guest:attach': [[webContentsId: number], void]
+  'guest:attach': [[webContentsId: number], void | 'proxy-unavailable']
+  'guest:startupLink': [[webContentsId?: number], StartupLink]
   'guest:ready': [[webContentsId: number], void]
+  'guest:cancelNavigation': [[webContentsId: number, order: number], void]
+  'guest:loadPage': [
+    [webContentsId: number, url: string, history?: HistoryIntent],
+    'loaded' | 'aborted' | 'failed'
+  ]
+  'guest:deviceSwitch': [
+    [id: number, generation: number, phase: 'begin' | 'applied' | 'failed'],
+    void
+  ]
   'guest:setDevice': [[req: GuestEmulationRequest], void]
+  'guest:orientation': [[id: number, command: OrientationCommand], Display]
+  'guest:visibility': [[id: number, documentId: string, hidden: boolean], boolean]
   'guest:deviceCommandFailed': [
     [req: { deviceId: string; requestId: string; message: string }],
     void
   ]
-  'guest:clearCache': [[webContentsId: number], void]
+  'guest:siteData': [[id: number, documentId: string], SiteData | null]
+  'storage:request': [
+    [id: number, documentId: string, owner: string, command: StorageCommand],
+    StorageResponse
+  ]
+  'storage:close': [[owner: string, painted?: boolean], void]
+  'guest:clearCache': [
+    [webContentsId: number, selection: CacheSelection, documentId?: string | null],
+    'cleared' | 'changed' | 'interrupted' | 'reloadFailed'
+  ]
   /**
    * DevTools are hosted in a main-process WebContentsView overlaid on the shell at `bounds`
    * (CSS px relative to the window content). `setDevToolsWebContents` into a <webview> is
    * broken upstream (electron#15874/#17168), hence the overlay approach.
    */
-  'guest:openDevTools': [[req: { guestWebContentsId: number; bounds: Rect }], void]
-  'guest:setDevToolsBounds': [[req: { bounds: Rect; visible: boolean }], void]
+  'guest:openDevTools': [
+    [req: { guestWebContentsId: number; bounds: Rect; inactive?: boolean; retry?: boolean }],
+    void
+  ]
+  'guest:setDevToolsBounds': [[req: { bounds: Rect; visible: boolean; inactive?: boolean }], void]
+  'guest:devToolsWindow': [[request: { id: number; action: 'detach' | 'dock' | 'focus' }], boolean]
   'guest:closeDevTools': [[], void]
   /**
    * PNG data URL of the DevTools overlay (null when unavailable). The renderer paints it into
@@ -182,11 +346,16 @@ export interface IpcRequests {
   'guest:snapshotDevTools': [[], string | null]
   /** Simulator / DevTools sash geometry in window-content CSS px. */
   'split:setLayout': [[layout: IdeSplitLayout], void]
-  'split:pointer': [[req: { type: 'down' | 'move' | 'up' }], void]
+  'split:pointer': [[req: { type: SplitPointer }], void]
 
   'account:getState': [[], AccountState]
-  'account:login': [[], AccountState]
+  'account:login': [[], LoginResult]
+  'account:cancelLogin': [[], void]
+  'account:retryRestore': [[], RestoreResult]
+  'account:retrySave': [[], SaveRetryResult]
+  'account:retrySync': [[], void]
   'account:logout': [[], AccountState]
+  'account:refreshTenants': [[], 'ignored' | 'updated' | 'partial']
   'account:switchTenant': [[tenantUserId: string], AccountState]
   /**
    * Official `#mode=account` hash protocol: adopt the guest partition's own passport
@@ -197,16 +366,76 @@ export interface IpcRequests {
   /** Official `#mode=debug` hash protocol: prefer the page-login identity for guest injection. */
   'guest:enableDebugIdentity': [[], Settings]
 
-  'preview:mobileQr': [[req: { url: string; appId?: string; useLanIp?: boolean }], PreviewQrResult]
-  'preview:pushPc': [[req: { url: string; appId?: string }], { ok: boolean; message?: string }]
+  'preview:mobileQr': [
+    [req: { url: string; appId?: string; useLanIp?: boolean; preferredLanIp?: string }],
+    PreviewQrResult
+  ]
+  'preview:checkLan': [[req: PreviewLanTarget], PreviewLanResult]
+  'preview:pushPc': [
+    [req: { url: string; appId?: string; target: PcPreviewTarget }],
+    PcPreviewResult
+  ]
 
+  'jsapi:catalog': [[], MethodCatalog]
+  'jsapi:routes': [[], JsapiRoutes]
+  'jsapi:locationUpdates': [[], UpdatePolicy]
+  'devices:compass': [[], CompassProfile]
+  'devices:accelerometer': [[], AccelerometerProfile]
+  'devices:backlight': [[], BacklightProfile]
+  'jsapi:feedback': [[], FeedbackPolicy]
+  'image:load': [[req: { id: string; input: string | Uint8Array; save: boolean }], PreviewContent]
+  'image:clear': [[id: string], void]
+  'image:save': [[id: string], PreviewSave]
+  'scan:decode': [[id: number, documentId: string, frame: ScanFrame], ScanCode | null]
+  'permissions:read': [[id: number, documentId: string], SitePermissions | null]
+  'files:inspect': [[id: number, documentId: string], VirtualFiles | null]
+  'files:remove': [[id: number, documentId: string, token: string], FileRemoval]
+  'permissions:change': [
+    [id: number, documentId: string, change: PermissionChange],
+    SitePermissions | null
+  ]
+  'capture:page': [[request: CaptureRequest], CaptureResult]
+  'capture:clear': [[id: string], void]
+  'capture:copy': [[id: string], boolean]
+  'capture:save': [[id: string], PreviewSave]
+  'jsapi:mockPlan': [[], MockRoute[]]
+  'jsapi:mockTargets': [[], MockTargets]
+  'jsapi:mockEditPlan': [[edit: MockEdit], MockEditPlan & { source: 'Rust' | 'TypeScript' }]
+  'jsapi:analyze': [[calls: TraceObservation[]], TraceReport]
+  'jsapi:exitPlan': [[options: ExitRequest], ExitReport]
+  'proxy:inspect': [[scope: 'status' | 'guest' | 'all'], ProxyInspection | null]
+  'proxy:resolve': [[], { origin: string; routes: string[] } | null]
+  'network:connectivity': [[], Connectivity]
+  'network:limitPresets': [[], LimitPresets]
+  'network:loadIssue': [[code: string], NetworkIssue | null]
+  'network:timing': [[id: number, documentId: string], PageTiming | null]
+  'network:read': [[], NetworkReport]
+  'network:poll': [
+    [since?: number],
+    { revision: number; report: NetworkReport; baseline?: NetworkBaseline } | null
+  ]
+  'network:origins': [[groups: OriginSample[][]], OriginReport]
+  'network:mark': [[], NetworkBaseline | null]
+  'network:unmark': [[id: number], boolean]
+  'network:compare': [[id: number], NetworkComparison | null]
+  'location:status': [[], LocationStatus]
+  'console:status': [[], ConsoleStatus]
+  'console:read': [[], ConsoleReport | null]
+  'console:changes': [[cursor?: ConsoleCursor], ConsoleChanges | null]
+  'console:clear': [[], void]
+  'network:clear': [[], void]
+  'network:setProfile': [[id: number, profile: NetworkProfile | CustomNetwork], boolean]
+  'network:cancelPending': [[id: number, request: number], boolean]
   'jsapi:backend': [[req: JsapiBackendRequest], JsapiBackendResponse]
+  'jsapi:closePreview': [[], void]
   /** Answer to a `jsapi:consent` prompt; unknown/expired ids are ignored. */
   'jsapi:consentDecision': [[req: { id: string; accept: boolean }], void]
   /** Guest navigated: refuse any requestAccess dialog still waiting in main. */
-  'jsapi:cancelPending': [[], void]
+  'jsapi:cancelPending': [[documentId?: string | undefined], void]
   /** Renderer reports every JSAPI call (any handler kind) for the MCP `get_jsapi_log` tool. */
-  'jsapi:log': [[entry: JsapiLogEntry], void]
+  'jsapi:log': [[entry: JsapiLogEntry | JsapiLogEntry[], revision: number], void]
+  'jsapi:logRevision': [[], number]
+  'jsapi:clearLog': [[], void]
 
   'update:check': [[], UpdateState]
   'update:download': [[], UpdateState]
@@ -223,31 +452,77 @@ export type IpcResult<C extends IpcRequestChannel> = IpcRequests[C][1]
 
 /** event channel → payload */
 export interface IpcEvents {
+  'network:cleared': undefined
+  'console:changed': ConsoleStatus
+  'network:preparation': NetworkPreparation
+  'network:changed': NetworkProfileChange
+  'location:changed': LocationStatus
+  'proxy:changing': void
+  'app:startupStage': StartupStage
   'settings:changed': Settings
   'theme:changed': { mode: ThemeMode; dark: boolean }
   'account:changed': AccountState
   'update:state': UpdateState
   /** Menu / MCP driven commands the renderer must execute. */
   'shell:command': ShellCommand
+  'guest:navigationWaiting': WaitingNavigation
+  'settings:historyFailed': void
   'guest:titleChanged': { title: string }
+  'jsapi:logCleared': number
+  'guest:identityChanged': void
+  'storage:expired': void
+  'guest:devToolsFrontend': { id: number; phase: 'loading' | 'connecting' | 'ready' | 'lost' }
+  'guest:devToolsPlacement': { id: number; detached: boolean }
+  'permissions:changed': void
+  'files:changed': 'contents' | 'expired'
+  'capture:expired': string
+  'jsapi:mockTargetsChanged': MockTargets
+  'devices:changed': readonly DeviceProfile[]
+  'guest:display': Display
   /** requestAccess needs the user to confirm scopes: show the consent dialog. */
   'jsapi:consent': AccessConsentPrompt
   /** Main settled a prompt the renderer did not decide (timeout, navigate, newer ask). */
   'jsapi:consentClosed': AccessConsentClosed
   /** Live sash drag from the native 10px strip. */
-  'split:changed': { width: number; dragging: boolean }
+  'split:changed': { width: number; dragging: boolean; failed?: true }
 }
 export type IpcEventChannel = keyof IpcEvents
 
+export type CaptureRequest = {
+  id: string
+  guestId: number
+  documentId: string
+  mode: 'viewport' | 'full'
+}
+
+export type CaptureResult =
+  | { status: 'failed' | 'large' | 'changed' }
+  | {
+      status: 'ready'
+      src: string
+      width: number
+      height: number
+      bytes: number
+      source: 'Rust' | 'TypeScript'
+    }
+
 export type ShellCommand =
-  | { type: 'reload' }
-  | { type: 'navigate'; url: string }
+  | { type: 'findInPage'; action: 'open' | 'next' | 'previous' }
+  | { type: 'quickActions' }
+  | { type: 'capture' }
+  | { type: 'reload'; ignoreCache?: boolean }
+  | { type: 'history'; direction: 'back' | 'forward' }
+  | { type: 'startupLink'; link: StartupLink }
+  | { type: 'navigate'; url: string; history?: HistoryIntent }
   | { type: 'toggleDevTools'; show?: boolean }
+  | { type: 'selectDevTools' }
   | { type: 'setDevice'; deviceId: string; requestId?: string }
   | { type: 'setZoom'; zoom: number }
+  | { type: 'setAutoFit'; enabled: boolean }
   | { type: 'clearCache' }
   | { type: 'openPreview' }
   | { type: 'openSettings' }
   | { type: 'openAbout' }
   | { type: 'focusUrlBar' }
+  | { type: 'bookmark' }
   | { type: 'showUpdateDialog' }

@@ -46,6 +46,7 @@ describe('ide-split', () => {
 
   it('never returns a width the settings schema would reject', () => {
     expect(clampSimulatorColumnWidth(5000, 20_000)).toBe(5000)
+    expect(clampSimulatorColumnWidth(999, 960.75)).toBe(650)
     expect(clampSimulatorColumnWidth(20_000, 40_000)).toBe(SIMULATOR_COLUMN_MAX_W)
     expect(SIMULATOR_COLUMN_MAX_W).toBeGreaterThan(4000)
   })

@@ -53,17 +53,18 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
-      - run: pnpm install --frozen-lockfile
       - run: cargo fmt --manifest-path rust/Cargo.toml --all --check
       - run: cargo test --locked --manifest-path rust/Cargo.toml
+      # The Intel release job verifies the ZIP on a clean runner without node_modules.
+      - run: node scripts/build-rust-sidecar.mjs
+      - name: Verify native sidecar RPC without installed JS dependencies
+        run: node scripts/verify-packaged-sidecar.mjs "${{ matrix.sidecar }}"
+      - run: pnpm install --frozen-lockfile
       - run: pnpm format:check
       - run: pnpm typecheck
-      - run: pnpm rust:build
       - run: pnpm test
         env:
           LARTO_TEST_SIDECAR: ${{ github.workspace }}/${{ matrix.sidecar }}
-      - name: Verify native sidecar RPC
-        run: node scripts/verify-packaged-sidecar.mjs "${{ matrix.sidecar }}"
       - run: pnpm build
       - name: Exercise desktop workflows
         if: matrix.artifact == 'macos-arm64'
@@ -104,6 +105,17 @@ jobs:
           node -e "require('node:fs').writeFileSync(process.argv[1], JSON.stringify({mcp:{enabled:false},autoCheckUpdates:false,lastUrl:'http://127.0.0.1:1/'}))" "$LARTO_USER_DATA/settings.json"
           if pnpm exec electron . --use-mock-keychain --disable-gpu --smoke-test="$RUNNER_TEMP/failed-smoke.png"; then exit 1; fi
           test -s "$RUNNER_TEMP/failed-smoke.png"
+      - name: Reject an unmounted inspector in native smoke
+        if: matrix.artifact == 'macos-arm64'
+        env:
+          LARTO_RUST_SIDECAR: ${{ github.workspace }}/${{ matrix.sidecar }}
+          LARTO_USER_DATA: ${{ runner.temp }}/larto-missing-inspector
+        run: |
+          mkdir -p "$LARTO_USER_DATA"
+          node -e "require('node:fs').writeFileSync(process.argv[1], JSON.stringify({mcp:{enabled:true},autoCheckUpdates:false,showDevTools:false,lastUrl:process.env.LARTO_SMOKE_URL}))" "$LARTO_USER_DATA/settings.json"
+          if pnpm exec electron . --use-mock-keychain --disable-gpu --smoke-test="$RUNNER_TEMP/missing-inspector.png" > "$RUNNER_TEMP/missing-inspector.log" 2>&1; then exit 1; fi
+          grep -F 'FAILED missing inspector at network startup' "$RUNNER_TEMP/missing-inspector.log"
+          test -s "$RUNNER_TEMP/missing-inspector.png"
       - name: Smoke test (Linux)
         if: runner.os == 'Linux' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         env:

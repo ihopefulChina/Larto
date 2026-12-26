@@ -1,42 +1,47 @@
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
+import { isDeepStrictEqual } from 'node:util'
+import catalog from '../../packages/larto-mcp/src/tools.json'
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
-import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js'
+import type { CallToolResult, JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js'
 
 type Startup = 'ready' | 'occupied' | 'unavailable'
 
 interface Host {
   current(): boolean
   guest(): unknown
-  tools(): McpServer
+  state(): CallToolResult
+  devices(): CallToolResult
+  tools(): Promise<McpServer>
   exited(): void
 }
 
-// Keep the same Zod validators, tool handlers, image payloads and SDK error mapping as
-// the HTTP fallback. Neither the renderer nor a second TCP listener is involved here.
-async function callTool(
-  server: McpServer,
-  id: number,
-  params: Record<string, unknown>,
-  lifetime: AbortSignal
-): Promise<JSONRPCMessage> {
+// Rust correlates stateless requests on this private connection,
+// assigns unique increasing IDs and drops late replies after its 60s timeout.
+// Share the SDK validators and handlers for this listener, never across restarts.
+async function connectTools(
+  host: Host,
+  lifetime: AbortSignal,
+  write: (reply: JSONRPCMessage) => void
+) {
+  const [{ InMemoryTransport }, server] = await Promise.all([
+    import('@modelcontextprotocol/sdk/inMemory.js'),
+    host.tools()
+  ])
+  lifetime.throwIfAborted()
   const [client, transport] = InMemoryTransport.createLinkedPair()
-  const signal = AbortSignal.any([lifetime, AbortSignal.timeout(60_000)])
+  client.onmessage = (reply) => {
+    if ('id' in reply && typeof reply.id === 'number' && !('method' in reply)) write(reply)
+  }
+  const close = () => void server.close().catch(() => {})
   try {
     await server.connect(transport)
-    signal.throwIfAborted()
-    return await new Promise<JSONRPCMessage>((resolve, reject) => {
-      signal.onabort = () => reject(signal.reason)
-      client.onmessage = (reply) => {
-        if ('id' in reply && reply.id === id && !('method' in reply)) resolve(reply)
-      }
-      void client.send({ jsonrpc: '2.0', id, method: 'tools/call', params }).catch(reject)
-    })
-  } finally {
-    // This signal belongs to this call. Release its arguments as soon as it settles.
-    signal.onabort = null
-    await server.close()
+    lifetime.throwIfAborted()
+    lifetime.addEventListener('abort', close, { once: true })
+    return client
+  } catch (error) {
+    close()
+    throw error
   }
 }
 
@@ -101,6 +106,29 @@ export function startMcpSidecar(
       child.stdin.write(JSON.stringify(reply) + '\n')
     }
   }
+  let tools: ReturnType<typeof connectTools> | undefined
+  const callTool = async (id: number, params: Record<string, unknown>) => {
+    // Rust normalizes only empty arguments. Metadata, extra fields and malformed
+    // input still go through the SDK, including requests from older sidecars.
+    if (isDeepStrictEqual(params, { name: 'get_state' })) {
+      write({ jsonrpc: '2.0', id, result: host.state() })
+      return
+    }
+    if (isDeepStrictEqual(params, { name: 'list_devices' })) {
+      write({ jsonrpc: '2.0', id, result: host.devices() })
+      return
+    }
+    const deadline = performance.now() + 60_000
+    tools ??= connectTools(host, lifetime.signal, write).catch((error) => {
+      tools = undefined
+      throw error
+    })
+    const client = await tools
+    // A cold import may span a port change. Never execute that old action.
+    lifetime.signal.throwIfAborted()
+    if (!host.current() || performance.now() >= deadline) throw new Error('Expired MCP request')
+    await client.send({ jsonrpc: '2.0', id, method: 'tools/call', params })
+  }
   lines.on('line', (line) => {
     if (lifetime.signal.aborted) return
     try {
@@ -109,6 +137,9 @@ export function startMcpSidecar(
       const { method, id, params } = message
       if (!started) {
         if (method !== 'mcp.ready' || params?.port !== port || id !== undefined) return terminate()
+        // The native listener embeds its own allowlist. A stale one would silently
+        // omit new tools even with the correct Electron handlers installed.
+        if (!isDeepStrictEqual(params.catalog, catalog)) return terminate()
         clearTimeout(timer)
         started = true
         settle('ready')
@@ -120,11 +151,9 @@ export function startMcpSidecar(
       if (method === 'mcp.guest') {
         write({ jsonrpc: '2.0', id, result: host.guest() as Record<string, unknown> })
       } else if (method === 'mcp.tool') {
-        void callTool(host.tools(), id, params ?? {}, lifetime.signal)
-          .then(write)
-          .catch(() => {
-            write({ jsonrpc: '2.0', id, error: { code: -32603, message: 'Tool host unavailable' } })
-          })
+        void callTool(id, params ?? {}).catch(() => {
+          write({ jsonrpc: '2.0', id, error: { code: -32603, message: 'Tool host unavailable' } })
+        })
       } else {
         terminate()
       }

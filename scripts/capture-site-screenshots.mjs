@@ -2,9 +2,8 @@
 /**
  * Capture the six product screenshots used by README.md and website/.
  *
- * The run uses a throwaway Electron profile and an anonymous localhost page. Chromium DevTools
- * is a separate native WebContentsView, so its bitmap is composited over the shell capture at the
- * bounds reported by the app's own MCP server.
+ * Use an anonymous localhost page and a throwaway profile. Derive both detail
+ * images from the same workspace frame, including the native inspector.
  *
  *   pnpm screenshots
  */
@@ -105,42 +104,15 @@ const pagePort = typeof pageAddress === 'object' && pageAddress ? pageAddress.po
 const pageUrl = `http://localhost:${pagePort}/device-check`
 
 const mcpPort = await freePort()
-const debugPort = await freePort()
-const scratch = mkdtempSync(resolve(tmpdir(), 'larto-site-capture-'))
 mkdirSync(PUBLIC, { recursive: true })
-writeFileSync(
-  resolve(scratch, 'settings.json'),
-  JSON.stringify({
-    version: 1,
-    theme: 'dark',
-    language: 'zh-CN',
-    deviceId: 'iphone-17-pro',
-    zoom: 100,
-    showDevTools: true,
-    lastUrl: pageUrl,
-    autoCheckUpdates: false,
-    mcp: { enabled: true, port: mcpPort }
-  })
-)
-
-const env = { ...process.env, LARTO_USER_DATA: scratch }
-delete env.ELECTRON_RUN_AS_NODE
-const app = spawn(ELECTRON_PATH, [`--remote-debugging-port=${debugPort}`, '.'], {
-  cwd: ROOT,
-  env,
-  stdio: ['ignore', 'pipe', 'pipe']
-})
-app.stderr.on('data', (chunk) => {
-  const message = String(chunk)
-  if (/\[(WARN|ERROR)\]/.test(message)) process.stderr.write(message)
-})
 
 let rpcId = 0
 async function rpc(method, params) {
   const response = await fetch(`http://127.0.0.1:${mcpPort}/mcp`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
-    body: JSON.stringify({ jsonrpc: '2.0', id: ++rpcId, method, params })
+    body: JSON.stringify({ jsonrpc: '2.0', id: ++rpcId, method, params }),
+    signal: AbortSignal.timeout(10000)
   })
   const body = await response.text()
   const frames = body
@@ -158,155 +130,103 @@ async function tool(name, args = {}) {
   return result.result
 }
 
-function text(result) {
-  return result.content.find((item) => item.type === 'text')?.text ?? ''
-}
-
 function png(result) {
   const image = result.content.find((item) => item.type === 'image')
   if (!image) throw new Error('screenshot did not return an image')
   return Buffer.from(image.data, 'base64')
 }
 
-async function waitForApp() {
-  for (let attempt = 0; attempt < 80; attempt++) {
-    try {
-      const health = await (
-        await fetch(`http://127.0.0.1:${mcpPort}/health`, {
-          signal: AbortSignal.timeout(1000)
-        })
-      ).json()
-      if (health.guest?.attached) return
-    } catch {}
+// Fresh profiles already select the desired language. No remote debugging
+// port, inspector preference edits or synthetic clicks on Chromium controls.
+async function readyFrame(theme) {
+  const deadline = Date.now() + 45_000
+  while (Date.now() < deadline) {
     await sleep(250)
+    const status = await tool('get_state').catch(() => null)
+    if (!status) continue
+    const state = JSON.parse(status.content[0].text)
+    if (
+      !state.guest.attached ||
+      state.guest.url !== pageUrl ||
+      state.guest.loading ||
+      !state.devtools.targetOpen ||
+      !state.devtools.visible ||
+      state.theme !== theme
+    )
+      continue
+    const frame = await tool('screenshot', { target: 'workspace' })
+    const dock = frame._meta?.['larto/dock']
+    if (!dock) continue
+    const workspace = png(frame)
+    // A connected frontend can still be blank or showing its previous
+    // appearance. Inspect the native toolbar in this anonymous test page.
+    const strip = await sharp(workspace)
+      .extract({ left: dock.x, top: dock.y, width: dock.width, height: Math.min(dock.height, 56) })
+      .greyscale()
+      .png()
+      .toBuffer()
+    const { mean, stdev } = (await sharp(strip).stats()).channels[0]
+    if (stdev > 10 && (theme === 'dark' ? mean < 110 : mean > 160)) return { workspace, dock }
   }
-  throw new Error('Larto did not become ready')
+  throw new Error('Timed out waiting for the ' + theme + ' workspace and inspector')
 }
 
-async function dismissDevToolsLanguageNotice() {
-  for (let attempt = 0; attempt < 20; attempt++) {
-    try {
-      const targets = await (
-        await fetch(`http://127.0.0.1:${debugPort}/json/list`, {
-          signal: AbortSignal.timeout(1000)
-        })
-      ).json()
-      const target = targets.find((item) => String(item.url).startsWith('devtools://'))
-      if (!target?.webSocketDebuggerUrl) throw new Error('DevTools target is not ready')
-      const clicked = await cdpEvaluate(
-        target.webSocketDebuggerUrl,
-        `(() => {
-          const nodes = [];
-          const walk = (root) => {
-            for (const element of root.querySelectorAll('*')) {
-              nodes.push(element);
-              if (element.shadowRoot) walk(element.shadowRoot);
-            }
-          };
-          walk(document);
-          const dismiss = nodes.find((element) =>
-            /don't show again/i.test(element.textContent || '') &&
-            (element.matches('button,[role="button"]') || element.closest('button,[role="button"]') === element)
-          );
-          const close = nodes.find((element) =>
-            /close/i.test(element.getAttribute?.('aria-label') || '') && element.matches('button,[role="button"]')
-          );
-          const target = dismiss || close;
-          if (target) target.click();
-          return !!target;
-        })()`
-      )
-      if (clicked) {
-        await sleep(350)
-        return
-      }
-    } catch {}
-    await sleep(250)
-  }
-}
-
-async function cdpEvaluate(url, expression) {
-  const socket = new WebSocket(url)
-  await new Promise((resolveOpen, reject) => {
-    socket.addEventListener('open', resolveOpen, { once: true })
-    socket.addEventListener('error', reject, { once: true })
-  })
-  const result = await new Promise((resolveResult, reject) => {
-    const timer = setTimeout(() => reject(new Error('CDP evaluate timed out')), 3000)
-    socket.addEventListener(
-      'message',
-      (event) => {
-        const message = JSON.parse(String(event.data))
-        if (message.id !== 1) return
-        clearTimeout(timer)
-        if (message.error) reject(new Error(message.error.message))
-        else resolveResult(message.result?.result?.value)
-      },
-      { once: false }
-    )
-    socket.send(
-      JSON.stringify({
-        id: 1,
-        method: 'Runtime.evaluate',
-        params: { expression, returnByValue: true }
-      })
-    )
-  })
-  socket.close()
-  return result
+async function saveWorkspace(theme, { workspace, dock }) {
+  const { x: left, y: top, width, height } = dock
+  const save = (image, name) =>
+    image.webp({ quality: 86, effort: 6 }).toFile(resolve(PUBLIC, name + '-' + theme + '.webp'))
+  const hero = await save(sharp(workspace), 'hero')
+  await save(
+    sharp(workspace).extract({ left: 0, top, width: left, height: hero.height - top }),
+    'simulator'
+  )
+  await save(sharp(workspace).extract({ left, top, width, height }), 'devtools')
+  console.log(`captured ${theme}: ${hero.width}x${hero.height}`)
 }
 
 async function capture(theme) {
-  await tool('set_theme', { mode: theme })
-  await tool('set_device', { deviceId: 'iphone-17-pro' })
-  await tool('set_zoom', { zoom: 100 })
-  await tool('toggle_devtools', { show: true })
-  await sleep(3000)
-  await dismissDevToolsLanguageNotice()
-
-  const state = JSON.parse(text(await tool('get_state')))
-  const bounds = state.devtools?.bounds
-  if (!state.devtools?.open || !bounds) throw new Error('DevTools is not docked')
-  const shell = png(await tool('screenshot', { target: 'window' }))
-  const devtools = png(await tool('screenshot', { target: 'devtools' }))
-  const [shellMeta, devtoolsMeta] = await Promise.all([
-    sharp(shell).metadata(),
-    sharp(devtools).metadata()
-  ])
-  if (!shellMeta.width || !shellMeta.height || !devtoolsMeta.width || !devtoolsMeta.height) {
-    throw new Error('could not read screenshot dimensions')
+  const scratch = mkdtempSync(resolve(tmpdir(), 'larto-site-capture-'))
+  let app
+  try {
+    writeFileSync(
+      resolve(scratch, 'settings.json'),
+      JSON.stringify({
+        version: 1,
+        theme,
+        language: 'zh-CN',
+        deviceId: 'iphone-17-pro',
+        zoom: 100,
+        showDevTools: true,
+        lastUrl: pageUrl,
+        autoCheckUpdates: false,
+        mcp: { enabled: true, port: mcpPort }
+      })
+    )
+    const env = { ...process.env, LARTO_USER_DATA: scratch }
+    delete env.ELECTRON_RUN_AS_NODE
+    app = spawn(
+      ELECTRON_PATH,
+      [
+        ...(process.platform === 'darwin' ? ['--use-mock-keychain'] : []),
+        '--user-data-dir=' + scratch,
+        '.'
+      ],
+      { cwd: ROOT, env, stdio: ['ignore', 'ignore', 'inherit'] }
+    )
+    await saveWorkspace(theme, await readyFrame(theme))
+  } finally {
+    if (app && app.exitCode === null && app.signalCode === null) {
+      const closed = new Promise((resolve) => app.once('close', resolve))
+      app.kill('SIGTERM')
+      await closed
+    }
+    rmSync(scratch, { recursive: true, force: true })
   }
-  const scale = devtoolsMeta.width / bounds.width
-  const left = Math.round(bounds.x * scale)
-  const top = Math.round(bounds.y * scale)
-  const width = Math.min(devtoolsMeta.width, shellMeta.width - left)
-  const height = Math.min(devtoolsMeta.height, shellMeta.height - top)
-  const devtoolsLayer = await sharp(devtools)
-    .extract({ left: 0, top: 0, width, height })
-    .png()
-    .toBuffer()
-
-  await sharp(shell)
-    .composite([{ input: devtoolsLayer, left, top }])
-    .webp({ quality: 86, effort: 6 })
-    .toFile(resolve(PUBLIC, `hero-${theme}.webp`))
-  await sharp(shell)
-    .extract({ left: 0, top, width: left, height: shellMeta.height - top })
-    .webp({ quality: 86, effort: 6 })
-    .toFile(resolve(PUBLIC, `simulator-${theme}.webp`))
-  await sharp(devtoolsLayer)
-    .webp({ quality: 86, effort: 6 })
-    .toFile(resolve(PUBLIC, `devtools-${theme}.webp`))
-  console.log(`captured ${theme}: ${shellMeta.width}x${shellMeta.height} @ ${scale}x`)
 }
 
 try {
-  await waitForApp()
   await capture('dark')
   await capture('light')
 } finally {
-  app.kill('SIGTERM')
   pageServer.close()
-  await sleep(300)
-  rmSync(scratch, { recursive: true, force: true })
 }

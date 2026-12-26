@@ -5,6 +5,29 @@ export const APP_ID = 'app.ihopeful.Larto'
 export const GITHUB_REPO = 'ihopefulChina/Larto'
 export const GITHUB_URL = `https://github.com/${GITHUB_REPO}`
 export const WEBSITE_URL = 'https://ihopefulchina.github.io/Larto/'
+
+/** Manual installs must match the version the user reviewed, including an RC.
+ * The update feed never supplies an external origin or a path. */
+export function manualDownload(
+  system: { platform: string; arch: string; rosetta: boolean } | null,
+  version?: string
+) {
+  const tag =
+    version &&
+    version.length <= 128 &&
+    /^\d+\.\d+\.\d+(?:-[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*)?$/.test(version)
+  const page = GITHUB_URL + '/releases/' + (tag ? 'tag/v' + version : 'latest')
+  const macPackage =
+    system?.platform !== 'darwin'
+      ? undefined
+      : system.rosetta || system.arch === 'arm64'
+        ? 'mac-arm64.dmg'
+        : system.arch === 'x64'
+          ? 'mac-x64.dmg'
+          : undefined
+  return { page, macPackage }
+}
+
 export const FEISHU_H5_DOCS_URL =
   'https://open.feishu.cn/document/client-docs/h5/development-guide/h5-development-guide'
 export const OFFICIAL_TOOL_DOCS_URL =
@@ -69,6 +92,7 @@ export const LARK_OPEN_SCHEMA = 'lark://client/open'
 
 /** Session partitions. `persist:` keeps cookies on disk like the official tool. */
 export const GUEST_PARTITION = 'persist:h5-guest'
+export const IMAGE_PARTITION = 'h5-images'
 export const LOGIN_PARTITION_PREFIX = 'login-'
 
 /** Official URL scheme for deep links (`opdev://open?url=…`). */

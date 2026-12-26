@@ -133,6 +133,7 @@ jobs:
           ditto -x -k dist/Larto-*-mac-arm64.zip "$RUNNER_TEMP/larto-macos-arm64"
           APP="$RUNNER_TEMP/larto-macos-arm64/Larto.app"
           codesign --verify --deep --strict "$APP"
+          node scripts/verify-packaged-resources.mjs "$APP"
           file "$APP/Contents/MacOS/Larto" | grep -q arm64
           file "$APP/Contents/Resources/sidecar/arm64/larto-sidecar" | grep -q arm64
           node scripts/verify-packaged-sidecar.mjs "$APP/Contents/Resources/sidecar/arm64/larto-sidecar"
@@ -184,6 +185,7 @@ jobs:
           ditto -x -k "${archives[0]}" "$RUNNER_TEMP/larto-macos-x64"
           APP="$RUNNER_TEMP/larto-macos-x64/Larto.app"
           codesign --verify --deep --strict "$APP"
+          node scripts/verify-packaged-resources.mjs "$APP"
           file "$APP/Contents/MacOS/Larto" | grep -q x86_64
           file "$APP/Contents/Resources/sidecar/x64/larto-sidecar" | grep -q x86_64
           node scripts/verify-packaged-sidecar.mjs "$APP/Contents/Resources/sidecar/x64/larto-sidecar"
@@ -236,6 +238,8 @@ jobs:
           node -e "require('node:fs').writeFileSync(process.argv[1], JSON.stringify({mcp:{enabled:true},autoCheckUpdates:false,lastUrl:process.env.LARTO_SMOKE_URL}))" (Join-Path $env:LARTO_USER_DATA 'settings.json')
           $app = Join-Path $env:RUNNER_TEMP 'larto-windows-x64'
           Expand-Archive -Path 'dist/Larto-*-windows-x64.zip' -DestinationPath $app
+          node scripts/verify-packaged-resources.mjs "$app"
+          if ($LASTEXITCODE -ne 0) { throw "Packaged resources check failed" }
           node scripts/verify-packaged-sidecar.mjs (Join-Path $app 'resources/sidecar/x64/larto-sidecar.exe')
           if ($LASTEXITCODE -ne 0) { throw "Packaged sidecar RPC failed" }
           $process = Start-Process -FilePath (Join-Path $app 'Larto.exe') -ArgumentList '--disable-gpu', "--smoke-test=$smoke" -Wait -PassThru
@@ -291,6 +295,7 @@ jobs:
           node -e "require('node:fs').writeFileSync(process.argv[1], JSON.stringify({mcp:{enabled:true},autoCheckUpdates:false,lastUrl:process.env.LARTO_SMOKE_URL}))" "$LARTO_USER_DATA/settings.json"
           APP=$(mktemp -d "$GITHUB_WORKSPACE/dist/smoke.XXXXXX")
           tar -xzf dist/Larto-*-linux-x64.tar.gz --strip-components=1 -C "$APP"
+          node scripts/verify-packaged-resources.mjs "$APP"
           file "$APP/larto" | grep -q x86-64
           file "$APP/resources/sidecar/x64/larto-sidecar" | grep -q x86-64
           node scripts/verify-packaged-sidecar.mjs "$APP/resources/sidecar/x64/larto-sidecar"

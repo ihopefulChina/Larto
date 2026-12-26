@@ -41,6 +41,33 @@ function collectAccelerators(menu: MenuItemConstructorOptions[]): string[] {
 }
 
 describe('native application menu', () => {
+  it('reads the current debugger preference at click time while the shell is still starting', () => {
+    const deps = makeDeps()
+    const menu = createMenuTemplate(deps as never, 'win32')
+    const toggle = menu
+      .flatMap((m) => items(m.submenu))
+      .find((item) => item.accelerator === 'CmdOrCtrl+Shift+D')
+    for (const shown of [false, true]) {
+      deps.settings.get = () => ({ ...DEFAULT_SETTINGS, showDevTools: shown })
+      toggle?.click?.({} as never, undefined, {} as never)
+      expect(deps.sendCommand).toHaveBeenLastCalledWith({ type: 'toggleDevTools', show: !shown })
+    }
+  })
+  it('distinguishes automatic from manual zoom and suspends auto fit on PC', () => {
+    const deps = makeDeps()
+    const zoom = (deviceId: string) => {
+      deps.settings.get = () => ({ ...DEFAULT_SETTINGS, autoFit: true, deviceId })
+      const root = createMenuTemplate(deps as never, 'darwin')
+      return items(root.flatMap((m) => items(m.submenu)).find((m) => m.label === 'Zoom')?.submenu)
+    }
+    const active = zoom('ipad-pro')
+    expect(active.filter((item) => item.checked).map((item) => item.label)).toEqual(['Auto fit'])
+    active.find((item) => item.label === 'Auto fit')?.click?.({} as never, undefined, {} as never)
+    expect(deps.sendCommand).toHaveBeenCalledWith({ type: 'setAutoFit', enabled: false })
+    const desktop = zoom('pc-mac')
+    expect(desktop.map((item) => item.label)).not.toContain('Auto fit')
+    expect(desktop.filter((item) => item.checked).map((item) => item.label)).toEqual(['100%'])
+  })
   it('keeps macOS-only system roles out of Windows and Linux menus', () => {
     const mac = createMenuTemplate(makeDeps() as never, 'darwin')
     const windows = createMenuTemplate(makeDeps() as never, 'win32')
@@ -61,7 +88,15 @@ describe('native application menu', () => {
   it('uses CommandOrControl accelerators on every platform', () => {
     for (const platform of ['darwin', 'win32', 'linux'] as const) {
       const accelerators = collectAccelerators(createMenuTemplate(makeDeps() as never, platform))
+      expect(accelerators).not.toContain('CmdOrCtrl+F')
+      expect(accelerators).not.toContain('CmdOrCtrl+G')
+      expect(accelerators).not.toContain('F3')
+      const menu = createMenuTemplate(makeDeps() as never, platform)
+      expect(items(menu[1]?.submenu).map((item) => item.label)).toEqual(
+        expect.arrayContaining(['Find in page…', 'Next match', 'Previous match'])
+      )
       expect(accelerators).toContain('CmdOrCtrl+R')
+      expect(accelerators).toContain('CmdOrCtrl+Shift+R')
       expect(accelerators.every((value) => !/(^|\+)Cmd\+/.test(value))).toBe(true)
     }
   })

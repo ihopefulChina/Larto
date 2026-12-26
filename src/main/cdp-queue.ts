@@ -4,28 +4,26 @@
  */
 export function createLatestWinsQueue(): {
   enqueue: <T>(work: (isLatest: () => boolean) => Promise<T>) => Promise<T | undefined>
+  ordered: <T>(work: () => Promise<T>) => Promise<T>
 } {
   let tail: Promise<void> = Promise.resolve()
   let ticket = 0
+  // Session changes must follow pending writes without superseding them, and
+  // must run even if a device switch arrives while the session is queued.
+  function ordered<T>(work: () => Promise<T>): Promise<T> {
+    const run = tail.then(work)
+    tail = run.then(
+      () => undefined,
+      () => undefined
+    )
+    return run
+  }
   return {
+    ordered,
     enqueue<T>(work: (isLatest: () => boolean) => Promise<T>): Promise<T | undefined> {
       const mine = ++ticket
       const isLatest = () => mine === ticket
-      const run = tail.then(
-        async () => {
-          if (!isLatest()) return undefined
-          return await work(isLatest)
-        },
-        async () => {
-          if (!isLatest()) return undefined
-          return await work(isLatest)
-        }
-      )
-      tail = run.then(
-        () => undefined,
-        () => undefined
-      )
-      return run
+      return ordered(async () => (isLatest() ? work(isLatest) : undefined))
     }
   }
 }

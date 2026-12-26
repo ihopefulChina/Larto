@@ -16,5 +16,5 @@ export function onThemeUpdated(listener: () => void): () => void {
 
 /** Window chrome colours matching the renderer CSS tokens (see src/renderer/src/styles/app.css). */
 export function windowBackgroundColor(dark: boolean): string {
-  return dark ? '#13151a' : '#d5d8e0'
+  return dark ? '#1e1e1e' : '#ebedf0'
 }

@@ -4,6 +4,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createInterface, type Interface } from 'node:readline'
 import type { Logger } from './logger'
+import { summarizeErrorForLog } from './log-summary'
 
 type RpcId = number | string
 
@@ -26,7 +27,11 @@ export interface RustSidecarClientOptions {
   executablePath?: string
   /** Only file operations get the profile selected by the main process. */
   dataDir?: string
+  /** Isolated capabilities. Never share these processes with regular RPC. */
+  mode?: '--saved-files' | '--preview-check'
   timeoutMs?: number
+  /** Shared planning process only. File transports have their own commit semantics. */
+  recoverOnTimeout?: boolean
   logger?: Pick<Logger, 'debug' | 'warn'>
 }
 
@@ -77,6 +82,14 @@ export abstract class RustProfileFile {
 
   /** null means absent, undefined asks the caller to use its local file reader. */
   protected loadNative(): string | null | undefined {
+    if (!this.executable || !this.available) return undefined
+    // A fresh profile has no settings or account to decode. Avoid spawning
+    // two blocking processes. Keep all other file checks in the native reader.
+    try {
+      if (!lstatSync(this.file, { throwIfNoEntry: false })) return null
+    } catch {
+      // Permission and other I/O errors are not evidence of a missing record.
+    }
     const result = this.call(`${this.kind}.load`, {})
     if (result && Object.keys(result).length === 1) {
       if (typeof result.contents === 'string') return result.contents
@@ -160,6 +173,7 @@ export class RustSidecarClient {
   private child: ChildProcessWithoutNullStreams | null = null
   private reader: Interface | null = null
   private nextId = 1
+  private probeId: number | null = null
   private unavailable = false
   private stopped = Promise.resolve()
   private readonly pending = new Map<RpcId, PendingRequest>()
@@ -170,12 +184,13 @@ export class RustSidecarClient {
     try {
       return await this.request<T>(method, params)
     } catch (error) {
-      this.options.logger?.debug(`rust sidecar fallback for ${method}`, error)
+      this.options.logger?.debug(`rust sidecar fallback for ${method}`, summarizeErrorForLog(error))
       return null
     }
   }
 
   request<T>(method: string, params: Record<string, unknown>): Promise<T> {
+    if (this.probeId !== null) return Promise.reject(new Error('rust sidecar awaiting recovery'))
     const child = this.ensureStarted()
     const id = this.nextId++
     this.options.logger?.debug(`rust sidecar request: ${method}#${id}`)
@@ -184,6 +199,7 @@ export class RustSidecarClient {
       const timer = setTimeout(() => {
         this.pending.delete(id)
         rejectPromise(new Error(`rust sidecar timeout for ${method}`))
+        if (this.options.recoverOnTimeout && this.probeId === null) this.probe(child)
       }, this.options.timeoutMs ?? DEFAULT_TIMEOUT_MS)
       this.pending.set(id, {
         method,
@@ -199,6 +215,22 @@ export class RustSidecarClient {
         rejectPromise(error instanceof Error ? error : new Error(String(error)))
       }
     })
+  }
+
+  // The domain sidecar reads and flushes one line at a time. A single probe
+  // behind the outstanding batch tells us when its queue has drained. Never
+  // replay a request or keep adding probes to a stalled process.
+  private probe(child: ChildProcessWithoutNullStreams): void {
+    const id = this.nextId++
+    this.probeId = id
+    this.options.logger?.warn('rust sidecar timeout, using local plans until recovery')
+    try {
+      child.stdin.write(
+        JSON.stringify({ jsonrpc: '2.0', id, method: 'system.ping', params: {} }) + '\n'
+      )
+    } catch {
+      void this.close()
+    }
   }
 
   close(): Promise<void> {
@@ -222,7 +254,7 @@ export class RustSidecarClient {
     }
     let child: ChildProcessWithoutNullStreams
     try {
-      child = spawn(executable, [], {
+      child = spawn(executable, this.options.mode ? [this.options.mode] : [], {
         env: sidecarEnv(this.options.dataDir),
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true
@@ -236,8 +268,8 @@ export class RustSidecarClient {
     if (child.pid) this.stopped = new Promise((resolve) => child.once('exit', () => resolve()))
     this.reader = createInterface({ input: child.stdout })
     this.reader.on('line', (line) => this.handleLine(line))
-    child.stderr.on('data', (chunk: Buffer | string) => {
-      this.options.logger?.debug('rust sidecar stderr', String(chunk).trim())
+    child.stderr.on('data', () => {
+      this.options.logger?.debug('rust sidecar wrote to stderr')
     })
     child.once('error', (error) => this.handleExit(error))
     child.stdin.once('error', (error) => {
@@ -261,6 +293,19 @@ export class RustSidecarClient {
     if (!response || response.jsonrpc !== '2.0') return
     const id = response.id
     if (typeof id !== 'number' && typeof id !== 'string') return
+    if (id === this.probeId) {
+      // A well-formed method-not-found reply is also proof of life for older binaries.
+      const live = response.result === 'pong' && !('error' in response)
+      const legacy =
+        response.error?.code === -32601 &&
+        typeof response.error.message === 'string' &&
+        !('result' in response)
+      if (live || legacy) {
+        this.probeId = null
+        this.options.logger?.debug('rust sidecar ready after timeout')
+      }
+      return
+    }
     const pending = this.pending.get(id)
     if (!pending) return
     this.pending.delete(id)
@@ -269,7 +314,7 @@ export class RustSidecarClient {
       const code = typeof response.error.code === 'number' ? response.error.code : -32603
       const message =
         typeof response.error.message === 'string' ? response.error.message : 'rust sidecar error'
-      pending.reject(new Error(`${message} (${code})`))
+      pending.reject(Object.assign(new Error(`${message} (${code})`), { code }))
     } else {
       pending.resolve(response.result)
     }
@@ -285,6 +330,7 @@ export class RustSidecarClient {
   }
 
   private rejectPending(error: Error): void {
+    this.probeId = null
     for (const pending of this.pending.values()) {
       clearTimeout(pending.timer)
       pending.reject(error)

@@ -1,0 +1,32 @@
+.contactReference {
+  display: grid;
+  gap: 5px;
+  width: 100%;
+}
+.contactReference .methodLabel {
+  margin-top: 4px;
+}
+.contactReference dl {
+  margin: 0;
+  font: 12px/1.6 var(--mono);
+}
+.contactReference dl div {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+.contactReference dd {
+  color: var(--fg-secondary);
+  margin: 0;
+}
+.contactReference[data-pc='true'] .contactPlatforms,
+.traceDetail .contactCheck .contactWarning {
+  color: var(--trace-waiting, #88570a);
+}
+.traceDetail .contactCheck p {
+  font-size: 12px;
+  color: var(--fg);
+}
+.traceDetail .contactCheck button {
+  color: var(--command);
+}

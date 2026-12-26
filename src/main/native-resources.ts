@@ -28,17 +28,20 @@ export function clearNativeResources(): void {
 
 /** Handles the scheme for a session. Call once per session at startup. */
 export function installNativeResourceProtocol(ses: Session): void {
-  ses.protocol.handle(SCHEME, (request) => {
-    const token = safeToken(request.url)
-    const entry = token ? registry.get(token) : undefined
-    if (!entry) return new Response('native resource not found', { status: 404 })
-    return net.fetch(pathToFileURL(entry.path).toString())
-  })
+  ses.protocol.handle(SCHEME, (request) => readNativeResource(request.url))
+}
+
+export async function readNativeResource(url: string, signal?: AbortSignal): Promise<Response> {
+  const token = safeToken(url)
+  const entry = token ? registry.get(token) : undefined
+  if (!entry) return new Response('native resource not found', { status: 404 })
+  return net.fetch(pathToFileURL(entry.path).toString(), { signal })
 }
 
 function safeToken(url: string): string | null {
   try {
-    const host = new URL(url).host
+    const { host, protocol } = new URL(url)
+    if (protocol !== SCHEME + ':') return null
     return /^[0-9a-f]{32}$/.test(host) ? host : null
   } catch {
     return null

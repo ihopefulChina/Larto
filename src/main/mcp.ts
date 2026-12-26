@@ -5,34 +5,68 @@
  * Endpoint: http://127.0.0.1:<port>/mcp   (health: /health)
  * Rust owns the HTTP listener when available. Both paths use the same stateless tool handlers.
  */
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
-import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
+import {
+  createServer,
+  request,
+  type IncomingMessage,
+  type Server,
+  type ServerResponse
+} from 'node:http'
 import { z } from 'zod'
 import { app } from 'electron'
 import { APP_NAME } from '@shared/constants'
 import { MAX_URL_LENGTH } from '@shared/settings'
-import { DEVICES, ZOOM_LEVELS } from '@shared/devices'
+import { inspectAddress } from '@shared/url'
+import { ZOOM_LEVELS } from '@shared/devices'
 import type { JsapiLogEntry, ShellCommand } from '@shared/ipc'
+import { JSAPI_LOG_BATCH, JSAPI_LOG_LIMIT, jsapiLogEntry } from '@shared/jsapi'
+import { filterNetwork, NETWORK_LIMIT, networkFilters } from '@shared/network'
+import type { RustSidecarClient } from './rust-sidecar'
 import { ThemeModeSchema } from './settings-schema'
 import type { AccountService } from './account'
+import { withoutCredentialIds } from './account-work'
 import { devToolsDock } from './devtools-dock'
 import { guestManager, type ConsoleEntry } from './guest'
 import type { SettingsStore } from './store'
 import { createLogger } from './logger'
 import { startMcpSidecar, type McpSidecar } from './mcp-sidecar'
 import { getMainWindow } from './window'
+import { storageAccess } from './web-storage'
+import { captureWorkspace } from './workspace-capture'
 
 const log = createLogger('mcp')
 
+const text = (value: unknown) => ({
+  content: [
+    {
+      type: 'text' as const,
+      text: typeof value === 'string' ? value : JSON.stringify(value, null, 2)
+    }
+  ]
+})
+
+// Keep the projection live. Saving or reverting a custom screen can change
+// both the order and the valid ids without restarting the MCP listener.
+function listDevices() {
+  return text(
+    guestManager.deviceProfiles.map(({ device: d }) => ({
+      id: d.id,
+      name: d.name,
+      width: d.width,
+      height: d.height,
+      dpr: d.dpr,
+      platform: d.platform
+    }))
+  )
+}
+
 export interface McpDeps {
+  planClient?: Pick<RustSidecarClient, 'request'>
   sidecarPath?: string | null
   settings: SettingsStore
   account: AccountService
   sendCommand: (cmd: ShellCommand) => void
 }
-
-const JSAPI_LOG_LIMIT = 300
 
 export class McpService {
   private server: Server | null = null
@@ -49,6 +83,16 @@ export class McpService {
 
   constructor(private readonly deps: McpDeps) {}
 
+  // A port edit can replace the listener while a previous start is still
+  // resolving. Only readers of the diagnostics need to wait for this queue.
+  async settledStatus() {
+    for (;;) {
+      const pending = this.lifecycleQueue
+      await pending
+      if (pending === this.lifecycleQueue) return this.status()
+    }
+  }
+
   status() {
     return {
       running: !!(this.native || this.server),
@@ -61,37 +105,90 @@ export class McpService {
   async verifyRustListener(expectedUrl: string): Promise<boolean> {
     const child = this.native
     if (!child || !this.url) return false
-    const id = 'smoke-get-state'
-    const response = await fetch(this.url, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        accept: 'application/json, text/event-stream'
-      },
-      body: JSON.stringify({
-        jsonrpc: '2.0',
-        id,
-        method: 'tools/call',
-        params: { name: 'get_state' }
-      }),
-      signal: AbortSignal.timeout(5000),
-      redirect: 'error'
+    const stateId = 'smoke-get-state'
+    const devicesId = 'smoke-list-devices'
+    // The first fetch can spend over a second initializing under Rosetta.
+    // Use the existing HTTP module for this loopback-only, no-redirect probe.
+    const url = this.url
+    const signal = AbortSignal.timeout(5000)
+    const body = await new Promise<string>((resolve, reject) => {
+      const fail = (error: Error) => reject(signal.aborted ? signal.reason : error)
+      const req = request(url, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream'
+        },
+        agent: false,
+        signal
+      })
+      req.once('error', fail)
+      req.once('response', (res) => {
+        if (res.statusCode !== 200 || !res.headers['content-type']?.includes('text/event-stream')) {
+          res.destroy()
+          return resolve('')
+        }
+        let text = ''
+        res.setEncoding('utf8')
+        res.on('data', (part) => {
+          text += part
+        })
+        res.once('error', fail)
+        res.once('end', () => resolve(text))
+      })
+      req.end(
+        JSON.stringify([
+          { jsonrpc: '2.0', id: stateId, method: 'tools/call', params: { name: 'get_state' } },
+          {
+            jsonrpc: '2.0',
+            id: devicesId,
+            method: 'tools/call',
+            params: { name: 'list_devices', arguments: {} }
+          }
+        ])
+      )
     })
-    if (!response.ok || !response.headers.get('content-type')?.includes('text/event-stream'))
+    // Rust may finish the two independent reads in either order.
+    const replies = body
+      .split(/\r?\n/)
+      .filter((line) => line.startsWith('data:'))
+      .map((line) => JSON.parse(line.slice(5)))
+    if (
+      this.native !== child ||
+      replies.length !== 2 ||
+      replies.some(
+        (reply) => reply.jsonrpc !== '2.0' || !reply.result || reply.result.isError || reply.error
+      )
+    )
       return false
-    const data = (await response.text()).split(/\r?\n/).find((line) => line.startsWith('data:'))
-    if (!data || this.native !== child) return false
-    const reply = JSON.parse(data.slice(5))
-    if (reply.id !== id || !reply.result || reply.result.isError) return false
-    const state = JSON.parse(reply.result.content[0].text)
+    const devices = replies.find((reply) => reply.id === devicesId)?.result
+    if (devices?.content?.[0]?.text !== listDevices().content[0]!.text) return false
+    const snapshot = replies.find((reply) => reply.id === stateId)?.result?.content?.[0]?.text
+    if (typeof snapshot !== 'string') return false
+    const state = JSON.parse(snapshot)
     return (
       state.guest.attached === true && state.guest.url === expectedUrl && state.mcp.url === this.url
     )
   }
 
-  recordJsapi(entry: JsapiLogEntry): void {
-    this.jsapiLog.push(entry)
-    if (this.jsapiLog.length > JSAPI_LOG_LIMIT) this.jsapiLog.shift()
+  private logRevision = 0
+
+  get jsapiLogRevision() {
+    return this.logRevision
+  }
+
+  clearJsapiLog(): number {
+    this.jsapiLog.length = 0
+    return ++this.logRevision
+  }
+
+  recordJsapi(entry: JsapiLogEntry | JsapiLogEntry[], revision: number): void {
+    if (revision !== this.logRevision) return
+    const rows = Array.isArray(entry) ? entry : [entry]
+    if (rows.length > JSAPI_LOG_BATCH) return
+    this.jsapiLog.push(...rows.map(jsapiLogEntry))
+    const extra = this.jsapiLog.length - JSAPI_LOG_LIMIT
+    if (extra > 0) this.jsapiLog.splice(0, extra)
   }
 
   start(): Promise<void> {
@@ -117,6 +214,8 @@ export class McpService {
           const child = startMcpSidecar(this.deps.sidecarPath, port, app.getVersion(), {
             current,
             guest: () => guestManager.state,
+            state: () => this.readState(),
+            devices: listDevices,
             tools: () => this.createServer(),
             exited: () => {
               if (this.native !== child) return
@@ -285,7 +384,16 @@ export class McpService {
       return
     }
     try {
-      const mcp = this.createServer()
+      const generation = this.lifecycleGeneration
+      const [{ StreamableHTTPServerTransport }, mcp] = await Promise.all([
+        import('@modelcontextprotocol/sdk/server/streamableHttp.js'),
+        this.createServer()
+      ])
+      // Loading the fallback transport can span a port change or shutdown.
+      if (res.destroyed || generation !== this.lifecycleGeneration || this.shuttingDown) {
+        if (!res.destroyed) res.writeHead(503).end()
+        return
+      }
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined })
       res.on('close', () => {
         void transport.close()
@@ -306,19 +414,37 @@ export class McpService {
     }
   }
 
-  private createServer(): McpServer {
-    const server = new McpServer({ name: APP_NAME.toLowerCase(), version: app.getVersion() })
-    const text = (value: unknown) => ({
-      content: [
-        {
-          type: 'text' as const,
-          text: typeof value === 'string' ? value : JSON.stringify(value, null, 2)
-        }
-      ]
+  private readState() {
+    const s = this.deps.settings.get()
+    const state = this.deps.account.getState()
+    return text({
+      guest: guestManager.state,
+      devtools: devToolsDock.state,
+      zoom: s.autoFit ? this.deps.settings.displayZoom : s.zoom,
+      theme: s.theme,
+      showDevTools: s.showDevTools,
+      env: s.env,
+      account:
+        'account' in state
+          ? { ...state, account: withoutCredentialIds(state.account) }
+          : state.status === 'signingIn'
+            ? { status: state.status }
+            : state,
+      version: app.getVersion(),
+      mcp: this.status()
     })
-    const requireGuest = () => {
+  }
+
+  // Plain state and device reads use the same snapshots on both paths.
+  // Import the SDK for other tool calls or TypeScript fallback requests.
+  private async createServer() {
+    const { McpServer } = await import('@modelcontextprotocol/sdk/server/mcp.js')
+    const server = new McpServer({ name: APP_NAME.toLowerCase(), version: app.getVersion() })
+    const requireGuest = (recover = false) => {
       const c = guestManager.contents
       if (!c) throw new Error('simulator webview is not attached yet')
+      if (guestManager.pageLost && !recover)
+        throw new Error('page renderer exited. Use reload or navigate to open a page.')
       return c
     }
 
@@ -329,20 +455,7 @@ export class McpService {
         description:
           'Current URL, title, device, zoom, theme, DevTools visibility, account and MCP info.'
       },
-      async () => {
-        const s = this.deps.settings.get()
-        return text({
-          guest: guestManager.state,
-          devtools: devToolsDock.state,
-          zoom: s.zoom,
-          theme: s.theme,
-          showDevTools: s.showDevTools,
-          env: s.env,
-          account: this.deps.account.getState(),
-          version: app.getVersion(),
-          mcp: this.status()
-        })
-      }
+      async () => this.readState()
     )
 
     server.registerTool(
@@ -350,15 +463,27 @@ export class McpService {
       {
         title: 'Navigate',
         description: 'Load a URL in the simulator (also records it in the address bar history).',
-        inputSchema: { url: z.string().url() }
+        inputSchema: {
+          // Keep the published URI schema. Normalize local addresses and
+          // unwrap opdev links before the SDK accepts a custom scheme as-is.
+          url: z
+            .string()
+            .overwrite((raw) => {
+              const result = inspectAddress(raw)
+              return 'url' in result ? result.url : ''
+            })
+            .url()
+        }
       },
       async ({ url }) => {
         if (url.length > MAX_URL_LENGTH) throw new Error('URL exceeds the address bar limit')
-        const contents = requireGuest()
-        if (!guestManager.state.attached)
+        const contents = requireGuest(true)
+        if (!guestManager.canNavigate)
           throw new Error('simulator is still loading its startup page')
-        this.deps.settings.pushHistory(url)
-        await contents.loadURL(url)
+        const since = this.deps.settings.historyRevision
+        await guestManager.navigate(contents, url, () =>
+          this.deps.settings.updateHistory(url, since)
+        )
         return text({ ok: true, url })
       }
     )
@@ -384,7 +509,7 @@ export class McpService {
       'reload',
       { title: 'Reload page', description: 'Reload the current page in the simulator.' },
       async () => {
-        await guestManager.reloadPage(requireGuest())
+        await guestManager.reloadPage(requireGuest(true))
         return text({ ok: true })
       }
     )
@@ -395,17 +520,7 @@ export class McpService {
         title: 'List devices',
         description: 'Device presets available in the simulator, with their ids.'
       },
-      async () =>
-        text(
-          guestManager.deviceProfiles.map(({ device: d }) => ({
-            id: d.id,
-            name: d.name,
-            width: d.width,
-            height: d.height,
-            dpr: d.dpr,
-            platform: d.platform
-          }))
-        )
+      async () => listDevices()
     )
 
     server.registerTool(
@@ -413,9 +528,11 @@ export class McpService {
       {
         title: 'Set device',
         description: 'Switch the simulated device (reloads the page with the matching user agent).',
-        inputSchema: { deviceId: z.enum(DEVICES.map((d) => d.id) as [string, ...string[]]) }
+        inputSchema: { deviceId: z.string() }
       },
       async ({ deviceId }) => {
+        if (!guestManager.deviceProfiles.some((p) => p.device.id === deviceId))
+          throw new Error('unknown device. Choose an id returned by list_devices')
         if (!guestManager.state.attached)
           throw new Error('simulator is not ready for a device switch')
         const requestId = `mcp-device-${++this.deviceRequestSequence}`
@@ -429,12 +546,17 @@ export class McpService {
           })
         }
         this.pendingDeviceRequest = { deviceId, requestId }
+        const id = requireGuest().id
         const applied = guestManager.waitForDeviceApplied(deviceId, requestId)
-        this.deps.sendCommand({ type: 'setDevice', deviceId, requestId })
+        guestManager.deviceSwitch(id, requestId, 'begin')
+        let ok = false
         try {
+          this.deps.sendCommand({ type: 'setDevice', deviceId, requestId })
           await applied
+          ok = true
           return text({ ok: true, deviceId })
         } finally {
+          guestManager.deviceSwitch(id, requestId, ok ? 'applied' : 'failed')
           if (this.pendingDeviceRequest?.requestId === requestId) this.pendingDeviceRequest = null
         }
       }
@@ -477,6 +599,7 @@ export class McpService {
       },
       async ({ show }) => {
         this.deps.settings.patch({ showDevTools: show ?? !this.deps.settings.get().showDevTools })
+        if (show) this.deps.sendCommand({ type: 'selectDevTools' })
         return text({ ok: true })
       }
     )
@@ -488,7 +611,7 @@ export class McpService {
         description: 'Clear all site data of the simulator session and reload.'
       },
       async () => {
-        await guestManager.clearCache(requireGuest().id)
+        await guestManager.clearCache(requireGuest().id, 'all')
         return text({ ok: true })
       }
     )
@@ -498,13 +621,23 @@ export class McpService {
       {
         title: 'Screenshot',
         description:
-          'Capture a PNG of the page viewport (default), of the Larto shell window (toolbar + simulator frame), or of the docked DevTools panel.',
-        inputSchema: { target: z.enum(['page', 'window', 'devtools']).optional() }
+          'Capture a PNG of the page viewport (default), shell window without native DevTools, DevTools alone, or workspace including the visible docked DevTools. A detached inspector is a separate window.',
+        inputSchema: { target: z.enum(['page', 'window', 'devtools', 'workspace']).optional() }
       },
       async ({ target }) => {
+        let dock: Electron.Rectangle | null = null
         const capture = async (): Promise<Electron.NativeImage | null> => {
           if (target === 'devtools') return devToolsDock.capture()
-          if (target === 'window') return (await getMainWindow()?.webContents.capturePage()) ?? null
+          if (target === 'workspace') {
+            const win = getMainWindow()
+            const frame = win && (await captureWorkspace(win, this.deps.planClient))
+            dock = frame?.dock?.rect ?? null
+            return frame?.image ?? null
+          }
+          if (target === 'window')
+            return storageAccess.captureWindow(
+              async () => (await getMainWindow()?.webContents.capturePage()) ?? null
+            )
           return requireGuest().capturePage()
         }
         // A freshly shown surface can briefly report "not available for capture"; retry a few frames.
@@ -520,6 +653,7 @@ export class McpService {
         }
         if (!image || image.isEmpty()) throw new Error(`${target ?? 'page'} is not available`)
         return {
+          ...(target === 'workspace' && { _meta: { 'larto/dock': dock } }),
           content: [
             {
               type: 'image' as const,
@@ -649,6 +783,53 @@ export class McpService {
       async ({ limit }) => text(this.jsapiLog.slice(-(limit ?? 100)))
     )
 
+    server.registerTool(
+      'network_log',
+      {
+        title: 'Inspect page requests',
+        description:
+          'Recent HTTP(S) requests from the simulator, newest first. Returns request IDs, origins, timing and failures without paths, query strings, headers or bodies. Slow means at least 1000 ms. Filters apply before the limit.',
+        inputSchema: {
+          filter: z.enum(networkFilters).optional(),
+          limit: z.number().int().positive().max(NETWORK_LIMIT).optional()
+        }
+      },
+      async ({ filter, limit }) => {
+        const report = await guestManager.network.read(this.deps.planClient)
+        const rows = filterNetwork(report.rows, filter ?? 'all').slice(0, limit ?? 50)
+        return text(
+          rows.map(
+            ({
+              id,
+              startMs,
+              origin,
+              method,
+              type,
+              status,
+              error,
+              cached,
+              durationMs,
+              slow,
+              state,
+              issue
+            }) => ({
+              id,
+              startMs,
+              origin,
+              method,
+              type,
+              status,
+              error,
+              cached,
+              durationMs,
+              slow,
+              state,
+              issue
+            })
+          )
+        )
+      }
+    )
     return server
   }
 }

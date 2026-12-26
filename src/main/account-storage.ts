@@ -1,10 +1,11 @@
 import { lstatSync, readFileSync } from 'node:fs'
 import { safeStorage } from 'electron'
 import { z } from 'zod'
-import type { AccountInfo } from '@shared/account'
+import type { AccountInfo, AccountRestoreIssue, AccountSaveIssue } from '@shared/account'
 import type { FeishuEnv } from '@shared/settings'
 import type { AdoptCookieSpec, Secrets } from './account'
 import { RustProfileFile } from './rust-sidecar'
+import { consistentIdentity, restoredTenants } from './passport'
 import { writeProfileJson } from './store'
 import { createLogger } from './logger'
 import { summarizeErrorForLog } from './log-summary'
@@ -21,18 +22,20 @@ const TenantSchema = z.strictObject({
   userId: z.string(),
   credentialId: z.string().default('')
 })
-const AccountSchema = z.strictObject({
-  env: z.enum(['feishu', 'lark']),
-  user: z.strictObject({
-    id: z.string(),
-    name: z.string(),
-    displayName: z.string().default(''),
-    avatar: z.string().default(''),
-    loginCredentialId: z.string().default('')
-  }),
-  tenant: TenantSchema,
-  tenantList: z.array(TenantSchema).default([])
-})
+const AccountSchema = z
+  .strictObject({
+    env: z.enum(['feishu', 'lark']),
+    user: z.strictObject({
+      id: z.string(),
+      name: z.string(),
+      displayName: z.string().default(''),
+      avatar: z.string().default(''),
+      loginCredentialId: z.string().default('')
+    }),
+    tenant: TenantSchema,
+    tenantList: z.array(TenantSchema).default([])
+  })
+  .refine(consistentIdentity)
 const encrypted = z.base64().min(1)
 const PersistedSchema = z.strictObject({
   version: z.literal(1),
@@ -104,30 +107,38 @@ export class AccountStorage extends RustProfileFile {
       }
     }
     try {
-      if (!lstatSync(this.file).isFile()) return null
+      if (!lstatSync(this.file).isFile()) return undefined
       return readable.parse(JSON.parse(readFileSync(this.file, 'utf8')))
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT')
-        log.warn('unreadable account record', summarizeErrorForLog(err))
-      return null
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null
+      log.warn('unreadable account record', summarizeErrorForLog(err))
+      return undefined
     }
   }
 
   /** Called only after Electron is ready and the OS storage backend has been selected. */
-  restore(env: FeishuEnv): { account: AccountInfo; secrets: Secrets } | null {
+  restore(
+    env: FeishuEnv,
+    report?: (issue: AccountRestoreIssue | 'cleanup') => void
+  ): { account: AccountInfo; secrets: Secrets } | null {
     const record = this.read()
+    if (record === undefined) report?.('unreadable')
     if (!record || record.env !== env) return null
     if (!hasSecureAccountStorage()) {
       log.warn('secure credential storage unavailable; discarding persisted session')
-      this.clearBestEffort()
+      const cleared = this.clearBestEffort()
+      report?.(cleared ? 'unprotected' : 'cleanup')
       return null
     }
     try {
       const session = decrypt(record.sessionEnc)
       const sessionList = decrypt(record.sessionListEnc).split('_').filter(Boolean)
-      if (!session) return null
+      if (!session) {
+        report?.('locked')
+        return null
+      }
       return {
-        account: record.account,
+        account: { ...record.account, tenantList: restoredTenants(record.account) },
         secrets: { session, sessionList, extra: parseExtra(record.extraEnc) }
       }
     } catch (err) {
@@ -136,18 +147,21 @@ export class AccountStorage extends RustProfileFile {
         'could not decrypt stored session; signed out for this session',
         summarizeErrorForLog(err)
       )
+      report?.('locked')
       return null
     }
   }
 
-  save(account: AccountInfo, secrets: Secrets): void {
+  save(account: AccountInfo, secrets: Secrets): AccountSaveIssue | undefined {
+    // A bad profile is not a keyring failure. Reject it before any write,
+    // including the clearing write made when credentials cannot be protected.
+    if (!AccountSchema.safeParse(account).success) throw new Error('inconsistent account metadata')
     if (!hasSecureAccountStorage()) {
       if (!this.warnedMemoryOnly) {
         this.warnedMemoryOnly = true
         log.warn('secure credential storage unavailable; keeping session in memory only')
       }
-      this.clearBestEffort()
-      return
+      return this.clearBestEffort() ? 'memoryOnly' : 'stale'
     }
     let contents: string
     try {
@@ -165,21 +179,28 @@ export class AccountStorage extends RustProfileFile {
         'could not protect account session; keeping session in memory only',
         summarizeErrorForLog(err)
       )
-      this.clearBestEffort()
-      return
+      return this.clearBestEffort() ? 'memoryOnly' : 'stale'
     }
-    if (!this.commit(contents)) writeProfileJson(this.file, contents)
+    try {
+      if (!this.commit(contents)) writeProfileJson(this.file, contents)
+    } catch (cause) {
+      throw Object.assign(new Error('could not write account record', { cause }), {
+        code: 'ACCOUNT_WRITE_FAILED'
+      })
+    }
   }
 
   clear(): void {
     if (!this.commit(clearedContents, true)) writeProfileJson(this.file, clearedContents)
   }
 
-  private clearBestEffort(): void {
+  private clearBestEffort(): boolean {
     try {
       this.clear()
+      return true
     } catch (err) {
       log.warn('could not clear persisted account session', summarizeErrorForLog(err))
+      return false
     }
   }
 }

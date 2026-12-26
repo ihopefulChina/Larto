@@ -3,9 +3,172 @@ import type { SVGProps } from 'react'
 type P = SVGProps<SVGSVGElement>
 const base = { viewBox: '0 0 24 24', xmlns: 'http://www.w3.org/2000/svg' }
 
+export const UndockIcon = (p: P) => (
+  <svg
+    {...base}
+    {...p}
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.7"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+  >
+    <path d="M10 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5M12 12l9-9m-7 0h7v7" />
+  </svg>
+)
+
+export const DockIcon = (p: P) => (
+  <svg {...base} {...p} fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round">
+    <rect x="2.5" y="4" width="19" height="16" rx="2" />
+    <path d="M13.5 4v16" />
+    <path fill="currentColor" stroke="none" opacity=".32" d="M14 5h6.5v14H14z" />
+  </svg>
+)
+
+export const TerminalIcon = (p: P) => (
+  <svg
+    {...base}
+    {...p}
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.7"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+  >
+    <rect x="2.5" y="4" width="19" height="16" rx="2.5" />
+    <path d="m6.5 9 3 3-3 3M13 15h4" />
+  </svg>
+)
+
+export const ApiIcon = (p: P) => (
+  <svg
+    {...base}
+    {...p}
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.7"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+  >
+    <path d="M4 5h12m-3-3 3 3-3 3M20 19H8l3-3m-3 3 3 3M5 12h14" />
+    <circle cx="4" cy="12" r="2" />
+    <circle cx="20" cy="12" r="2" />
+  </svg>
+)
+
+export const SearchIcon = (p: P) => (
+  <svg {...base} {...p} fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+    <circle cx="10.5" cy="10.5" r="7.25" fill="none" />
+    <path d="m16 16 5 5" />
+  </svg>
+)
+
+export const FolderIcon = (p: P) => (
+  <svg {...base} stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" {...p}>
+    <path
+      fill="none"
+      d="M2 6a2 2 0 0 1 2-2h5l2.5 3H20a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6Zm0 4h20"
+    />
+  </svg>
+)
+
+export const FillAddressIcon = (p: P) => (
+  <svg
+    {...base}
+    {...p}
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.8"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+  >
+    <path d="M19 19 5 5m0 12V5h12" />
+  </svg>
+)
+
+export const StarIcon = (p: P) => (
+  <svg {...base} fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" {...p}>
+    <path d="m12 2 3 6.5 7 1-5 5 1.2 7L12 18l-6.2 3.5 1.2-7-5-5 7-1Z" />
+  </svg>
+)
+
+export const ScanIcon = (p: P) => (
+  <svg
+    {...base}
+    {...p}
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.8"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+  >
+    <path d="M3 8V5q0-2 2-2h3m8 0h3q2 0 2 2v3M3 16v3q0 2 2 2h3m8 0h3q2 0 2-2v-3M2 12h20" />
+    <path d="M8 7v1.5M12 7v1.5M16 7v1.5M8 15.5V17M12 15.5V17M16 15.5V17" />
+  </svg>
+)
+
+export const SiteIcon = (p: P) => (
+  <svg {...base} {...p} fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+    <path d="M3 7h3m6 0h9M3 17h9m6 0h3" />
+    <circle cx="9" cy="7" r="3" />
+    <circle cx="15" cy="17" r="3" />
+  </svg>
+)
+
+export const CameraIcon = (p: P) => (
+  <svg {...base} {...p} fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round">
+    <path d="M4 7h3l2-3h6l2 3h3a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Z" />
+    <circle cx="12" cy="13" r="4" />
+  </svg>
+)
+
+export const BackgroundIcon = (p: P) => (
+  <svg {...base} {...p} fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round">
+    <path d="M7 15H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v2" />
+    <rect x="9" y="9" width="12" height="12" rx="2.2" />
+    <path d="M9 13h12" />
+  </svg>
+)
+
+export const RotateDeviceIcon = ({ locked, ...p }: P & { locked: boolean }) => (
+  <svg
+    {...base}
+    {...p}
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.7"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+  >
+    {locked ? (
+      <>
+        <rect x="5" y="10" width="14" height="11" rx="2" />
+        <path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2" />
+      </>
+    ) : (
+      <>
+        <rect x="7" y="4" width="10" height="16" rx="2" transform="rotate(-40 12 12)" />
+        <path d="M13 2a10 10 0 0 1 9 9m-3-2 3 2 1-3M11 22a10 10 0 0 1-9-9m3 2-3-2-1 3" />
+      </>
+    )}
+  </svg>
+)
+
 export const RefreshIcon = (p: P) => (
   <svg {...base} {...p}>
     <path d="M17.65 6.35A7.95 7.95 0 0 0 12 4a8 8 0 1 0 7.75 10h-2.08A6 6 0 1 1 12 6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z" />
+  </svg>
+)
+export const NetworkIcon = (p: P) => (
+  <svg {...base} {...p}>
+    <path
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinejoin="round"
+      strokeLinecap="round"
+      d="M2 12h5l3-9 4 18 3-9h5"
+    />
   </svg>
 )
 export const ChevronDown = (p: P) => (

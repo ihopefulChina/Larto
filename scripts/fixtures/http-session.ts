@@ -4,6 +4,7 @@ import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { app, session } from 'electron'
 import { HttpError, requestJson, setHttpSidecar } from '../../src/main/http'
+import { authNetworkIssue } from '../../src/main/auth-network'
 import { applyProxyToSession } from '../../src/main/proxy'
 import { RustSidecarClient, resolveRustSidecarPath } from '../../src/main/rust-sidecar'
 
@@ -17,6 +18,11 @@ async function probe(): Promise<void> {
   const server = createServer((req, res) => {
     requests.push({ path: req.url, cookie: req.headers.cookie, method: req.method })
     req.resume()
+    if (req.url === '/stall') return
+    if (req.url?.startsWith('/status/')) {
+      res.writeHead(Number(req.url.slice(8))).end('private test response')
+      return
+    }
     if (req.url === '/redirect') {
       res.writeHead(302, { Location: '/never' }).end()
     } else if (req.url === '/unauthorized') {
@@ -64,6 +70,24 @@ async function probe(): Promise<void> {
       { path: '/redirect', cookie: undefined, method: 'GET' },
       { path: origin + '/proxy', cookie: undefined, method: 'PUT' }
     ])
+    await applyProxyToSession(target, { mode: 'none', url: '', bypass: '' })
+    for (const status of [401, 403, 407, 408, 429, 503]) {
+      await assert.rejects(requestJson(origin + '/status/' + status), (err: unknown) => {
+        // Chromium may reject a direct 407 before delivering its HTTP response.
+        if (status === 407 && !(err instanceof HttpError)) return authNetworkIssue(err) === 'proxy'
+        return (
+          err instanceof HttpError &&
+          err.status === status &&
+          authNetworkIssue(err) === (status === 401 ? undefined : status)
+        )
+      })
+    }
+    await assert.rejects(
+      requestJson(origin + '/stall', { timeoutMs: 650 }),
+      (err: unknown) => authNetworkIssue(err) === 'timeout'
+    )
+    assert.equal(requests.filter((r) => r.path === '/stall').length, 1)
+    console.log('auth-network-verified')
   } finally {
     await client?.close()
     server.closeAllConnections()

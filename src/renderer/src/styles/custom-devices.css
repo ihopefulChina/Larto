@@ -1,0 +1,250 @@
+.devicePicker .customEntry {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 34px;
+  color: var(--command);
+  border-top: 1px solid var(--border);
+  margin-top: 4px;
+}
+.devicePicker .customEntry svg,
+.customDevices svg {
+  width: 16px;
+  height: 16px;
+}
+.devicePicker .customEntry:hover,
+.deviceRecords button:hover,
+.deviceLibrary .addDevice:hover {
+  background: var(--bg-hover);
+}
+.devicePicker .menu-item > span:first-child,
+.deviceRecords button span {
+  min-width: 0;
+}
+.devicePicker .deviceLabel,
+.deviceRecords strong {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.customDevices {
+  --accent: var(--command);
+  --accent-hover: var(--command);
+  --accent-press: var(--command);
+}
+:root[data-theme='dark'] .customDevices .btn.primary {
+  color: #122821;
+}
+.customDevices .modal-body {
+  padding: 0;
+  background: var(--bg-elevated);
+}
+.deviceLibrary {
+  display: grid;
+  grid-template-columns: 210px minmax(0, 1fr);
+  font-size: 13px;
+}
+.deviceLibrary aside {
+  padding: 16px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: var(--bg-panel);
+  border-right: 1px solid var(--border);
+}
+.deviceLibrary h3,
+.deviceLibrary aside p {
+  color: var(--fg-secondary);
+  font-size: 12px;
+  line-height: 1.6;
+  margin: 4px 8px;
+}
+.deviceLibrary h3 {
+  display: flex;
+  justify-content: space-between;
+  font-weight: 500;
+  margin-top: 10px;
+}
+.deviceRecords {
+  overflow: auto;
+  max-height: 285px;
+  overscroll-behavior: contain;
+}
+.deviceRecords button,
+.deviceLibrary .addDevice {
+  display: flex;
+  align-items: center;
+  text-align: left;
+  gap: 8px;
+  width: 100%;
+  padding: 9px;
+  border-radius: var(--radius-xs);
+  color: var(--fg);
+}
+.deviceRecords button[aria-pressed='true'],
+.deviceLibrary .addDevice[aria-pressed='true'] {
+  background: var(--command-bg);
+  color: var(--command);
+}
+.deviceRecords button svg {
+  fill: currentColor;
+  flex: none;
+}
+.deviceRecords strong {
+  font-weight: 550;
+  margin-bottom: 4px;
+}
+.deviceRecords small {
+  font-size: 11px;
+  color: var(--fg-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.deviceRecords i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--command);
+  margin-left: auto;
+}
+.deviceLibrary .addDevice {
+  font-weight: 600;
+  color: var(--command);
+  height: 34px;
+}
+.deviceLibrary .addDevice span {
+  font-size: 17px;
+  line-height: 1;
+}
+.deviceLibrary form {
+  min-width: 0;
+  padding: 18px 22px 12px;
+}
+.deviceLibrary fieldset {
+  padding: 0;
+  margin: 0;
+  border: 0;
+  min-width: 0;
+  display: grid;
+  gap: 14px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.deviceLibrary label {
+  display: grid;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 500;
+}
+.deviceLibrary input,
+.deviceLibrary select {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--url-border);
+  background: var(--bg-url);
+  color: var(--fg);
+  height: 33px;
+  padding: 0 9px;
+  border-radius: var(--radius-xs);
+  font-size: 13px;
+  font-weight: 400;
+}
+.deviceLibrary input:focus,
+.deviceLibrary select:focus {
+  outline: 1px solid var(--command);
+  border-color: var(--command);
+}
+.deviceMeasures {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+.deviceMeasures label > span {
+  position: relative;
+}
+.deviceMeasures input {
+  padding-right: 29px;
+  font-variant-numeric: tabular-nums;
+}
+.deviceMeasures input::-webkit-inner-spin-button {
+  appearance: none;
+}
+.deviceMeasures span span {
+  pointer-events: none;
+  position: absolute;
+  right: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--fg-secondary);
+}
+.customPreview {
+  display: flex;
+  align-items: center;
+  background: var(--bg-panel);
+  padding: 10px 14px;
+  border-radius: var(--radius-sm);
+  gap: 16px;
+}
+.previewFrame {
+  height: 80px;
+  width: 76px;
+  display: grid;
+  place-items: center;
+}
+.previewFrame > div {
+  overflow: hidden;
+  position: relative;
+  border: 2px solid var(--command);
+  border-radius: 6px;
+  background: var(--command-bg);
+}
+.previewFrame span {
+  display: block;
+  min-height: 4px;
+  background: var(--command);
+  opacity: 0.55;
+}
+.previewFrame i {
+  position: absolute;
+  width: 36%;
+  bottom: 3px;
+  left: 32%;
+  height: 2px;
+  background: var(--command);
+  border-radius: 3px;
+}
+.customPreview small {
+  display: block;
+  font-size: 12px;
+  color: var(--fg-secondary);
+}
+.customPreview strong {
+  display: block;
+  font-size: 20px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  margin: 4px 0;
+}
+.deviceMessage {
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--fg-secondary);
+  min-height: 38px;
+  margin-top: 10px;
+}
+.deviceMessage span,
+.deviceMessage strong,
+.customDevices .removeDevice {
+  color: var(--danger);
+}
+.customDevices .removeDevice svg {
+  fill: currentColor;
+}
+.customDevices .removeDevice {
+  margin-right: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}

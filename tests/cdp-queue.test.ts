@@ -59,3 +59,18 @@ describe('createLatestWinsQueue', () => {
     expect(ran).toEqual([1, 3])
   })
 })
+
+it('orders dock changes between writes without dropping the dock or blocking recovery', async () => {
+  const queue = createLatestWinsQueue()
+  const ran: string[] = []
+  const stale = queue.enqueue(async () => ran.push('old'))
+  const dock = queue.ordered(async () => {
+    ran.push('dock')
+    throw new Error('closed')
+  })
+  const current = queue.enqueue(async () => ran.push('current'))
+  await expect(stale).resolves.toBeUndefined()
+  await expect(dock).rejects.toThrow('closed')
+  await current
+  expect(ran).toEqual(['dock', 'current'])
+})

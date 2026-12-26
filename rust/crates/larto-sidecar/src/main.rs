@@ -23,10 +23,11 @@ fn main() {
     }
     // Only the trusted host selects the profile. Individual RPC calls cannot supply paths.
     let profile = std::env::var_os("LARTO_SIDECAR_DATA_DIR").map(std::path::PathBuf::from);
-    let handle = if mode.as_deref() == Some("--account") {
-        larto_sidecar::handle_account_line_in
-    } else {
-        larto_sidecar::handle_line_in
+    let handle = match mode.as_deref() {
+        Some("--account") => larto_sidecar::handle_account_line_in,
+        Some("--preview-check") => larto_sidecar::handle_preview_line_in,
+        Some("--saved-files") => larto_sidecar::handle_saved_files_line_in,
+        _ => larto_sidecar::handle_line_in,
     };
     let stdin = io::stdin();
     let mut stdout = io::BufWriter::new(io::stdout().lock());

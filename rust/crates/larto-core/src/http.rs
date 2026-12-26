@@ -5,6 +5,44 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
+fn passport_origin(env: FeishuEnv) -> &'static str {
+    match env {
+        FeishuEnv::Feishu => "https://passport.feishu.cn",
+        FeishuEnv::Lark => "https://passport.larksuite.com",
+    }
+}
+
+fn open_origin(env: FeishuEnv) -> &'static str {
+    match env {
+        FeishuEnv::Feishu => "https://open.feishu.cn",
+        FeishuEnv::Lark => "https://open.larksuite.com",
+    }
+}
+
+/// The passport UI follows the selected language. The success page follows
+/// the brand independently. No live navigation or account input is required.
+pub fn login_routes() -> Value {
+    let brand = |env, success_lang: &str| {
+        let success = format!(
+            "{}/miniprogram/api/v4/opdev_ide/pages/success.html?lang={success_lang}",
+            open_origin(env)
+        );
+        let login = |lang: &str| {
+            let query = url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("app_id", "7")
+                .append_pair("redirect_uri", &success)
+                .append_pair("lang", lang)
+                .finish();
+            format!("{}/accounts/page/login?{query}", passport_origin(env))
+        };
+        json!({"zh-CN": login("zh-CN"), "en-US": login("en-US")})
+    };
+    json!({
+        "feishu": brand(FeishuEnv::Feishu, "zh-CN"),
+        "lark": brand(FeishuEnv::Lark, "en-US")
+    })
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct HttpInput {
@@ -90,10 +128,7 @@ pub fn prepare(input: HttpInput) -> Result<Request, &'static str> {
             ("X-Terminal-Type", "2".into()),
             ("Accept-Language", lang.into()),
         ]);
-        let base = match passport.env {
-            FeishuEnv::Feishu => "https://passport.feishu.cn",
-            FeishuEnv::Lark => "https://passport.larksuite.com",
-        };
+        let base = passport_origin(passport.env);
         let (method, path, body) = match passport.operation {
             PassportOperation::User => (Method::Get, "/accounts/web/user?app_id=7", None),
             PassportOperation::Switch => (Method::Post, "/accounts/web/switch", None),
@@ -155,10 +190,7 @@ enum Action {
 }
 
 pub fn prepare_openapi(input: OpenApiInput) -> Result<Request, &'static str> {
-    let base = match input.env {
-        FeishuEnv::Feishu => "https://open.feishu.cn",
-        FeishuEnv::Lark => "https://open.larksuite.com",
-    };
+    let base = open_origin(input.env);
     let access = |app_id: String, scope_list: Vec<String>| {
         json!({
             "app_id": app_id,

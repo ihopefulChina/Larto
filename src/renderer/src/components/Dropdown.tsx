@@ -8,6 +8,7 @@ interface DropdownProps {
   placement?: 'bottom' | 'top'
   children: (close: () => void) => ReactNode
   className?: string
+  dialogLabel?: string
 }
 
 /** Minimal click-outside dropdown used for history, device, zoom and account menus. */
@@ -16,7 +17,8 @@ export function Dropdown({
   align = 'left',
   placement = 'bottom',
   children,
-  className
+  className,
+  dialogLabel
 }: DropdownProps) {
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
@@ -24,10 +26,9 @@ export function Dropdown({
   useCoversDevTools(open, menuRef)
 
   const closeAndRestoreFocus = () => {
+    // Do this before the action can open a modal and move focus into it.
+    ref.current?.querySelector<HTMLButtonElement>(':scope > button')?.focus({ preventScroll: true })
     setOpen(false)
-    requestAnimationFrame(() =>
-      ref.current?.querySelector<HTMLButtonElement>(':scope > button')?.focus()
-    )
   }
 
   useEffect(() => {
@@ -37,11 +38,14 @@ export function Dropdown({
     const items = () => [
       ...(menuRef.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? [])
     ]
-    const onDown = (e: MouseEvent) => {
+    const onDown = (e: MouseEvent | FocusEvent) => {
       if (!ref.current?.contains(e.target as Node)) setOpen(false)
     }
     const onKey = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229 || e.defaultPrevented) return
+      if (e.target instanceof HTMLInputElement && (e.key === 'Home' || e.key === 'End')) return
       if (e.key === 'Escape') {
+        e.preventDefault()
         closeAndRestoreFocus()
         return
       }
@@ -59,10 +63,12 @@ export function Dropdown({
       list[next]?.focus()
     }
     window.addEventListener('mousedown', onDown)
+    window.addEventListener('focusin', onDown)
     window.addEventListener('keydown', onKey)
     return () => {
       popoverShield(false)
       window.removeEventListener('mousedown', onDown)
+      window.removeEventListener('focusin', onDown)
       window.removeEventListener('keydown', onKey)
     }
   }, [open])
@@ -74,7 +80,12 @@ export function Dropdown({
     >
       {trigger(open, () => setOpen((v) => !v))}
       {open && (
-        <div ref={menuRef} className={`menu ${align}`} role="menu">
+        <div
+          ref={menuRef}
+          className={`menu ${align}`}
+          role={dialogLabel ? 'dialog' : 'menu'}
+          aria-label={dialogLabel}
+        >
           {children(closeAndRestoreFocus)}
         </div>
       )}

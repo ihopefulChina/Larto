@@ -5,8 +5,12 @@
 import { networkInterfaces } from 'node:os'
 import { clipboard } from 'electron'
 import { translate } from '@shared/i18n'
+import { matchesAuthNetworkCode } from '@shared/jsapi-diagnostics'
+import { locationPayload } from '@shared/location'
 import { requiresRealAuth } from '@shared/mock-rules'
-import { JSAPI_ERROR, jsapiFail, okMsg, type JsapiConfigParams } from '@shared/jsapi'
+import type { SimulatorSystemInfo } from '@shared/jsapi'
+import { LEGACY_MOCK_DEVICE_ID } from '@shared/jsapi-mocks'
+import { authAppIdKey, JSAPI_ERROR, jsapiFail, okMsg, type JsapiConfigParams } from '@shared/jsapi'
 import type { JsapiBackendRequest, JsapiBackendResponse } from '@shared/ipc'
 import type { ResolvedLanguage } from '@shared/settings'
 import type { AccountService } from './account'
@@ -21,6 +25,7 @@ import {
 } from './openapi'
 import { consentBroker } from './consent'
 import { HttpError } from './http'
+import { authNetworkIssue } from './auth-network'
 import { createLogger } from './logger'
 import { summarizeErrorForLog } from './log-summary'
 import { SessionExpiredError } from './passport'
@@ -31,7 +36,12 @@ export interface JsapiBackendDeps {
   account: AccountService
   settings: SettingsStore
   getLang: () => ResolvedLanguage
-  requestGuestPermission: (permission: 'clipboard-read' | 'clipboard-write') => Promise<boolean>
+  getSystemInfo: () => SimulatorSystemInfo
+  isCurrentDocument: () => boolean
+  getGuestOrigin?: () => string | undefined
+  requestGuestPermission: (
+    permission: 'clipboard-read' | 'clipboard-write'
+  ) => Promise<(() => boolean) | null>
 }
 
 const ok = (method: string, data: Record<string, unknown> = {}): JsapiBackendResponse => ({
@@ -42,6 +52,19 @@ const fail = (method: string, code: number, message: string): JsapiBackendRespon
   ok: false,
   data: jsapiFail(method, code, message)
 })
+
+export function authNetworkFailure(
+  method: string,
+  code: number,
+  message: string,
+  cause: unknown
+): JsapiBackendResponse {
+  const result = fail(method, code, message)
+  const issue = authNetworkIssue(cause)
+  if (issue !== undefined && matchesAuthNetworkCode(code, issue, method === 'config'))
+    result.authNetwork = issue
+  return result
+}
 
 export function mapJsapiCaughtError(err: unknown): {
   code: number
@@ -55,9 +78,10 @@ export function mapJsapiCaughtError(err: unknown): {
       sessionExpired: true
     }
   }
+  const value = (err as { code?: unknown } | null)?.code
   const code =
-    typeof (err as { code?: unknown }).code === 'number'
-      ? (err as { code: number }).code
+    typeof value === 'number' && Number.isSafeInteger(value) && value !== 0
+      ? value
       : JSAPI_ERROR.NETWORK
   return {
     code,
@@ -66,13 +90,18 @@ export function mapJsapiCaughtError(err: unknown): {
   }
 }
 
-export function getLanIp(): string | null {
+export function getLanAddresses(): string[] {
+  const addresses = new Set<string>()
   for (const infos of Object.values(networkInterfaces())) {
     for (const info of infos ?? []) {
-      if (info.family === 'IPv4' && !info.internal) return info.address
+      if (info.family === 'IPv4' && !info.internal) addresses.add(info.address)
     }
   }
-  return null
+  return [...addresses]
+}
+
+export function getLanIp(): string | null {
+  return getLanAddresses()[0] ?? null
 }
 
 export async function handleJsapiBackend(
@@ -80,6 +109,19 @@ export async function handleJsapiBackend(
   req: JsapiBackendRequest
 ): Promise<JsapiBackendResponse> {
   const { method, params, url } = req
+  const refused = (
+    reason: 'cancelled' | 'superseded' | 'timeout' | 'refused' | 'closed'
+  ): JsapiBackendResponse => ({
+    ...fail(
+      method,
+      JSAPI_ERROR.ACCESS_REFUSED,
+      translate(deps.getLang(), `consent.${reason === 'closed' ? 'cancelled' : reason}`)
+    ),
+    authStop: reason
+  })
+  const auth = requiresRealAuth(method)
+  // A request queued by the previous page must never inherit the new page's session.
+  if (auth && !deps.isCurrentDocument()) return refused('cancelled')
   const withSession = (): OpenApiSession | null => {
     const cookie = deps.account.getCookie()
     const session = deps.account.getSession()
@@ -87,18 +129,47 @@ export async function handleJsapiBackend(
     return { env: deps.settings.get().env, session, cookie, isCurrent: () => stillCurrent() }
   }
 
-  const s = requiresRealAuth(method) ? withSession() : null
+  const s = auth ? withSession() : null
   const revision = consentBroker.revision
+  const currentAccess = s && method === 'requestAccess' ? consentBroker.beginAccess() : undefined
+  const cancelled = () =>
+    refused(
+      currentAccess && !currentAccess() && revision === consentBroker.revision
+        ? 'superseded'
+        : 'cancelled'
+    )
+  const currentPage = () => !!s && deps.isCurrentDocument() && deps.settings.get().env === s.env
   const stillCurrent = () =>
     !!s &&
+    currentPage() &&
     revision === consentBroker.revision &&
-    deps.settings.get().env === s.env &&
+    (currentAccess?.() ?? true) &&
     deps.account.getSession() === s.session &&
     deps.account.getCookie() === s.cookie
-  const cancelled = () =>
-    fail(method, JSAPI_ERROR.ACCESS_REFUSED, translate(deps.getLang(), 'consent.refused'))
+  const refreshExpired = async () => {
+    const state = await deps.account.refresh().catch(() => undefined)
+    // Expiration itself clears credentials. Keep the login error in that case,
+    // but never forward the old error to another page or an active replacement.
+    return (
+      stillCurrent() ||
+      (state?.status === 'expired' &&
+        currentPage() &&
+        !deps.account.getSession() &&
+        !deps.account.getCookie())
+    )
+  }
   try {
     switch (method) {
+      case 'getSystemInfo':
+        return ok(method, { ...deps.getSystemInfo() })
+      case 'device.base.getSystemInfo': {
+        const info = deps.getSystemInfo()
+        return ok(method, {
+          ...info,
+          language: info.language.replace('_', '-'),
+          deviceId: LEGACY_MOCK_DEVICE_ID
+        })
+      }
       case 'config': {
         if (!s) return fail(method, JSAPI_ERROR.NOT_LOGGED_IN, 'invalid session, please login')
         const cfg = params as unknown as JsapiConfigParams
@@ -111,10 +182,10 @@ export async function handleJsapiBackend(
           log.warn('verify failed', summarizeErrorForLog(err))
           const mapped = mapJsapiCaughtError(err)
           if (mapped.sessionExpired) {
-            await deps.account.refresh().catch(() => undefined)
+            if (!(await refreshExpired())) return cancelled()
             return fail(method, mapped.code, mapped.message)
           }
-          return fail(method, JSAPI_ERROR.NETWORK, 'network error')
+          return authNetworkFailure(method, JSAPI_ERROR.NETWORK, 'network error', err)
         }
         if (!stillCurrent()) return cancelled()
         if (result.code === 0) return ok(method)
@@ -126,13 +197,13 @@ export async function handleJsapiBackend(
       }
       case 'requestAuthCode': {
         if (!s) return fail(method, JSAPI_ERROR.NOT_LOGGED_IN, 'invalid session, please login')
-        const appId = String(params['appId'] ?? params['appid'] ?? '')
+        const appId = params[authAppIdKey(method, params)] ?? ''
         const { code } = await requestAuthCode(s, appId, url)
         return stillCurrent() ? ok(method, { code }) : cancelled()
       }
       case 'requestAccess': {
         if (!s) return fail(method, JSAPI_ERROR.NOT_LOGGED_IN, 'invalid session, please login')
-        const appId = String(params['appId'] ?? '')
+        const appId = params[authAppIdKey(method, params)] ?? ''
         const scopeList = Array.isArray(params['scopeList'])
           ? (params['scopeList'] as string[])
           : []
@@ -151,29 +222,37 @@ export async function handleJsapiBackend(
           return fail(method, JSAPI_ERROR.ACCESS_INTERNAL, 'get_auth_info_inner returned no code')
         }
         // Official passport SDK flow: show the AuthzModal, then POST the same params to confirm_inner.
-        const accepted = await consentBroker.ask(res.consent)
-        if (!accepted || !stillCurrent())
-          return fail(
-            method,
-            JSAPI_ERROR.ACCESS_REFUSED,
-            translate(deps.getLang(), 'consent.refused')
-          )
+        const decision = await consentBroker.ask(
+          res.consent,
+          currentAccess,
+          deps.getGuestOrigin?.()
+        )
+        if (decision === 'superseded') return refused(decision)
+        if (!stillCurrent()) return cancelled()
+        if (decision !== 'accepted') return refused(decision)
         const confirmed = await confirmAccess(s, authParams, url)
         return stillCurrent() ? ok(method, confirmed) : cancelled()
       }
       case 'biz.util.copyText':
-      case 'setClipboardData': {
-        if (!(await deps.requestGuestPermission('clipboard-write')))
-          return fail(method, JSAPI_ERROR.USER_CANCEL, 'clipboard permission denied')
-        clipboard.writeText(String(params['text'] ?? params['data'] ?? ''))
-        return ok(method)
-      }
+      case 'setClipboardData':
       case 'biz.util.getClipboardInfo':
       case 'getClipboardData': {
-        if (!(await deps.requestGuestPermission('clipboard-read')))
-          return fail(method, JSAPI_ERROR.USER_CANCEL, 'clipboard permission denied')
-        const text = clipboard.readText()
-        return ok(method, { text, data: text })
+        const read = method === 'getClipboardData' || method === 'biz.util.getClipboardInfo'
+        const denied = () => fail(method, JSAPI_ERROR.USER_CANCEL, 'clipboard permission denied')
+        const current = await deps.requestGuestPermission(
+          read ? 'clipboard-read' : 'clipboard-write'
+        )
+        if (!current?.()) return denied()
+        try {
+          if (read) {
+            const text = await clipboard.readText()
+            return current() ? ok(method, { text, data: text }) : denied()
+          }
+          await clipboard.writeText(String(params['text'] ?? params['data'] ?? ''))
+          return current() ? ok(method) : denied()
+        } catch {
+          return fail(method, JSAPI_ERROR.NETWORK, 'clipboard unavailable')
+        }
       }
       case 'device.connection.getGatewayIP':
       case 'getIp':
@@ -186,21 +265,14 @@ export async function handleJsapiBackend(
       case 'device.geolocation.start':
       case 'getLocation':
       case 'loadLocation': {
-        const loc = deps.settings.get().mockLocation
+        const loc = locationPayload(deps.settings.get(), method)
         if (!loc)
           return fail(
             method,
             JSAPI_ERROR.NOT_SUPPORTED,
             'no mock location configured (Settings → Mock Location)'
           )
-        return ok(method, {
-          latitude: loc.latitude,
-          longitude: loc.longitude,
-          accuracy: 65,
-          time: Date.now(),
-          netType: 'wifi',
-          operatorType: 'unknown'
-        })
+        return ok(method, loc)
       }
       case 'device.geolocation.stop':
         return ok(method)
@@ -210,11 +282,13 @@ export async function handleJsapiBackend(
   } catch (err) {
     if (s && !stillCurrent()) return cancelled()
     const mapped = mapJsapiCaughtError(err)
-    if (mapped.sessionExpired) await deps.account.refresh().catch(() => undefined)
+    if (mapped.sessionExpired && !(await refreshExpired())) return cancelled()
     log.warn(`jsapi ${method} failed`, {
       ...summarizeErrorForLog(err),
       resultCode: mapped.code
     })
+    if (auth && !mapped.sessionExpired)
+      return authNetworkFailure(method, mapped.code, mapped.message, err)
     return fail(method, mapped.code, mapped.message)
   }
 }

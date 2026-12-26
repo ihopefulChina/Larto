@@ -11,6 +11,8 @@ export const IDE_RESIZER_W = 10
 export const SIMULATOR_COLUMN_PAD_W = 32
 export const PC_SIMULATOR_COLUMN_DEFAULT_W = 500
 
+export type SplitPointer = 'down' | 'move' | 'up' | 'cancel'
+
 export interface IdeSplitLayout {
   enabled: boolean
   panelLeft: number
@@ -18,6 +20,8 @@ export interface IdeSplitLayout {
   panelTop: number
   panelBottom: number
   columnWidth: number
+  /** Last rendered automatic zoom for MCP, never used to size the sash. */
+  fit?: { deviceId: string; zoom: number }
   /** A shell popover or modal covers this strip; keep the native view off it. */
   covered: boolean
 }
@@ -35,7 +39,7 @@ export function autoSimulatorColumnWidth(
 
 export function clampSimulatorColumnWidth(width: number, panelWidth: number): number {
   const wanted = Math.round(width)
-  const maxLeft = panelWidth - IDE_RESIZER_W - DEVTOOLS_COLUMN_MIN_W
+  const maxLeft = Math.floor(panelWidth) - IDE_RESIZER_W - DEVTOOLS_COLUMN_MIN_W
   if (!Number.isFinite(panelWidth) || panelWidth <= 0 || maxLeft < SIMULATOR_COLUMN_MIN_W) {
     return SIMULATOR_COLUMN_MIN_W
   }
@@ -50,6 +54,8 @@ export function sameIdeSplitLayout(a: IdeSplitLayout, b: IdeSplitLayout): boolea
     a.panelTop === b.panelTop &&
     a.panelBottom === b.panelBottom &&
     a.columnWidth === b.columnWidth &&
+    a.fit?.deviceId === b.fit?.deviceId &&
+    a.fit?.zoom === b.fit?.zoom &&
     a.covered === b.covered
   )
 }

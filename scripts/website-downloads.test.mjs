@@ -82,3 +82,97 @@ test('detects Darwin and keeps ambiguous or unsupported architectures on the cho
   assert.equal((await offlineDownload('Windows', 'x86', '32', 'Win64')).href, '#downloads')
   assert.equal((await offlineDownload('Linux', 'arm', '')).href, '#downloads')
 })
+
+async function macRecommendation({
+  platform = 'MacIntel',
+  userAgent = '',
+  architecture,
+  query = '?download=mac-arm64',
+  release
+} = {}) {
+  const primary = {},
+    note = {},
+    groups = ['arm64', 'x64'].map((arch) => ({
+      dataset: { macArch: arch },
+      classList: {
+        toggle(key, on) {
+          if (key === 'is-recommended') this.selected = on
+        }
+      }
+    }))
+  runInNewContext(script, {
+    location: { search: query },
+    navigator: {
+      platform,
+      userAgent,
+      ...(architecture
+        ? {
+            userAgentData: {
+              platform,
+              getHighEntropyValues: async () => ({ platform, architecture, bitness: '64' })
+            }
+          }
+        : {})
+    },
+    fetch: async () => ({ ok: !!release, json: async () => release }),
+    document: {
+      querySelector: (selector) => ({ href: links.get(selector.match(/"([^"]+)"/)?.[1]) }),
+      querySelectorAll: (selector) =>
+        ({
+          '[data-primary-download]': [primary],
+          '[data-platform-note]': [note],
+          '[data-mac-arch]': groups
+        })[selector] ?? []
+    }
+  })
+  await new Promise((resolve) => setImmediate(resolve))
+  return {
+    primary,
+    note: note.textContent,
+    highlighted: groups.filter((g) => g.classList.selected).map((g) => g.dataset.macArch)
+  }
+}
+
+test('the desktop Apple Silicon link survives missing or conflicting browser architecture and release refresh', async () => {
+  const version = JSON.parse(readFileSync(new URL('../package.json', import.meta.url))).version
+  const release = {
+    tag_name: 'v' + version,
+    assets: ['arm64', 'x64'].map((arch) => ({
+      name: 'Larto-' + version + '-mac-' + arch + '.dmg',
+      browser_download_url: links.get('mac-' + arch + '-dmg')
+    }))
+  }
+  for (const options of [
+    {},
+    { architecture: 'x86' },
+    { architecture: 'arm', release },
+    { architecture: 'x86', release }
+  ]) {
+    const result = await macRecommendation(options)
+    assert.equal(result.primary.href, links.get('mac-arm64-dmg'))
+    assert.match(result.note, /Apple Silicon/)
+    assert.deepEqual(result.highlighted, ['arm64'])
+  }
+  for (const arch of ['Apple Silicon', 'Intel'])
+    for (const format of ['DMG', 'ZIP']) {
+      assert.ok(html.includes('aria-label="下载 macOS ' + arch + ' ' + format + '"'))
+    }
+})
+
+test('the Mac suggestion never overrides Windows, mobile devices or an ordinary Mac visit', async () => {
+  assert.equal(
+    (await macRecommendation({ platform: 'Win32', architecture: 'x86' })).primary.href,
+    links.get('windows-x64-setup')
+  )
+  assert.equal((await macRecommendation({ userAgent: 'iPhone' })).primary.href, '#downloads')
+  assert.equal((await macRecommendation({ query: '' })).primary.href, '#downloads')
+  for (const query of [
+    '',
+    '?download=https://example.invalid/',
+    '?download=mac-arm64&download=mac-x64'
+  ]) {
+    const result = await macRecommendation({ query, architecture: 'x86' })
+    assert.equal(result.primary.href, links.get('mac-x64-dmg'))
+    assert.deepEqual(result.highlighted, ['x64'])
+  }
+})

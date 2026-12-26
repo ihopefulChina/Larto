@@ -3,7 +3,7 @@
 use super::{params_object, required_string, storage, DispatchError};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{fs, io, path::Path};
+use std::{borrow::Cow, collections::HashSet, fs, io, path::Path};
 
 const FILE: &str = "account.json";
 
@@ -49,11 +49,12 @@ struct Account {
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Record {
+    #[serde(default)]
     version: u8,
     env: Option<String>,
     session_enc: Option<String>,
     session_list_enc: Option<String>,
-    extra_enc: Option<String>,
+    extra_enc: Option<Value>,
     account: Option<Account>,
 }
 
@@ -77,23 +78,71 @@ fn encoded(value: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'/'))
 }
 
-fn valid(contents: &str, allow_cleared: bool) -> bool {
-    let Ok(record) = serde_json::from_str::<Record>(contents) else {
+// Preserve the order and login flag of the first eligible row, just like
+// the live tenant picker. A bound identity alone never grants a login.
+fn restore_tenants(account: &Account, info: &mut Value) -> bool {
+    if account.tenant_list.is_empty() {
         return false;
-    };
+    }
+    let mut seen = HashSet::new();
+    let mut rows = Vec::new();
+    let current = account.user.id.as_str();
+    for (index, row) in account.tenant_list.iter().enumerate() {
+        let id = row.user_id.as_str();
+        if id == current {
+            if seen.insert(id) {
+                rows.push(info["tenant"].clone());
+            }
+            continue;
+        }
+        let brand = row.brand.as_str();
+        let allowed = brand.is_empty()
+            || matches!(
+                (account.env.as_str(), brand),
+                ("feishu", "feishu" | "feishu-pre" | "feishu-boe")
+                    | ("lark", "lark" | "lark-pre" | "lark-boe")
+            );
+        if allowed && !id.is_empty() && seen.insert(id) {
+            rows.push(info["tenantList"][index].clone());
+        }
+    }
+    if !rows.is_empty() && !seen.contains(current) {
+        rows.insert(0, info["tenant"].clone());
+    }
+    if info["tenantList"].as_array() == Some(&rows) {
+        return false;
+    }
+    info["tenantList"] = Value::Array(rows);
+    true
+}
+
+// Never rewrite a file on read or return malformed optional cookie bytes to the host.
+fn checked(contents: &str, reading: bool) -> Option<Cow<'_, str>> {
+    let record = serde_json::from_str::<Record>(contents).ok()?;
     // Serde also accepts positional arrays for a struct. The Electron v1 schema
     // requires named objects at every level; never replace a usable record with one
     // the host will reject. Parsing Record above also rejects duplicate fields.
-    let Ok(Value::Object(fields)) = serde_json::from_str::<Value>(contents) else {
-        return false;
+    let Value::Object(mut fields) = serde_json::from_str::<Value>(contents).ok()? else {
+        return None;
     };
-    if record.version != 1 {
-        return false;
+    let legacy = reading && !fields.contains_key("version") && record.account.is_some();
+    if record.version != 1 && !legacy {
+        return None;
     }
-    match (record.env.as_deref(), record.account) {
+    let damaged_extra = record
+        .extra_enc
+        .as_ref()
+        .is_some_and(|data| !data.as_str().is_some_and(encoded));
+    let valid = match (record.env.as_deref(), record.account.as_ref()) {
         (Some(env @ ("feishu" | "lark")), Some(account)) => {
             let info = &fields["account"];
             account.env == env
+                && account.user.id == account.tenant.user_id
+                && !matches!(
+                    (env, account.tenant.brand.as_str()),
+                    ("feishu", "lark" | "lark-pre" | "lark-boe")
+                        | ("lark", "feishu" | "feishu-pre" | "feishu-boe")
+                )
                 && info["user"].is_object()
                 && info["tenant"].is_object()
                 && info["tenantList"]
@@ -101,16 +150,36 @@ fn valid(contents: &str, allow_cleared: bool) -> bool {
                     .is_none_or(|list| list.iter().all(Value::is_object))
                 && record.session_enc.as_deref().is_some_and(encoded)
                 && record.session_list_enc.as_deref().is_some_and(encoded)
-                && record.extra_enc.as_deref().is_none_or(encoded)
+                && (reading || !damaged_extra)
         }
         (None, None) => {
-            allow_cleared
+            reading
+                && ["account", "env", "sessionEnc", "sessionListEnc"]
+                    .iter()
+                    .all(|key| fields.contains_key(*key))
                 && record.session_enc.is_none()
                 && record.session_list_enc.is_none()
                 && record.extra_enc.is_none()
         }
         _ => false,
+    };
+    if !valid {
+        return None;
     }
+    let tenants_changed = reading
+        && record.account.as_ref().is_some_and(|account| {
+            fields
+                .get_mut("account")
+                .is_some_and(|info| restore_tenants(account, info))
+        });
+    if !legacy && !damaged_extra && !tenants_changed {
+        return Some(Cow::Borrowed(contents));
+    }
+    fields.insert("version".into(), json!(1));
+    if damaged_extra {
+        fields.insert("extraEnc".into(), Value::Null);
+    }
+    Some(Cow::Owned(Value::Object(fields).to_string()))
 }
 
 pub(super) fn dispatch(
@@ -139,15 +208,19 @@ pub(super) fn dispatch(
                 _ => {}
             }
             let contents = storage::load(dir, FILE).map_err(storage::storage_error)?;
-            // Never reflect arbitrary files or a malformed/legacy plaintext field onto the pipe.
-            if contents.as_deref().is_some_and(|s| !valid(s, true)) {
-                return Err(storage::storage_error(io::ErrorKind::InvalidData.into()));
-            }
-            return Ok(json!({ "contents": contents }));
+            // Never reflect arbitrary files or a plaintext field onto the pipe.
+            let result = contents
+                .as_deref()
+                .map(|s| {
+                    checked(s, true)
+                        .ok_or_else(|| storage::storage_error(io::ErrorKind::InvalidData.into()))
+                })
+                .transpose()?;
+            return Ok(json!({ "contents": result }));
         }
         "account.save" if params.len() == 1 => {
             let contents = required_string(params, "contents")?;
-            if !valid(contents, false) {
+            if checked(contents, false).is_none() {
                 return Err(invalid());
             }
             storage::save(dir, FILE, contents)

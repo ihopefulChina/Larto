@@ -81,6 +81,15 @@ function probe(dir: string) {
     const restored = store.restore('feishu')
     assert(restored, 'could not decrypt the previous process storage probe')
     assert.equal(fingerprint(restored.secrets), readFileSync(digest, 'utf8'))
+    // Also read the previous on-disk layout through the same storage instance.
+    // Only random storage markers are decrypted, no account is installed.
+    const legacy = JSON.parse(readFileSync(file, 'utf8'))
+    delete legacy.version
+    const bytes = JSON.stringify(legacy)
+    writeFileSync(file, bytes)
+    assert.equal(fingerprint(store.restore('feishu')?.secrets), readFileSync(digest, 'utf8'))
+    store.checkTransport()
+    assert.equal(readFileSync(file, 'utf8'), bytes)
     store.clear()
     store.checkTransport()
     assert.equal(new AccountStorage(dir, null).restore('feishu'), null)

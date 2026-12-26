@@ -7,6 +7,7 @@ import {
   deviceHasIsland,
   deviceMenuGroup,
   findDevice,
+  fitDeviceZoom,
   guestViewport,
   statusBarInset,
   cssViewportFromVisualBox,
@@ -86,6 +87,13 @@ describe('devices', () => {
   it('maps a visually scaled PC/mobile box back to the CSS viewport', () => {
     expect(zoomScale(75)).toBe(0.75)
     expect(zoomScale(999)).toBe(1)
+    expect(zoomScale(0)).toBe(1)
+    expect(zoomScale(90)).toBe(0.9)
+    expect(zoomScale(38)).toBe(0.38)
+    expect(cssViewportFromVisualBox({ width: 576, height: 360 }, 90)).toEqual({
+      width: 640,
+      height: 400
+    })
     expect(cssViewportFromVisualBox({ width: 450, height: 600 }, 75)).toEqual({
       width: 600,
       height: 800
@@ -94,6 +102,23 @@ describe('devices', () => {
       width: 600,
       height: 800
     })
+  })
+  it('fits the complete frame on either axis, preferring the existing stops', () => {
+    const fit = (width: number, height: number, deviceId = 'ipad-pro') =>
+      fitDeviceZoom({ deviceId, width, height })
+    expect(fit(410, 530)).toBe(38)
+    expect(fit(410, 800)).toBe(40)
+    expect(fit(512, 683)).toBe(50)
+    expect(fit(511, 683)).toBe(49)
+    expect(fit(512, 682)).toBe(49)
+    expect(fit(410, 670, 'iphone-13')).toBe(75)
+    expect(fit(1600, 1600)).toBe(100)
+    for (const size of [0, 1, -1, 0.5, NaN, Infinity, 2 ** 32]) {
+      expect(fit(size, 670)).toBeNull()
+      expect(fit(410, size)).toBeNull()
+    }
+    expect(fit(410, 670, 'pc-mac')).toBeNull()
+    expect(fit(410, 670, 'missing')).toBeNull()
   })
   it('models the default iPhone 17 Pro screen and safe-area viewport', () => {
     const device = findDevice(DEFAULT_DEVICE_ID)
@@ -163,9 +188,9 @@ describe('jsapi', () => {
   it('formats errMsg like the client', () => {
     expect(okMsg('getSystemInfo')).toBe('getSystemInfo:ok')
     expect(failMsg('getSystemInfo')).toBe('getSystemInfo:fail')
-    const err = jsapiFail('foo', JSAPI_ERROR.NOT_HANDLER, 'not handler api foo')
+    const err = jsapiFail('foo', JSAPI_ERROR.NOT_SUPPORTED, 'not handler api foo')
     expect(err.errMsg).toBe('foo:fail')
-    expect(err.errorCode).toBe(JSAPI_ERROR.NOT_HANDLER)
+    expect(err.errorCode).toBe(1001)
     expect(err.errCode).toBe(err.errorCode)
     expect(err.errString).toBe(err.errorMessage)
   })

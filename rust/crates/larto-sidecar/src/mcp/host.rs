@@ -64,14 +64,18 @@ async fn write(stdout: &mut tokio::io::Stdout, message: Value) -> io::Result<()>
     stdout.flush().await
 }
 
-pub(super) async fn run(port: u16, mut calls: mpsc::Receiver<Call>) -> io::Result<()> {
+pub(super) async fn run(
+    port: u16,
+    mut calls: mpsc::Receiver<Call>,
+    catalog: &Value,
+) -> io::Result<()> {
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     let mut stdout = tokio::io::stdout();
     let mut pending = HashMap::<u64, oneshot::Sender<Reply>>::new();
     let mut sequence = 0_u64;
     write(
         &mut stdout,
-        json!({"jsonrpc":"2.0","method":"mcp.ready","params":{"port":port}}),
+        json!({"jsonrpc":"2.0","method":"mcp.ready","params":{"port":port,"catalog":catalog}}),
     )
     .await?;
     loop {

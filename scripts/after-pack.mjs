@@ -11,11 +11,15 @@
 // hook with `codesign --force`, replacing the ad-hoc signature, so the hook simply steps aside.
 import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
+import { verifyPackagedResources } from './verify-packaged-resources.mjs'
 
 export async function afterPack(context) {
-  if (context.electronPlatformName !== 'darwin') return
-  if (process.env.CSC_LINK || process.env.CSC_NAME) return
-  const appPath = join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`)
+  const mac = context.electronPlatformName === 'darwin'
+  const appPath = mac
+    ? join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`)
+    : context.appOutDir
+  verifyPackagedResources(appPath, context.electronPlatformName)
+  if (!mac || process.env.CSC_LINK || process.env.CSC_NAME) return
   execFileSync('codesign', ['--force', '--deep', '--sign', '-', appPath], { stdio: 'inherit' })
   execFileSync('codesign', ['--verify', '--deep', '--strict', appPath], { stdio: 'inherit' })
   console.log(`  • ad-hoc signed ${appPath} (no signing identity configured)`)

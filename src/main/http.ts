@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util'
 import { app, session } from 'electron'
+import { isAuthStringList } from '@shared/jsapi'
 import { APP_NAME, OPEN_PLATFORM_APP_ID } from '@shared/constants'
 import type { FeishuEnv, ResolvedLanguage } from '@shared/settings'
 import { createLogger } from './logger'
@@ -17,8 +18,8 @@ export function setHttpSidecar(client?: Planner): void {
 
 type OpenApiAction =
   | { operation: 'config'; appId: string; timestamp: string | number; jsApiList: string[] }
-  | { operation: 'requestAuthCode'; appId: string }
-  | { operation: 'requestAccess' | 'confirmAccess'; appId: string; scopeList: string[] }
+  | { operation: 'requestAuthCode'; appId: unknown }
+  | { operation: 'requestAccess' | 'confirmAccess'; appId: unknown; scopeList: string[] }
   | { operation: 'pushPcPreview'; appId?: string }
 
 // Guest-supplied JSAPI values are not guaranteed to match their TypeScript types.
@@ -26,17 +27,15 @@ type OpenApiAction =
 function canPlan(action: OpenApiAction): boolean {
   if (action.operation === 'pushPcPreview' && action.appId === undefined) return true
   if (typeof action.appId !== 'string') return false
-  const strings = (list: unknown) =>
-    Array.isArray(list) && list.every((item) => typeof item === 'string')
   switch (action.operation) {
     case 'config':
       return (
         (typeof action.timestamp === 'string' || Number.isFinite(action.timestamp)) &&
-        strings(action.jsApiList)
+        isAuthStringList(action.jsApiList)
       )
     case 'requestAccess':
     case 'confirmAccess':
-      return strings(action.scopeList)
+      return isAuthStringList(action.scopeList)
     default:
       return true
   }

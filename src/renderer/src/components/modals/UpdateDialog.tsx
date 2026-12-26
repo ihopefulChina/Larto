@@ -1,13 +1,11 @@
 import { useMemo, type MouseEvent, type ReactNode } from 'react'
-import { APP_NAME, GITHUB_URL } from '@shared/constants'
+import { APP_NAME, manualDownload } from '@shared/constants'
 import type { I18nKey } from '@shared/i18n'
 import { invoke } from '@/lib/bridge'
 import { isMarkup, sanitizeReleaseNotes } from '@/lib/release-notes'
 import { useApp, useT } from '@/store/app'
 import iconUrl from '@/assets/icon.png'
 import { Modal } from '../Modal'
-
-const RELEASES_URL = `${GITHUB_URL}/releases/latest`
 
 /**
  * Sparkle-style update window: app icon, headline, one-line status, release notes, then
@@ -19,7 +17,19 @@ export function UpdateDialog() {
   const update = useApp((s) => s.update)
   const info = useApp((s) => s.info)
   const autoCheck = useApp((s) => s.settings.autoCheckUpdates)
-  const close = () => useApp.getState().openModal(null)
+  const close = () => {
+    const app = useApp.getState()
+    if (app.modal === 'update') app.openModal(null)
+  }
+  const { page, macPackage } = manualDownload(
+    info,
+    update.status === 'available' ? update.info.version : undefined
+  )
+  const openRelease = () => {
+    void invoke('app:openExternal', page).then(close, () =>
+      useApp.getState().showToast(t('app.browserError'))
+    )
+  }
   const app = info?.name ?? APP_NAME
   const vars = (extra: Record<string, string> = {}) => ({
     app,
@@ -28,6 +38,8 @@ export function UpdateDialog() {
   })
   const msg = (key: I18nKey, values: Record<string, string>) =>
     Object.entries(values).reduce((s, [k, v]) => s.replaceAll(`{${k}}`, v), t(key))
+
+  const macHint = macPackage ? ' ' + msg('update.macPackage', { name: macPackage }) : ''
 
   let title: string
   let hint: string
@@ -58,17 +70,13 @@ export function UpdateDialog() {
     case 'unsupported': {
       title = t('update.unsupported')
       const hintKey = `update.unsupported.${update.reason}` as I18nKey
-      hint = msg(hintKey, vars({ cur: update.currentVersion }))
+      hint = msg(hintKey, vars({ cur: update.currentVersion })) + macHint
       right = (
         <>
           <button className="btn" onClick={close}>
             {t('common.close')}
           </button>
-          <button
-            className="btn primary"
-            onClick={() => void invoke('app:openExternal', RELEASES_URL).then(close)}
-            autoFocus
-          >
+          <button className="btn primary" onClick={openRelease} autoFocus>
             {t('update.openReleases')}
           </button>
         </>
@@ -84,6 +92,7 @@ export function UpdateDialog() {
         manual ? 'update.available.manual.hint' : 'update.available.hint',
         vars({ new: update.info.version })
       )
+      if (manual) hint += macHint
       body = (
         <>
           <ReleaseNotes notes={update.info.releaseNotes} label={t('update.releaseNotes')} />
@@ -111,11 +120,7 @@ export function UpdateDialog() {
           <button className="btn" onClick={close}>
             {t('update.later')}
           </button>
-          <button
-            className="btn primary"
-            onClick={() => void invoke('app:openExternal', RELEASES_URL).then(close)}
-            autoFocus
-          >
+          <button className="btn primary" onClick={openRelease} autoFocus>
             {t('update.openReleases')}
           </button>
         </>
@@ -164,18 +169,32 @@ export function UpdateDialog() {
       break
     case 'error':
       title = t('update.error')
-      hint = t('update.error.hint')
+      if (update.reason === 'proxy') {
+        hint = t('update.proxyUnavailable')
+        right = (
+          <>
+            <button className="btn" onClick={close}>
+              {t('common.close')}
+            </button>
+            <button
+              className="btn primary"
+              onClick={() => useApp.getState().openModal('settings', 'network')}
+              autoFocus
+            >
+              {t('simulator.networkSettings')}
+            </button>
+          </>
+        )
+        break
+      }
+      hint = t('update.error.hint') + macHint
       body = <p className="updateError">{update.message}</p>
       right = (
         <>
           <button className="btn" onClick={close}>
             {t('common.close')}
           </button>
-          <button
-            className="btn primary"
-            onClick={() => void invoke('app:openExternal', RELEASES_URL).then(close)}
-            autoFocus
-          >
+          <button className="btn primary" onClick={openRelease} autoFocus>
             {t('update.openReleases')}
           </button>
         </>

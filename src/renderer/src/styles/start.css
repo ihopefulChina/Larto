@@ -1,0 +1,136 @@
+.gadget .startNav {
+  justify-content: center;
+  font-weight: 600;
+}
+.webviewContainer:has(> :is(.localStart, .preparingPage)) webview {
+  pointer-events: none;
+}
+.localStart,
+.preparingPage {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  container-type: size;
+  display: flex;
+  overflow: auto;
+  background: var(--sim-bg);
+  color: var(--sim-fg);
+  font-size: 14px;
+  text-align: center;
+  padding: 18px max(16px, var(--screen-side, 0px)) 28px;
+}
+.preparingPage .spinner {
+  display: block;
+  margin: 0 auto 20px;
+}
+.startBody {
+  width: min(100%, 296px);
+  margin: auto;
+  overflow-wrap: anywhere;
+}
+.startArt {
+  display: block;
+  width: min(70%, 170px, 35cqh);
+  color: var(--command);
+  margin: 0 auto 24px;
+}
+.startBody h2 {
+  font-size: 21px;
+  margin: 0;
+  line-height: 1.4;
+  font-weight: 600;
+}
+.startBody p {
+  color: var(--fg-secondary);
+  font-size: 14px;
+  line-height: 1.6;
+  margin: 9px 0 24px;
+  text-wrap: balance;
+}
+.startActions {
+  display: grid;
+  gap: 9px;
+}
+.startActions button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  min-height: 44px;
+  text-align: left;
+  border-radius: 8px;
+  background: var(--bg-toolbar);
+  font-weight: 500;
+}
+.startActions button:hover {
+  background: var(--bg-active);
+}
+.startActions button:first-child {
+  color: #fff;
+  background: #047c50;
+}
+.startActions button:first-child:hover {
+  background: #056b46;
+}
+.startActions button:active {
+  filter: brightness(0.9);
+}
+.startActions svg {
+  width: 18px;
+  height: 18px;
+  flex: none;
+}
+.startActions kbd {
+  flex: none;
+  margin-left: auto;
+  font: 12px var(--font);
+  border: 1px solid color-mix(in srgb, currentColor 30%, transparent);
+  border-radius: 4px;
+  padding: 2px 5px;
+}
+.startBody footer {
+  margin-top: 22px;
+  color: var(--fg-secondary);
+  font-size: 13px;
+  line-height: 1.65;
+}
+.startBody footer button {
+  color: var(--command);
+  font-weight: 600;
+  padding: 4px;
+}
+.startBody footer button:hover {
+  text-decoration: underline;
+}
+@container (height < 420px) {
+  .startArt {
+    display: none;
+  }
+  .startBody p {
+    margin: 5px 0 14px;
+  }
+  .startBody footer {
+    margin-top: 10px;
+  }
+}
+@container (height < 250px) {
+  .startBody p {
+    display: none;
+  }
+  .startBody h2 {
+    font-size: 16px;
+    margin-bottom: 10px;
+  }
+  .startActions button {
+    min-height: 36px;
+    padding-block: 6px;
+  }
+}
+@container (width < 256px) {
+  .startActions kbd {
+    display: none;
+  }
+  .startBody h2 {
+    font-size: 18px;
+  }
+}

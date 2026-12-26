@@ -147,7 +147,7 @@ it('ignores incomplete persisted profile metadata before reading credentials', (
     )
     account.restore()
     expect(storage.decrypt).not.toHaveBeenCalled()
-    expect(account.getState()).toEqual({ status: 'signedOut' })
+    expect(account.getState()).toEqual({ status: 'signedOut', restoreIssue: 'unreadable' })
   } finally {
     rmSync(storage.profile, { recursive: true, force: true })
   }

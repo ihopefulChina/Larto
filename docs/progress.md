@@ -2,6 +2,14 @@
 
 按时间倒序追加。每条写清：做了什么、怎么验证的、结论、遗留。不要写账号/租户/密钥。
 
+## 2026-12-27 — 发布 0.4.0，修复 CI 中 MCP 重启测试的端口复用
+
+- **正式发布**。[v0.4.0](https://github.com/ihopefulChina/Larto/releases/tag/v0.4.0) 指向 `ae73ff0`。[发布工作流](https://github.com/ihopefulChina/Larto/actions/runs/52079754797)已在 Apple Silicon、Intel Mac、Windows x64 和 Linux x64 验证包内启动和辅助进程。确认 GitHub Latest 为正式版，20 项资产的摘要与校验清单、三种更新元数据一致，官网引用的 11 个安装文件和校验清单均返回 HTTP 200。
+- **回归**。发布提交启用和停用 Rust 时各通过 249 项 Electron 端到端检查。两个本地 Mac ZIP 启动、独立 MCP 读取、JSAPI 诊断和截图通过。arm64 包内程序搭配新版、旧版以及停用 Rust 三种配置，均通过多连接查找、旧响应隔离、选中和清空检查。旧版支持未筛选统计，收到新筛选条件时自动回退。
+- **排查与修复**。[首轮 CI](https://github.com/ihopefulChina/Larto/actions/runs/52079689360/job/161033249836) 的快速重启测试逐次申请后立即释放临时端口，Linux 为中间和最终两次启动都分配了 36793。最终端口正常返回 200，测试同时要求同一端口不可访问。已改为拿到三个互异端口后统一释放，保留服务状态与三个地址的全部断言。修复只涉及测试，未移动发布标签。MCP 专项 57 项、格式、类型、构建、两种模式下的全量单元测试及 249 项 Electron 检查通过。原提交[复跑](https://github.com/ihopefulChina/Larto/actions/runs/52080794127)的 Linux、Windows、Apple Silicon 和 Intel Mac 均通过。修复提交的跨平台记录见 [main CI](https://github.com/ihopefulChina/Larto/actions/workflows/ci.yml?query=branch%3Amain)。
+- **npm**。GitHub Actions 通过可信发布上传 [larto-mcp@0.4.0](https://www.npmjs.com/package/larto-mcp/v/0.4.0)。公开 registry 的 `latest`、版本、来源提交与 SHA-512 均与发布提交相符，10 个文件的归档与本地打包逐字节一致。发布后短时间内下载节点仍可能缓存发布前的 404，检查安装时要使用空缓存。
+- **范围**。官网由 [main 的 Pages 工作流](https://github.com/ihopefulChina/Larto/actions/workflows/pages.yml)部署。真实账号和租户、JSAPI 授权、真机与生产 WSS、安装覆盖和升级仍待 UAT。签名边界见版本说明。
+
 ## 2026-12-27 — Larto 与 larto-mcp 0.4.0 发布准备
 
 - **版本与官网**。桌面端和 stdio 桥同步到 0.4.0，更新发布说明、安装指引、安全政策和官网。通过独立测试目录安装打包出的桥，确认 Cursor 使用 `larto-mcp@latest`，离线发现含 `network_log` 的 19 个工具。GitHub [npm 认证预检](https://github.com/ihopefulChina/Larto/actions/runs/52079089278)通过，预检不上传。打包和正式发布以 [v0.4.0 工作流](https://github.com/ihopefulChina/Larto/actions/workflows/release.yml?query=branch%3Av0.4.0)为准。官网等桌面端和 npm 就绪后再由 main 部署。

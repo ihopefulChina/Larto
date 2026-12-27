@@ -95,6 +95,22 @@ async function freePort(): Promise<number> {
   return reserved.port
 }
 
+// Keep all three sockets bound until the OS has assigned distinct ports.
+// Closing each one immediately can give the next listener the same port.
+async function restartPorts(): Promise<[number, number, number]> {
+  const sockets: Server[] = []
+  const reserve = async () => {
+    const { server, port } = await listenOnFreePort()
+    sockets.push(server)
+    return port
+  }
+  try {
+    return [await reserve(), await reserve(), await reserve()]
+  } finally {
+    await Promise.all(sockets.map(close))
+  }
+}
+
 const services: InstanceType<typeof McpService>[] = []
 afterEach(async () => {
   await Promise.all(services.splice(0).map((service) => service.stop()))
@@ -362,9 +378,8 @@ describe.each(modes)('McpService %s', (mode) => {
 
   describe('McpService lifecycle', () => {
     it('serializes rapid restarts and publishes only the newest port', async () => {
-      const initialPort = await freePort()
-      const supersededPort = await freePort()
-      const finalPort = await freePort()
+      const [initialPort, supersededPort, finalPort] = await restartPorts()
+      expect(new Set([initialPort, supersededPort, finalPort]).size).toBe(3)
       const mcp = { enabled: true, port: initialPort }
       const service = create(mcp)
 

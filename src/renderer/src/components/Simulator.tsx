@@ -673,6 +673,7 @@ export function Simulator({
         height: screen.height,
         ['--screen-side' as string]: `${display?.sideInset ?? 0}px`,
         ['--screen-bottom' as string]: `${device.homeIndicator ? SIM_HOME_INDICATOR_HEIGHT : 0}px`,
+        ['--shell-page-zoom' as string]: 1 / Math.min(scale, 1),
         transform: `scale(${scale})`,
         borderRadius: radius
       }

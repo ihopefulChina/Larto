@@ -805,6 +805,7 @@ it('traces ongoing and interrupted calls without attributing previous config to 
   const initial = log.read()
   expect(analyzeJsapi(initial)).toEqual({
     byFilter: { failed: [0], auth: [0], mocked: [], pages: [], events: [] },
+    byCode: { 99991691: [0] },
     configIndex: 0,
     auth: 1,
     failed: 1,
@@ -815,6 +816,7 @@ it('traces ongoing and interrupted calls without attributing previous config to 
   log.finish(pending, true, null)
   expect(analyzeJsapi(log.read())).toEqual({
     byFilter: { failed: [0], auth: [0], mocked: [], pages: [], events: [] },
+    byCode: { 99991691: [0] },
     configIndex: null,
     auth: 1,
     failed: 1,
@@ -864,6 +866,7 @@ it('separates page rules from saved rows, unknown methods and fixed responses wi
   )
   const report = {
     byFilter: { failed: [0, 1, 2, 4, 5, 6], auth: [6], mocked: [0, 1, 3], pages: [], events: [] },
+    byCode: { 1001: [2, 4], 1002: [5], 20047: [6], 99991691: [0, 1] },
     failed: 6,
     mocked: 3,
     auth: 1,

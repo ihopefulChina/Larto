@@ -103,6 +103,8 @@ export interface LocalRuleTrace {
   loading?: true
   /** Only present for a numbered candidate in a committed settings snapshot. */
   ruleRevision?: number
+  /** Local sequence of rule lists supplied by this document, never a settings revision. */
+  pageRuleRevision?: number
   method: string
   pageRule: boolean
   ruleNumber: number

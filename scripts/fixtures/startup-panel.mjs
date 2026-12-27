@@ -22,7 +22,10 @@ const server = createServer((req, res) => {
   res.end(`<!doctype html><meta name="viewport" content="width=device-width"><title>Local</title>
     <style>html{padding-bottom:env(safe-area-inset-bottom)}body{font:16px system-ui;padding:18px}input{padding:8px;max-width:80%;font:inherit}</style>
     <h2>Orders</h2><input id="draft" value="A1027">
+    <button id="confirm" style="position:fixed;bottom:env(safe-area-inset-bottom);left:16px;right:16px;height:44px;background:#008050;color:white">Confirm</button>
     <script>
+      window.taps=[]
+      document.querySelector('#confirm').onclick=e=>taps.push(e.isTrusted)
       window.first=[innerWidth,innerHeight,devicePixelRatio,getComputedStyle(document.documentElement).paddingBottom]
       window.network=new Promise(r=>WebViewJavascriptBridge.callHandler('getNetworkType',{},v=>r(v.networkType||v.netType)))
       console.log('Orders loaded')
@@ -38,7 +41,6 @@ if (!restart)
       theme: 'light',
       language: 'zh-CN',
       autoCheckUpdates: false,
-      autoFit: true,
       mcp: { enabled: false },
       proxy: { mode: 'none', url: '', bypass: '<local>' }
     }),
@@ -95,6 +97,35 @@ async function run() {
   }
   const selected = (tab) => wait('#tab-' + tab + '[aria-selected=true]')
   await wait('.preparingPage')
+  const checkFit = async () => {
+    await until(
+      () =>
+        shell(`(()=>{
+          const canvas=document.querySelector('.simulatorContent')
+          const home=document.querySelector('.homeIndicator')
+          const zoom=document.querySelector('.zoomMenu > button')
+          if (!canvas || !home || !zoom?.dataset.auto) return false
+          const usable=canvas.clientHeight-24
+          return zoom.textContent.trim()===Math.min(100, Math.floor(usable*100/874))+'%' &&
+            canvas.scrollHeight===canvas.clientHeight && canvas.scrollWidth===canvas.clientWidth &&
+            home.getBoundingClientRect().bottom<=canvas.getBoundingClientRect().bottom-11
+        })()`),
+      'default phone and home indicator fit without scrolling'
+    )
+  }
+  await checkFit()
+  const checkAction = async (sel) => {
+    await wait(sel)
+    assert.ok(
+      await shell(`(()=>{
+        const button=${selector(sel)}, page=button.closest('section')
+        const {x,y,width,height}=button.getBoundingClientRect()
+        return height>=40 && page.scrollWidth<=page.clientWidth &&
+          button.contains(document.elementFromPoint(x+width/2,y+height/2))
+      })()`),
+      sel + ' remains readable and clickable on a scaled device'
+    )
+  }
   assert.deepEqual([...imported], [])
   hooks.deregister()
   console.log('startup-imports-verified')
@@ -110,7 +141,7 @@ async function run() {
     )
   const address = () => shell("document.querySelector('.urlbox input').value")
   link('/cancelled?key=private-value')
-  await wait('[data-prepare=cancel]')
+  await checkAction('[data-prepare=cancel]')
   assert.equal(
     await shell("document.querySelector('.preparingPage').outerHTML.includes('private-value')"),
     false
@@ -122,7 +153,7 @@ async function run() {
     await click('.debugStartup button')
     await selected('console')
     resume()
-    await wait('.localStart')
+    await checkAction('.localStart [data-start=address]')
     assert.equal(settings().lastUrl, origin + '/previous')
     assert.deepEqual(hits, [])
     await click('.toolBar-account > button.text')
@@ -173,6 +204,58 @@ async function run() {
   await until(() => native.getVisible(), 'restored inspector')
   assert.equal(inspectors().length, 1)
   assert.equal(inspectors()[0], native)
+  win.setContentSize(1008, 655)
+  await checkFit()
+  assert.deepEqual([settings().autoFit, settings().zoom], [true, 100])
+  // Feed a touch into the outer window. Clicking the DOM button directly
+  // would not check hit testing through the scaled guest or its safe area.
+  const [u, v] = await page(`(()=>{
+    const r=document.querySelector('#confirm').getBoundingClientRect()
+    return [(r.left+r.width/4)/innerWidth,(r.top+r.height/2)/innerHeight]
+  })()`)
+  const point = await shell(`(()=>{
+    const view=document.querySelector('webview'), r=view.getBoundingClientRect()
+    const x=Math.round(r.left+r.width*${u}), y=Math.round(r.top+r.height*${v})
+    return document.elementFromPoint(x,y)===view ? {x,y} : null
+  })()`)
+  assert.ok(point, 'the bottom button is visible in the shell')
+  // The DOM can report the new bounds before Chromium presents the resized
+  // guest. Wait for the green button under the tap, away from the label.
+  await until(async () => {
+    const image = await win.webContents.capturePage({
+      x: point.x - 2,
+      y: point.y - 2,
+      width: 4,
+      height: 4
+    })
+    if (image.isEmpty()) return false
+    const [blue, green, red] = image.resize({ width: 1, height: 1 }).toBitmap()
+    return green > red + 50 && green > blue + 20
+  }, 'composited bottom button at the new scale')
+  const dbg = win.webContents.debugger
+  dbg.attach('1.3')
+  try {
+    await dbg.sendCommand('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] })
+    await dbg.sendCommand('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    await until(() => page('window.taps.length'), 'tap through the scaled webview')
+    assert.deepEqual(await page('window.taps'), [true])
+  } finally {
+    dbg.detach()
+  }
+  await click('.zoomMenu > button')
+  await click('.zoomMenu [data-zoom="50"]')
+  await wait('.fitToggle[aria-pressed=false]')
+  await click('.fitToggle')
+  await checkFit()
+  assert.deepEqual([settings().autoFit, settings().zoom], [true, 50])
+  await click('.fitToggle')
+  await wait('.fitToggle[aria-pressed=false]')
+  assert.equal(
+    await shell("document.querySelector('.zoomMenu > button').textContent.trim()"),
+    '50%'
+  )
+  assert.deepEqual([settings().autoFit, settings().zoom], [false, 50])
+  console.log('startup-fit-verified')
   assert.deepEqual(
     await page(
       "[performance.timeOrigin,document.querySelector('#draft').value,getComputedStyle(document.documentElement).paddingBottom]"

@@ -428,6 +428,26 @@ export function DeviceControls({ onFit, zoom }: { onFit: () => void; zoom: numbe
       >
         <CameraIcon aria-hidden />
       </button>
+      {device.platform !== 'pc' && (
+        <button
+          type="button"
+          className="tbtn fitToggle"
+          aria-label={t('toolbar.autoFit')}
+          aria-pressed={automatic}
+          title={t(automatic ? 'toolbar.autoFitStop' : 'toolbar.autoFitHint')}
+          onClick={() => setAutoFit(!automatic)}
+        >
+          <svg viewBox="0 0 16 16" aria-hidden>
+            <path
+              d="M6 2H2v4m8-4h4v4M2 10v4h4m8-4v4h-4"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.6"
+              strokeLinecap="round"
+            />
+          </svg>
+        </button>
+      )}
       <Dropdown
         className="zoomMenu"
         align="right"
@@ -448,17 +468,6 @@ export function DeviceControls({ onFit, zoom }: { onFit: () => void; zoom: numbe
                   : t('menu.zoom')
             }
           >
-            {automatic && (
-              <svg className="fitIndicator" viewBox="0 0 16 16" aria-hidden>
-                <path
-                  d="M6 2H2v4m8-4h4v4M2 10v4h4m8-4v4h-4"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.6"
-                  strokeLinecap="round"
-                />
-              </svg>
-            )}
             {zoom}% <ChevronDown aria-hidden className="chevron" />
           </button>
         )}

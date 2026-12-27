@@ -89,6 +89,7 @@ const REQUEST_CHANNELS = {
   'jsapi:mockBatch': true,
   'jsapi:mockEditPlan': true,
   'jsapi:analyze': true,
+  'jsapi:summary': true,
   'jsapi:exitPlan': true,
   'proxy:inspect': true,
   'proxy:resolve': true,

@@ -37,7 +37,7 @@ import { PageTimingView } from './PageTimingView'
 import { NetworkBuilder, NavigationFilter, SelectionTotals } from './NetworkFilters'
 import { clearRequestIds, readablePath } from '@/lib/network-query'
 import { TrashIcon } from '../icons'
-
+import { NetworkRecord, PhaseBar, elapsed } from '../NetworkRecord'
 const inspectionActions = {
   origin: {
     className: 'btn copyOrigin',
@@ -57,64 +57,8 @@ const copiedMessages = {
   series: 'network.seriesCopied',
   overlap: 'network.overlapCopied',
   peak: 'network.peakCopied',
-  chain: 'network.chainCopied',
-  row: 'network.copied'
+  chain: 'network.chainCopied'
 } as const
-
-function elapsed(ms: number) {
-  return ms >= 1000 ? (ms / 1000).toFixed(2) + ' s' : ms + ' ms'
-}
-
-function PhaseBar({ row }: { row: NetworkEntry }) {
-  if (!row.phases || !row.durationMs) return null
-  return (
-    <span className="phaseBar" aria-hidden="true">
-      {networkPhases(row).map((p) => (
-        <span key={p.kind} data-phase={p.kind} style={{ flex: p.ms }} />
-      ))}
-    </span>
-  )
-}
-
-function PhaseDetail({ row }: { row: NetworkEntry }) {
-  const t = useT()
-  if (!row.phases) return null
-  const parts = networkPhases(row)
-  const live = row.state === 'pending'
-  const hint = t(
-    live
-      ? 'network.phaseLive'
-      : row.phases.receiveMs === undefined
-        ? 'network.phaseIncomplete'
-        : 'network.phaseHint'
-  )
-  return (
-    <section className="networkPhases" aria-label={t('network.phases')} title={hint}>
-      <PhaseBar row={row} />
-      <ul>
-        {parts.map((p, i) => (
-          <li
-            key={p.kind}
-            data-phase={p.kind}
-            data-active={live && i === parts.length - 1}
-            title={
-              t(`network.${p.label}`) +
-              ' · ' +
-              p.ms +
-              ' ms' +
-              (row.durationMs ? ' · ' + Math.round((p.ms * 100) / row.durationMs) + '%' : '') +
-              '\n' +
-              hint
-            }
-          >
-            {t(`network.${p.label}`)}
-            <b>{elapsed(p.ms)}</b>
-          </li>
-        ))}
-      </ul>
-    </section>
-  )
-}
 
 export function NetworkModal() {
   const t = useT()
@@ -596,11 +540,12 @@ export function NetworkPanel({ active, blocked = false }: { active: boolean; blo
     }
     select(row.id)
   }
-  const copy = async (kind: 'row' | 'chain' | 'peak' | 'overlap' | 'series' | 'origin' = 'row') => {
+  const copy = async (kind: 'chain' | 'peak' | 'overlap' | 'series' | 'origin') => {
     if (!selected) return
-    const group = kind !== 'row' && kind !== 'chain' ? rows : kind === 'chain' ? hops : [selected]
+    const group = kind === 'chain' ? hops : rows
     const lines = group.map((row) => {
-      let prefix = kind !== 'row' && kind !== 'chain' ? '+' + row.offsetMs + ' ms · ' : ''
+      let prefix = kind !== 'chain' ? '+' + row.offsetMs + ' ms · ' : ''
+
       if (kind === 'overlap' && anchor && row !== anchor)
         prefix += t('network.shared') + ' ' + sharedTime(row, anchor) + ' ms · '
       return prefix + networkSummary(row, (key) => t(`network.${key}`))
@@ -1342,50 +1287,16 @@ export function NetworkPanel({ active, blocked = false }: { active: boolean; blo
         </div>
       )}
       {selected && (
-        <div className="networkDetail" key={selected.id}>
-          <button
-            type="button"
-            className="copyRequest"
-            title={t('network.copyHint')}
-            onClick={() => void copy()}
-          >
-            {t('network.copy')}
-          </button>
-          <code>
-            #{selected.id} · {selected.method} {selected.origin}
-            <wbr />
-            {selected.path}
-            {selected.pathTruncated && '…'}
-          </code>
-          <div>
-            <time>{new Date(selected.startMs).toLocaleTimeString()}</time>
-            <span>{selected.type}</span>
-            {!frozen && selected.navigation !== undefined && scope !== selected.navigation && (
-              <button
-                className="networkLoadPin"
-                type="button"
-                title={t('netLoad.hint')}
-                onClick={() => changeScope(selected.navigation!, true)}
-              >
-                {t('netLoad.pin')} #{selected.navigation}
-              </button>
-            )}
-            <span>{selected.status ?? t(`network.${selected.state}` as const)}</span>
-            {selected.error && <span>{selected.error}</span>}
-            <span>
-              {t('network.start')} +{elapsed(selected.offsetMs)}
-            </span>
-            <span>{elapsed(selected.durationMs)}</span>
-            <ActivityLink source="network" id={selected.id} at={selected.startMs} />
-            {selected.cached && <span>{t('network.cache')}</span>}
-            {selected.profile && (
-              <span className="networkRecordedProfile">
-                {selected.custom
-                  ? networkLimitLabel(selected.custom)
-                  : t(`network.profile.${selected.profile}` as const)}
-              </span>
-            )}
-          </div>
+        <NetworkRecord
+          key={selected.id}
+          selected={selected}
+          onPin={
+            !frozen && scope !== selected.navigation
+              ? (navigation) => changeScope(navigation, true)
+              : undefined
+          }
+          link={<ActivityLink source="network" id={selected.id} at={selected.startMs} />}
+        >
           {series && (
             <button
               type="button"
@@ -1494,13 +1405,7 @@ export function NetworkPanel({ active, blocked = false }: { active: boolean; blo
               {selected.chain.truncated && <small>{t('network.truncated')}</small>}
             </section>
           )}
-          {selected.state === 'redirect' &&
-            (!selected.chain || selected.chain.index === selected.chain.count - 1) && (
-              <p>{t('network.noNext')}</p>
-            )}
-          <PhaseDetail row={selected} />
-          {selected.issue && <p>{t(`network.issue.${selected.issue}` as const)}</p>}
-        </div>
+        </NetworkRecord>
       )}
       <p className="networkHint">
         {!!report?.omitted && (

@@ -12,7 +12,9 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('electron', () => ({ app: { getPath: () => tmpdir() } }))
+vi.mock('../src/main/window', () => ({ getMainWindow: () => null }))
 
+const { IdeSplitController } = await import('../src/main/ide-split-drag')
 const { JsonStore, SettingsStore } = await import('../src/main/store')
 const { RustSettingsFile } = await import('../src/main/rust-sidecar')
 const { SettingsSchema } = await import('../src/main/settings-schema')
@@ -33,6 +35,23 @@ describe('JsonStore', () => {
         path,
         source === 'native' ? new RustSettingsFile(dir, process.env.LARTO_TEST_SIDECAR!) : undefined
       )
+
+    it('fits a new profile but preserves fixed zoom across reloads via ' + source, () => {
+      const path = join(dir, 'settings.json')
+      expect(open(path).get()).toMatchObject({ zoom: 100, autoFit: true })
+      writeFileSync(path, '{"theme":"light"}')
+      const first = open(path)
+      first.reportAutoFit(first.get().deviceId, 62)
+      expect(first.displayZoom).toBe(62)
+      first.patch({ zoom: 100 })
+      expect(open(path).get()).toMatchObject({ zoom: 100, autoFit: false })
+      for (const zoom of [90, 100, 125]) {
+        writeFileSync(path, JSON.stringify({ zoom }))
+        expect(open(path).get()).toMatchObject({ zoom, autoFit: false })
+      }
+      writeFileSync(path, '{"autoFit":false}')
+      expect(open(path).get()).toMatchObject({ zoom: 100, autoFit: false })
+    })
 
     it(
       'starts isolated for an unsupported document and only accepts the checked revision via ' +
@@ -405,6 +424,38 @@ describe('SettingsStore', () => {
     expect(store.displayZoom).toBe(75)
     expect(new SettingsStore(file).get().autoFit).toBe(false)
   })
+  it('refreshes the zoom read by MCP when a custom device edit keeps the same layout', () => {
+    const store = new SettingsStore(join(dir, 'settings.json'))
+    const device = {
+      id: 'custom-' + 'a'.repeat(32),
+      name: 'Phone',
+      baseId: 'nexus-5x',
+      width: 402,
+      height: 874,
+      dpr: 3
+    }
+    store.patch({ deviceId: device.id, customDevices: [device] })
+    const split = new IdeSplitController(store, () => '')
+    const layout = {
+      enabled: true,
+      covered: true,
+      panelLeft: 0,
+      panelTop: 52,
+      panelBottom: 655,
+      panelWidth: 1008,
+      columnWidth: 410,
+      fit: { deviceId: device.id, zoom: 62 }
+    }
+    split.setLayout(layout)
+    expect(store.displayZoom).toBe(62)
+    store.patch({ customDevices: [{ ...device, name: 'Kitchen' }] })
+    split.setLayout({ ...layout })
+    expect(store.displayZoom).toBe(62)
+    store.patch({ zoom: 75 })
+    split.setLayout({ ...layout })
+    expect(store.displayZoom).toBe(75)
+  })
+
   it('handles an equal single fit and cancels an in-flight one when enabling automatic zoom', async () => {
     const file = join(dir, 'settings.json')
     const store = new SettingsStore(file)
@@ -861,7 +912,9 @@ describe('SettingsStore', () => {
       theme: DEFAULT_SETTINGS.theme === 'dark' ? 'light' : 'dark',
       zoom: DEFAULT_SETTINGS.zoom
     })
-    expect(changes).toEqual([['theme']])
+    // Explicitly selecting 100% exits auto fit once, even on a large screen.
+    store.patch({ zoom: DEFAULT_SETTINGS.zoom })
+    expect(changes).toEqual([['theme', 'autoFit']])
   })
 
   it('does not publish or retain a patch that fails to reach disk', () => {

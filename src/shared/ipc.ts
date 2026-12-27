@@ -2,6 +2,7 @@ import type { ProxyInspection } from './proxy'
 import type { PageTiming } from './network'
 import type { OriginReport, OriginSample } from './network-origins'
 import type { ActivityReport, ActivitySample } from './activity'
+import type { CallSample, CallSummary } from './jsapi-summary'
 import type { SelectionReport } from './network-selection'
 import type { ToolbarPlan } from './toolbar'
 import type { FitSteps } from './auto-fit'
@@ -417,6 +418,7 @@ export interface IpcRequests {
   'jsapi:mockBatch': [[batch: MockBatch], BatchReport]
   'jsapi:mockEditPlan': [[edit: MockEdit], MockEditPlan & { source: 'Rust' | 'TypeScript' }]
   'jsapi:analyze': [[calls: TraceObservation[]], TraceReport]
+  'jsapi:summary': [[calls: CallSample[]], CallSummary]
   'jsapi:exitPlan': [[options: ExitRequest], ExitReport]
   'proxy:inspect': [[scope: 'status' | 'guest' | 'all'], ProxyInspection | null]
   'proxy:resolve': [[], { origin: string; routes: string[] } | null]

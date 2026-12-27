@@ -145,6 +145,7 @@ it('page observations cannot install a cached policy or expose SDK arguments in 
     mocked: 0,
     configIndex: null,
     byFilter: { failed: [4, 5], auth: [], mocked: [], pages: [0, 1, 2, 3, 4], events: [] },
+    byCode: { 104: [4], 1001: [5] },
     resumes: [[2, 3]],
     hints: ['page', 'page', 'page', 'page', 'params', 'unsupported']
   })

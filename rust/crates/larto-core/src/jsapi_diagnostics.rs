@@ -2,6 +2,11 @@
 //! Labels, arbitrary method names, arguments and responses stay out of this protocol.
 use crate::jsapi::*;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+pub mod summary;
+
+const TRACE_LIMIT: usize = 300;
 
 #[derive(Deserialize, Clone, Copy, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -276,6 +281,12 @@ struct FilterIndex {
 #[serde(rename_all = "camelCase")]
 pub struct Report {
     by_filter: FilterIndex,
+    // An HTTP response can share a number with an unrelated JSAPI error.
+    // Only snapshot positions and numeric codes are indexed.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    by_code: BTreeMap<i64, Vec<usize>>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    by_http: BTreeMap<u16, Vec<usize>>,
     // Interleave simulated permission/identity checks and actual authentication.
     // Document boundaries remain local to the inspector.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -297,6 +308,12 @@ pub struct Report {
 
 impl Call {
     fn valid_diagnostic_fields(&self) -> bool {
+        if self
+            .error_code
+            .is_some_and(|code| code.unsigned_abs() >= 1 << 53)
+        {
+            return false;
+        }
         if self.callback_issue.is_some()
             && (self.route == Route::Event || !matches!(self.state, State::Ok | State::Failed))
         {
@@ -503,7 +520,7 @@ impl Call {
 
 impl Snapshot {
     pub fn analyze(&self) -> Option<Report> {
-        if self.calls.len() > 300
+        if self.calls.len() > TRACE_LIMIT
             || self.calls.iter().any(|c| {
                 !c.valid_diagnostic_fields()
                     || (c.access_mock
@@ -549,6 +566,12 @@ impl Snapshot {
             }
             if call.state == State::Failed {
                 report.by_filter.failed.push(index);
+                if let Some(code) = call.error_code {
+                    report.by_code.entry(code).or_default().push(index);
+                }
+                if let Some(AuthNetwork::Status(status)) = call.auth_network {
+                    report.by_http.entry(status).or_default().push(index);
+                }
             }
             report.hints.push(call.hint());
             call.auth_notes(index, &mut report.auth_notes);
@@ -567,6 +590,52 @@ impl Snapshot {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn error_codes_must_round_trip_through_javascript_numbers() {
+        let boundary = 1_i64 << 53;
+        for code in [
+            i64::MIN,
+            -boundary,
+            1 - boundary,
+            0,
+            boundary - 1,
+            boundary,
+            i64::MAX,
+        ] {
+            let input: Snapshot = serde_json::from_value(json!({"calls":[
+                {"route":"main","state":"failed","current":true,"errorCode":code}
+            ]}))
+            .unwrap();
+            let report = input.analyze();
+            if code > -boundary && code < boundary {
+                assert_eq!(report.unwrap().by_code[&code], [0]);
+            } else {
+                assert!(report.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn index_failed_codes_separately_from_auth_http_status() {
+        let input: Snapshot = serde_json::from_value(json!({"calls":[
+            {"route":"files","state":"failed","errorCode":1301001,"current":true},
+            {"route":"unsupported","state":"failed","errorCode":1001,"current":true},
+            {"route":"rule","state":"failed","errorCode":429,"current":false},
+            {"route":"config","state":"failed","errorCode":1014,"authNetwork":429,"current":true},
+            {"route":"auth","authFlow":"code","state":"failed","errorCode":1014,"authNetwork":"offline","current":true},
+            {"route":"auth","authFlow":"code","state":"failed","errorCode":1014,"authNetwork":429,"current":true},
+            {"route":"main","state":"ok","errorCode":429,"current":true},
+            {"route":"event","state":"failed","current":false}
+        ]})).unwrap();
+        let report = input.analyze().unwrap();
+        assert_eq!(report.by_code[&1001], [1]);
+        assert_eq!(report.by_code[&1301001], [0]);
+        assert_eq!(report.by_code[&429], [2]);
+        assert_eq!(report.by_code[&1014], [3, 4, 5]);
+        assert_eq!(report.by_http[&429], [3, 5]);
+        assert_eq!(report.failed, 7);
+    }
 
     #[test]
     fn callback_diagnostics_do_not_change_the_business_result_or_auth_hint() {

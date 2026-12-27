@@ -111,6 +111,11 @@
 | 1ct | 网页回调问题定位 | `guest.ts`、`JsapiTrace`、`jsapi.analyze`、`JsapiInspector` | 核对具名函数、直接回调与订阅优先级、异常分类、异步回调顺序、同方法并发和清空。授权与 Mock 原结果不变，回调标识不进入日志或 Rust |
 | 1cu | 同期活动 | `activity.timeline`、`ActivityPanel`、`activity.ts` | 从日志、请求、调用查看前后记录。核对重复项、跨越时刻的长请求、模拟与真实结果区分、清空、切身份、返回定位、旧版回退和匿名输入 |
 | 1cv | 跨刷新区分网络请求 | `NetworkLog`、`network.analyze`、`NavigationFilter`、`network-view.ts` | 核对顶层请求、迟到的子资源重定向、暂停后跟随、固定编号、未记录起点、容量淘汰、全量对比及清空。旧版回退，MCP 输出不变 |
+| 1cw | 首次使用的移动端适配 | `settings.rs`、`window.ts`、`DeviceControls.tsx`、`IdeSplitController` | 小屏看全底部且能点按，大屏默认手机可达 100%。保留已有缩放和外框，切换自动与手动时不重载网页，编辑自定义机型后 MCP 仍报告实际比例。 |
+| 1cx | MCP 首次读取日志 | `mcp.rs`、`mcp-sidecar.ts`、`mcp.ts` | 在首次导航挂起时检查三类日志及 SDK 加载时机。核对筛选、条数、正文、私密字段、异常、跨端口同编号、stdio 和旧版回退 |
+| 1cy | 从同期活动查看原记录 | `ActivityPanel`、`ActivityRecord` 和三个面板共用的详情 | 核对同名日志的具体一次、请求阶段、鉴权与回调诊断。切换和刷新详情不改变快照，淘汰不替换，清空不回填，收起后恢复定位。 |
+| 1cz | JSAPI 调用统计 | `jsapi.summary`、`CallSummaryPanel`、`JsapiInspector` | 当前筛选内按加载、接口、条件和来源分组。定位最近失败和耗时最长的原记录，退出恢复暂停、筛选和阅读位置。旧版或停用 Rust 时回退。 |
+| 1da | JSAPI 错误码筛选和移出提示 | `jsapi.analyze`、`JsapiTrace`、`JsapiInspector` | 区分 JSAPI 错误码、同尾数字与鉴权 HTTP 状态。按搜索与分类统计可选项。超过容量后核对失败、鉴权、当前页 config、暂停、统计、保留与清空。 |
 | 2 | MCP | `mcp.rs`、`mcp-sidecar.ts`、`mcp.ts` | 仅回环，验证工具按需加载、并发同 ID、端口切换、进程退出与 TypeScript 回退 |
 | 3 | 名称/图标 | `build/icon.icns`, `resources/`, `scripts/make-icons.mjs` | 完成 |
 | 4 | 官网（Apple 风、暗色切换） | `website/`（纯静态，无构建） + `pages.yml` | 完成；hero 为应用真实截图；Pages 已部署 https://ihopefulchina.github.io/Larto/ |
@@ -270,7 +275,7 @@ pnpm format           # prettier --write
 - **账号**：`account.ts` 在子窗口加载 passport 登录页（研究文档 §4），成功页跳转时抓 `session` 等 Cookie；Cookie 明文只存在内存，落盘经 `safeStorage.encryptString`。`env` 切换必登出。
 - **设置**：`store.ts` 原子写 JSON，Zod schema 在 `main/settings-schema.ts`（不要把 zod 打进渲染包）。渲染层通过 `settings:get/set` 与 `settings:changed` 事件同步（zustand `useApp`）。
 - **IPC 契约**：`shared/ipc.ts` 是唯一事实来源；`preload/shell.ts` 只放白名单通道；`renderer/lib/bridge.ts` 的 `invoke/on` 带类型。
-- **MCP**。Rust 负责无状态 HTTP 服务，普通状态和设备列表查询直接返回实时数据，打包自检在同一次请求中比对网页、监听端口和机型列表。其余调用按监听进程共用一套 SDK 工具，检查参数、并发请求编号及端口切换。回退时使用 `StreamableHTTPServerTransport`。新增工具需同步 `mcp.ts`、stdio 工具目录、Rust 包内目录、README 表格和 `scripts/e2e.mjs`。
+- **MCP**。Rust 负责无状态 HTTP 服务，普通状态、设备列表以及三类常规日志查询直接读取实时数据，打包自检在同一次请求中比对网页、监听端口和机型列表。其余调用按监听进程共用一套 SDK 工具，检查参数、并发请求编号及端口切换。回退时使用 `StreamableHTTPServerTransport`。新增工具需同步 `mcp.ts`、stdio 工具目录、Rust 包内目录、README 表格和 `scripts/e2e.mjs`。
 
 ## 5. 验证矩阵（提交前必跑）
 

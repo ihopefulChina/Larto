@@ -1068,17 +1068,30 @@ input {
 .simulatorChrome .dropdown.open > .tbtn {
   background: var(--bg-active);
 }
+.simulatorChrome .fitToggle,
 .simulatorChrome .zoomMenu {
   margin-left: auto;
 }
-.simulatorChrome .zoomMenu button[data-auto] {
-  color: var(--command);
-  background: var(--command-bg);
+.simulatorChrome .fitToggle {
+  flex: none;
+  justify-content: center;
+  width: 26px;
+  padding: 0;
+  color: var(--fg-secondary);
+}
+.simulatorChrome .fitToggle + .zoomMenu {
+  margin-left: -4px;
+}
+.simulatorChrome .zoomMenu > button {
   font-variant-numeric: tabular-nums;
   padding-inline: 6px;
   gap: 4px;
 }
-.simulatorChrome .zoomMenu .fitIndicator {
+.simulatorChrome .fitToggle[aria-pressed='true'] {
+  color: var(--command);
+  background: var(--command-bg);
+}
+.simulatorChrome .fitToggle svg {
   width: 14px;
   height: 14px;
 }
@@ -1675,6 +1688,11 @@ body.pc-resizing * {
   width: 100%;
   height: 100%;
   background-color: #fff;
+}
+/* Keep shell actions readable on a reduced device. The guest and its simulated UI
+   still use the device's own CSS pixels. */
+.webviewContainer > :is(.localStart, .preparingPage, .guestLoadError) {
+  zoom: var(--shell-page-zoom, 1);
 }
 /* While a shell popover is open the OOPIF guest must not outrank DOM painted above it
    (menu items over the page otherwise stop receiving hover/clicks). See lib/popoverShield.ts. */

@@ -669,13 +669,13 @@
   overflow: hidden;
   border-radius: 2px;
 }
-.networkView [data-phase='prepare'] {
+:is(.networkView, .activityRecord) [data-phase='prepare'] {
   --phase: #9299a6;
 }
-.networkView [data-phase='wait'] {
+:is(.networkView, .activityRecord) [data-phase='wait'] {
   --phase: #5487dc;
 }
-.networkView [data-phase='receive'] {
+:is(.networkView, .activityRecord) [data-phase='receive'] {
   --phase: var(--command);
 }
 .phaseBar > span,

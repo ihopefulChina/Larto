@@ -29,27 +29,46 @@ async function verifyMcp() {
     assert.equal(ready.method, 'mcp.ready')
     const port = ready.params.port
     assert(Number.isInteger(port) && port > 0 && port <= 65535)
-    const response = await fetch(`http://127.0.0.1:${port}/mcp`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        accept: 'application/json, text/event-stream'
-      },
-      body: JSON.stringify({ jsonrpc: '2.0', id: 'probe', method: 'tools/list' }),
-      signal: AbortSignal.timeout(5000)
-    })
-    assert.equal(response.status, 200)
-    const data = (await response.text()).split(/\r?\n/).find((s) => s.startsWith('data:'))
-    assert(data)
+    const send = async (method, params) => {
+      const response = await fetch(`http://127.0.0.1:${port}/mcp`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream'
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 'probe', method, params }),
+        signal: AbortSignal.timeout(5000)
+      })
+      assert.equal(response.status, 200)
+      const data = (await response.text()).split(/\r?\n/).find((s) => s.startsWith('data:'))
+      assert(data)
+      return JSON.parse(data.slice(5))
+    }
     const catalog = JSON.parse(
       readFileSync(new URL('../packages/larto-mcp/src/tools.json', import.meta.url), 'utf8')
     )
-    assert.deepEqual(JSON.parse(data.slice(5)), { jsonrpc: '2.0', id: 'probe', result: catalog })
+    assert.deepEqual(await send('tools/list'), { jsonrpc: '2.0', id: 'probe', result: catalog })
     assert.deepEqual(ready.params.catalog, catalog)
-    assert.ok(catalog.tools.some((t) => t.name === 'network_log'))
+    // Inspect the packaged listener's private requests before the host can
+    // apply any defaults. Reply with an empty buffer, as on a fresh page.
+    const result = { content: [{ type: 'text', text: '[]' }] }
+    for (const [name, args] of [
+      ['network_log', { limit: 50, filter: 'all' }],
+      ['get_console', { limit: 100 }],
+      ['get_jsapi_log', { limit: 100 }]
+    ]) {
+      const received = once(lines, 'line').then(([line]) => {
+        const call = JSON.parse(line)
+        assert.equal(call.method, 'mcp.tool')
+        assert.deepEqual(call.params, { name, arguments: args })
+        child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: call.id, result }) + '\n')
+      })
+      const [reply] = await Promise.all([send('tools/call', { name, arguments: {} }), received])
+      assert.deepEqual(reply, { jsonrpc: '2.0', id: 'probe', result })
+    }
     child.stdin.end()
     assert.deepEqual(await exited, [0, null])
-    console.log(`Verified MCP listener and ${catalog.tools.length} tools on loopback`)
+    console.log(`Verified MCP listener, log queries and ${catalog.tools.length} tools on loopback`)
   } finally {
     clearTimeout(timer)
     lines.close()
@@ -725,6 +744,25 @@ function verifyJsapiRoutes() {
 }
 
 function verifyDeviceProfiles() {
+  const zoomProfiles = callRpc(
+    [],
+    [
+      ['settings.defaults', {}],
+      ['settings.normalize', { settings: { zoom: 100 } }],
+      ['settings.normalize', { settings: { zoom: 75, autoFit: true } }],
+      ['settings.normalize', { settings: { zoom: 38 } }]
+    ]
+  )
+  assert.deepEqual(
+    zoomProfiles.slice(0, 3).map(({ result }) => [result.zoom, result.autoFit]),
+    [
+      [100, true],
+      [100, false],
+      [75, true]
+    ]
+  )
+  assert.equal(zoomProfiles[3]?.error?.code, -32602)
+  console.log('Verified new and legacy mobile zoom preferences and temporary zoom rejection')
   const replies = callRpc(
     [],
     [
@@ -1766,6 +1804,41 @@ try {
       }
     ],
     [
+      'jsapi.summary',
+      {
+        calls: [
+          { group: 0, state: 'ok', durationMs: 0, callback: false },
+          { group: 1, state: 'pending', durationMs: null, callback: false },
+          { group: 0, state: 'failed', durationMs: 30, callback: true },
+          { group: 0, state: 'ok', durationMs: 7, callback: false }
+        ]
+      },
+      [
+        {
+          members: [0, 2, 3],
+          failed: 1,
+          pending: 0,
+          interrupted: 0,
+          callbacks: 1,
+          timed: 2,
+          medianMs: 4,
+          p95Ms: 7,
+          longest: 2
+        },
+        {
+          members: [1],
+          failed: 0,
+          pending: 1,
+          interrupted: 0,
+          callbacks: 0,
+          timed: 0,
+          medianMs: null,
+          p95Ms: null,
+          longest: null
+        }
+      ]
+    ],
+    [
       'jsapi.analyze',
       {
         calls: [
@@ -1839,6 +1912,16 @@ try {
         failed: 13,
         auth: 5,
         mocked: 1,
+        byCode: {
+          107: [11, 12],
+          208: [13],
+          1014: [15, 16],
+          10236: [5, 6],
+          20047: [10],
+          333441: [7],
+          1300012: [14],
+          99991691: [0, 1]
+        },
         accessReview: [0, 1, 5, 6, 7, 10],
         callbackNotes: [[1, 'missingFailure']],
         authNotes: [

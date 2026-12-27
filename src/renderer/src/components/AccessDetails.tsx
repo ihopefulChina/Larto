@@ -16,8 +16,10 @@ export function AccessReference({ method }: { method: AccessMethod }) {
 
 export function AccessDetails({
   trace,
+  readOnly,
   source
 }: {
+  readOnly?: boolean
   trace: AccessTrace
   source: 'fixed' | 'rule' | 'pageRule'
 }) {
@@ -49,9 +51,11 @@ export function AccessDetails({
       {method === 'getUserInfo' && input === 'supplied' && (
         <p className="accessWarning">{t('access.credentials')}</p>
       )}
-      <button type="button" onClick={() => openMethods(method)}>
-        {t('methods.title')} →
-      </button>
+      {!readOnly && (
+        <button type="button" onClick={() => openMethods(method)}>
+          {t('methods.title')} →
+        </button>
+      )}
     </section>
   )
 }

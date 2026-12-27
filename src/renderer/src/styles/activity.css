@@ -27,26 +27,27 @@
 .networkPanel .activityPanel {
   height: min(70vh, 600px);
 }
-.activityPanel button,
+:is(.activityHead, .activityAnchor, .activityFilters, .activitySummary, .activityRead) button,
 .activityHead select {
   border-radius: 4px;
   color: var(--fg-secondary);
   padding: 4px 7px;
   font-size: 12px;
 }
-.activityPanel button:hover,
+:is(.activityHead, .activityAnchor, .activityFilters, .activitySummary, .activityRead) button:hover,
 .activityRow:hover {
   background: var(--bg-hover);
   color: var(--fg);
 }
-.activityPanel button[aria-pressed='true'] {
+:is(.activityHead, .activityAnchor, .activityFilters, .activitySummary, .activityRead)
+  button[aria-pressed='true'] {
   color: var(--command);
   background: var(--command-bg);
 }
 .activityHead,
 .activityAnchor,
 .activityFilters,
-.activityDetail > div {
+.activitySummary {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -81,6 +82,10 @@
   align-items: center;
   padding: 5px;
 }
+.activityBack svg,
+.activityRead svg {
+  fill: currentColor;
+}
 .activityBack svg {
   width: 15px;
   height: 15px;
@@ -90,7 +95,7 @@
 }
 .activityAnchor strong,
 .activityRow time,
-.activityDetail time {
+.activitySummary time {
   font: 11px var(--mono);
 }
 .activityAnchor strong {
@@ -123,7 +128,7 @@
   font: 11px var(--mono);
 }
 .activityFilters button[data-filter='problems']:not([aria-pressed='true']) b,
-.activityDetail b {
+.activitySummary b {
   color: var(--issue);
 }
 .activityList {
@@ -213,20 +218,73 @@
   border-top: 1px solid var(--border);
   overflow-wrap: anywhere;
 }
-.activityDetail > div,
-.activityDetail code {
+.activitySummary,
+.activityDetail > code {
   color: var(--fg-secondary);
 }
-.activityDetail strong {
+.activitySummary strong {
   color: var(--command);
 }
-.activityDetail pre {
+.activityDetail > pre {
   white-space: pre-wrap;
   margin: 5px 0 0;
   font: 12px/1.5 var(--mono);
 }
-.activityDetail code {
+.activityDetail > code {
   font-size: 11px;
+}
+.activitySummary .activityOpen,
+.activityRead button {
+  color: var(--command);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.activitySummary .activityOpen {
+  background: var(--command-bg);
+  margin-left: auto;
+}
+.activitySummary .activityPivot + .activityOpen {
+  margin-left: 0;
+}
+.activityDetail[data-expanded='true'] {
+  flex: 0 1 46%;
+  min-height: 145px;
+  max-height: none;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+.activityDetail[data-expanded='true'] .activitySummary {
+  padding: 7px 12px;
+}
+.activityRecord {
+  min-height: 0;
+  overflow: auto;
+}
+.activityRecord :is(.consoleDetail, .networkDetail, .traceDetail) {
+  max-height: none;
+  overflow: visible;
+  display: flow-root;
+  padding: 10px 12px;
+  background: inherit;
+}
+.activityRead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  padding: 0 12px 8px;
+  gap: 6px;
+  color: var(--fg-secondary);
+  font-size: 11px;
+}
+.activityRead svg {
+  height: 13px;
+  width: 13px;
+}
+.activityRead button:disabled {
+  opacity: 0.5;
 }
 .activityFoot {
   border-bottom: none;

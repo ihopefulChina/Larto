@@ -28,6 +28,14 @@ vi.mock('../src/main/guest', async () => {
   return {
     guestManager: {
       contents: { executeJavaScript: execute },
+      consoleEntries: vi.fn((limit, level) =>
+        [
+          { ts: 1, level: 'warning', message: '日志 📦', source: 'page', line: 10 },
+          { ts: 2, level: 'info', message: 'next', source: 'page', line: 12 }
+        ]
+          .filter((entry) => !level || level === entry.level)
+          .slice(-limit)
+      ),
       network: {
         read: async () => ({
           rows: [
@@ -195,6 +203,43 @@ describe.each(modes)('McpService %s', (mode) => {
     return { port, service }
   }
   describe('McpService offline tool catalog', () => {
+    it('returns a tool failure without exposing internal network errors or replaying the read', async () => {
+      const { port } = await start()
+      const { guestManager } = await import('../src/main/guest')
+      const read = vi
+        .spyOn(guestManager.network, 'read')
+        .mockRejectedValueOnce(new Error('private details'))
+      try {
+        const [failure] = await frames(await post(port, call('network_log')))
+        expect(failure.result).toStrictEqual({
+          content: [{ type: 'text', text: 'Log unavailable' }],
+          isError: true
+        })
+        expect(read).toHaveBeenCalledOnce()
+        const [retry] = await frames(await post(port, call('network_log', { limit: 1 })))
+        expect(JSON.parse(retry.result.content[0].text)).toHaveLength(1)
+        expect(read).toHaveBeenCalledTimes(2)
+      } finally {
+        read.mockRestore()
+      }
+    })
+
+    it.each(['network_log', 'get_jsapi_log', 'get_console'])(
+      'distinguishes an empty argument object from missing or invalid input to %s',
+      async (name) => {
+        const { port } = await start()
+        const read = async (params: object) =>
+          (await frames(await post(port, rpc('tools/call', { name, ...params }))))[0]
+        const plain = await read({ arguments: {} })
+        expect(Array.isArray(JSON.parse(plain.result.content[0].text))).toBe(true)
+        expect(await read({ arguments: { extra: true } })).toStrictEqual(plain)
+        expect((await read({})).result.isError).toBe(true)
+        expect((await read({ arguments: null })).error).toBeDefined()
+        for (const limit of ['2', 0, 1.5, name === 'get_console' ? 501 : 301])
+          expect((await read({ arguments: { limit } })).result.isError).toBe(true)
+      }
+    )
+
     it('filters requests before applying limits and never exposes local paths', async () => {
       const { port } = await start()
       const [reply] = await frames(
@@ -717,6 +762,108 @@ if (native) {
       expect((await list({ arguments: null })).error).toBeDefined()
     } finally {
       spy.mockRestore()
+    }
+  })
+
+  it('reads all three live logs before importing the SDK and preserves SDK text and IDs', async () => {
+    const port = await freePort()
+    const service = serviceFor({ enabled: true, port }, native)
+    await service.start()
+    const tools = vi.spyOn(vi.mocked(startMcpSidecar).mock.calls.at(-1)![3], 'tools')
+    service.recordJsapi(
+      {
+        ts: 7,
+        method: 'openSchema',
+        handler: 'mock',
+        ok: true,
+        params: { schema: 'private' },
+        result: {}
+      },
+      service.jsapiLogRevision
+    )
+    const queries = [
+      call('get_console', {}, 1),
+      call('get_console', { level: 'warning', limit: 500 }, 2),
+      call('get_jsapi_log', {}, 3),
+      call('get_jsapi_log', { limit: 300 }, 4),
+      call('network_log', { filter: 'failed', limit: 1 }, 5),
+      call('network_log', {}, 6)
+    ]
+    const replies = await frames(await post(port, queries))
+    const ordered = replies.sort((a, b) => a.id - b.id)
+    const data = ordered.map((row) => JSON.parse(row.result.content[0].text))
+    expect(data.map((rows) => rows.length)).toEqual([2, 1, 1, 1, 1, 3])
+    expect(data[1][0].message).toBe('日志 📦')
+    expect(data[4][0].id).toBe(2)
+    expect(JSON.stringify(data)).not.toMatch(/private|sensitive/)
+    expect(tools).not.toHaveBeenCalled()
+    const sdk = queries.map(({ params, id }) =>
+      rpc('tools/call', { ...(params as object), _meta: { progressToken: 42 } }, id)
+    )
+    const expected = await frames(await post(port, sdk))
+    expect(tools).toHaveBeenCalledOnce()
+    expect(ordered).toStrictEqual(expected.sort((a, b) => a.id - b.id))
+  })
+
+  it('does not block a console read behind a pending network query with the same external ID', async () => {
+    const port = await freePort()
+    const service = serviceFor({ enabled: true, port }, native)
+    await service.start()
+    const host = vi.mocked(startMcpSidecar).mock.calls.at(-1)![3]
+    const tools = vi.spyOn(host, 'tools')
+    const { guestManager } = await import('../src/main/guest')
+    const hold = Promise.withResolvers<void>()
+    const original = guestManager.network.read.bind(guestManager.network)
+    const read = vi.spyOn(guestManager.network, 'read').mockImplementationOnce(async () => {
+      await hold.promise
+      return original()
+    })
+    try {
+      const network = post(port, call('network_log', { limit: 1 }, 'same')).then(frames)
+      await vi.waitFor(() => expect(read).toHaveBeenCalledOnce())
+      const [console] = await frames(await post(port, call('get_console', { limit: 1 }, 'same')))
+      expect(console.id).toBe('same')
+      expect(JSON.parse(console.result.content[0].text)[0].message).toBe('next')
+      hold.resolve()
+      const [response] = await network
+      expect(response.id).toBe('same')
+      expect(JSON.parse(response.result.content[0].text)[0].id).toBe(3)
+      expect(tools).not.toHaveBeenCalled()
+    } finally {
+      hold.resolve()
+      read.mockRestore()
+    }
+  })
+
+  it('discards a pending log read when a new listener reuses the external ID', async () => {
+    const mcp = { enabled: true, port: await freePort() }
+    const service = serviceFor(mcp, native)
+    await service.start()
+    const { guestManager } = await import('../src/main/guest')
+    const hold = Promise.withResolvers<void>()
+    const original = guestManager.network.read.bind(guestManager.network)
+    const read = vi.spyOn(guestManager.network, 'read').mockImplementationOnce(async () => {
+      const report = await original()
+      await hold.promise
+      return report
+    })
+    try {
+      const first = post(mcp.port, call('network_log', { limit: 1 }, 'shared'))
+        .then((response) => response.text())
+        .catch(() => '')
+      await vi.waitFor(() => expect(read).toHaveBeenCalledOnce())
+      mcp.port = await freePort()
+      await service.start()
+      const second = post(mcp.port, call('network_log', { filter: 'failed', limit: 1 }, 'shared'))
+      hold.resolve()
+      const [reply] = await frames(await second)
+      expect(reply.id).toBe('shared')
+      expect(JSON.parse(reply.result.content[0].text)[0].id).toBe(2)
+      expect(await first).not.toContain('data:')
+      expect(read).toHaveBeenCalledTimes(2)
+    } finally {
+      hold.resolve()
+      read.mockRestore()
     }
   })
 

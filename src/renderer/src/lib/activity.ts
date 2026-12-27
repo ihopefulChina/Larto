@@ -1,6 +1,6 @@
 import type { ActivitySample, ActivitySource } from '@shared/activity'
-import type { ConsoleReport } from '@shared/page-console'
-import type { NetworkReport } from '@shared/network'
+import type { ConsoleLine, ConsoleReport } from '@shared/page-console'
+import type { NetworkEntry, NetworkReport } from '@shared/network'
 import { traceStatus } from '../jsapi/trace-view'
 import type { TraceRow } from '@/jsapi/trace'
 import type { I18nKey } from '@shared/i18n'
@@ -17,6 +17,7 @@ export interface ActivityItem extends ActivityTarget {
   pending?: boolean
   problem: boolean
   previous?: boolean
+  navigation?: number
   count?: number
   status: I18nKey
   code?: number | string | null
@@ -28,6 +29,34 @@ export interface ActivitySnapshot {
   items: ActivityItem[]
   anchor: number
   omitted: number
+}
+
+type ActivityBuffer =
+  | { source: 'console'; rows: readonly ConsoleLine[] }
+  | { source: 'network'; rows: readonly NetworkEntry[] }
+  | { source: 'jsapi'; rows: TraceRow[] }
+
+// The same label, URL, method or timestamp can occur more than once. Never
+// substitute a newer row when an occurrence has left its source buffer.
+export function locateActivity(target: ActivityTarget, buffer: ActivityBuffer) {
+  if (target.source !== buffer.source) return
+  const { id, at } = target
+  switch (buffer.source) {
+    case 'console': {
+      const row = buffer.rows.find((r) => r.id === id && r.ts === at)
+      if (row) return { source: buffer.source, row }
+      break
+    }
+    case 'network': {
+      const row = buffer.rows.find((r) => r.id === id && r.startMs === at)
+      if (row) return { source: buffer.source, row }
+      break
+    }
+    case 'jsapi': {
+      const row = buffer.rows.find((r) => r.id === id && r.time === at)
+      if (row) return { source: buffer.source, row, rows: buffer.rows }
+    }
+  }
 }
 
 // Each source owns its IDs and navigation boundaries. Correlate only by
@@ -60,6 +89,7 @@ export function captureActivity(
       source: 'network',
       id: row.id,
       at: row.startMs,
+      ...(row.navigation !== undefined && { navigation: row.navigation }),
       durationMs: row.durationMs,
       pending: row.state === 'pending',
       problem: row.state === 'failed',

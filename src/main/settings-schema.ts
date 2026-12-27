@@ -43,8 +43,8 @@ export const SettingsSchema: z.ZodType<Settings, unknown> = z
     deviceId: z.string().default(d.deviceId),
     customDevices: z.unknown().transform(normalizeCustomDevices).default([]),
     // Preserve older intermediate values (e.g. 90%). Smaller one-off fits stay in memory.
-    zoom: z.number().int().min(50).max(150).default(d.zoom),
-    autoFit: z.boolean().default(d.autoFit),
+    zoom: z.number().int().min(50).max(150).optional(),
+    autoFit: z.boolean().optional(),
     toolbar: z.unknown().transform(normalizeToolbar).default(d.toolbar),
     shortcutOverrides: z.unknown().transform(normalizeShortcutOverrides).default({}),
     showDevTools: z.boolean().default(d.showDevTools),
@@ -113,5 +113,11 @@ export const SettingsSchema: z.ZodType<Settings, unknown> = z
       !s.customDevices.some((row) => row.id === s.deviceId)
     )
       s.deviceId = d.deviceId
-    return s
+    // A zoom saved before the auto-fit switch existed was a fixed percentage,
+    // even at 100%. A profile with no zoom preference follows the canvas.
+    return {
+      ...s,
+      zoom: s.zoom ?? d.zoom,
+      autoFit: s.autoFit ?? (s.zoom === undefined && d.autoFit)
+    }
   })

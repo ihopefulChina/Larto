@@ -926,6 +926,7 @@ async function verifyInspector(win, guest, shell, page, dismiss, readClipboard) 
     'three SDK events'
   )
   await match('.traceDetail[data-hint=page] [data-source=tag]')
+  await match('.traceSummary:disabled')
   assert.equal(
     await shell("document.querySelector('.tracePanel').textContent.includes('secret-sentinel')"),
     false
@@ -1006,6 +1007,19 @@ async function verifyInspector(win, guest, shell, page, dismiss, readClipboard) 
   // The same code occurs in a page rule and real authentication.
   assert.deepEqual(await traceCounts(), [2, 2, 1, 1, 0, 0])
   await click('.traceActions button:first-of-type')
+  const summary = '.callSummary[data-source=' + engine + ']'
+  const configId = await shell(
+    "document.querySelector('.traceRows [data-route=config]').dataset.id"
+  )
+  await click('.traceSummary')
+  await match(summary + ' .callGroup')
+  assert.equal(await shell("document.querySelectorAll('.callGroup').length"), 2)
+  assert.equal(await shell("document.querySelectorAll('.callLongest').length"), 1)
+  assert.doesNotMatch(
+    await shell("document.querySelector('.callSummary').textContent"),
+    /secret-sentinel/
+  )
+
   await click('#tab-console')
   await match('#panel-console:not([hidden])')
   assert.equal(
@@ -1019,6 +1033,11 @@ async function verifyInspector(win, guest, shell, page, dismiss, readClipboard) 
     99991691
   )
   await click('#tab-jsapi')
+  await match(summary + ' .traceQueued')
+  assert.equal(await shell("document.querySelectorAll('.callGroup').length"), 2)
+  await click('.callLongest')
+  await match('.traceRows [data-route=config][aria-pressed=true]')
+  assert.equal(await shell('document.activeElement.dataset.id'), configId)
   await match('#panel-jsapi:not([hidden]) .traceActions button[aria-pressed=true]')
   assert.equal(
     await shell("document.querySelector('.traceActions input[type=search]').value"),
@@ -1416,6 +1435,8 @@ async function verifyInspector(win, guest, shell, page, dismiss, readClipboard) 
       ),
     'both initial network calls'
   )
+  assert.equal((await invoke('config')).errorCode, 99991691)
+  await match('.configStatus[data-state=failed]')
   await click('.traceRows [data-route=rule]')
   await match('.traceEditRule')
   await click('.traceActions button[aria-pressed=false]')
@@ -1430,6 +1451,8 @@ async function verifyInspector(win, guest, shell, page, dismiss, readClipboard) 
     '301 new calls while paused with one dropped'
   )
   console.log('trace-retention-verified')
+  assert.equal(await shell("!!document.querySelector('.traceLoss')"), false)
+  await match('.configStatus[data-state=failed]')
   assert.equal(await shell("!!document.querySelector('.traceEditRule')"), false)
   await click('.traceActions button[aria-pressed=true]')
   await match('.traceExpired button')
@@ -1443,6 +1466,14 @@ async function verifyInspector(win, guest, shell, page, dismiss, readClipboard) 
     await shell(
       "document.activeElement.matches('.traceRows button:first-child[aria-pressed=true]')"
     )
+  )
+  await match('.configStatus[data-state=evicted]:disabled')
+  const losses = () => shell("[...document.querySelectorAll('.traceLoss>*')].map(e=>e.textContent)")
+  const lost = await losses()
+  assert.deepEqual(lost, ['4 no longer retained', 'Failed 4', 'Auth 1'])
+  assert.equal(
+    await shell('!!document.querySelector(\'.traceCodes option[value="code:99991691"]\')'),
+    false
   )
   const readingPosition = () =>
     shell(`(()=>{
@@ -1459,6 +1490,29 @@ async function verifyInspector(win, guest, shell, page, dismiss, readClipboard) 
   })()`)
   const reading = await readingPosition()
   assert.ok(reading[1] < 0)
+  const summaryKey = (key) =>
+    shell(
+      `document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,key:'${key}'}))`
+    )
+  await click('.traceSummary')
+  await match(summary + ' .callInspect')
+  await click('.callInspect')
+  assert.deepEqual(await losses(), lost)
+  await match('.callOccurrences button')
+  assert.equal(await shell("document.querySelectorAll('.callOccurrences button').length"), 300)
+  await shell("document.querySelector('.callOccurrences button').focus()")
+  await summaryKey('End')
+  assert.ok(await shell("document.activeElement.matches('.callOccurrences button:last-child')"))
+  await summaryKey('ArrowUp')
+  assert.ok(
+    await shell("document.activeElement.matches('.callOccurrences button:nth-last-child(2)')")
+  )
+  await summaryKey('Escape')
+  await until(() => shell("document.activeElement.matches('.callInspect')"), 'restore group focus')
+  await summaryKey('Escape')
+  await until(() => shell("document.activeElement.matches('.traceSummary')"), 'restore stats focus')
+  assert.deepEqual(await readingPosition(), reading)
+  console.log('call-summary-verified', engine)
   const followed = () =>
     shell("document.querySelector('.traceRows [aria-pressed=true]')?.dataset.id")
   const head = await followed()
@@ -1492,7 +1546,72 @@ async function verifyInspector(win, guest, shell, page, dismiss, readClipboard) 
   )
   console.log('trace-filter-verified', engine)
   console.log('auth-diagnostics-verified', engine)
-  await verifyCallbackDiagnostics({ page, shell, until, click, match, engine })
+  await verifyCallbackDiagnostics({ page, shell, until, click, match, engine, readClipboard })
+  assert.deepEqual(await losses(), [])
+  const picker = dialog.showOpenDialog
+  try {
+    dialog.showOpenDialog = async () => ({ canceled: true, filePaths: [] })
+    assert.equal((await invoke('notAWebApi')).errorCode, 1001)
+    assert.equal((await invoke('chooseVideo')).errorCode, 1301001)
+  } finally {
+    dialog.showOpenDialog = picker
+  }
+  await match('.traceCodes option[value="code:1301001"]')
+  await search('1001')
+  await until(async () => (await names()).length === 1, 'exact unsupported code')
+  assert.deepEqual(await names(), ['notAWebApi'])
+  await search('chooseVideo')
+  await until(
+    () => shell("document.querySelectorAll('.traceCodes optgroup option').length===1"),
+    'picker follows method'
+  )
+  await shell(`(()=>{
+    const picker=document.querySelector('.traceCodes')
+    picker.value='code:1301001'
+    picker.dispatchEvent(new Event('change',{bubbles:true}))
+  })()`)
+  await until(
+    () => shell("document.querySelector('.traceActions input').value==='chooseVideo code:1301001'"),
+    'combine error code and method'
+  )
+  await match('.traceFilters [data-filter=all][aria-pressed=true]')
+  assert.deepEqual(await names(), ['chooseVideo'])
+  await search('')
+  await until(async () => (await names()).length === 2, 'cleared numeric search')
+  await click('.traceActions button:last-of-type')
+  await match('.traceEmpty')
+  console.log('trace-codes-verified', engine)
+  // A replacement list reuses slot 1. Keep the two versions separate even
+  // when the method is identical. Mocked page notices are still notices.
+  for (const status of ['success', 'fail']) {
+    await invoke('$syncMockList', {
+      mockList: [
+        { apiName: 'getNetworkType', response: { status } },
+        { apiName: 'pageshow', response: { status: 'success' } }
+      ]
+    })
+    await invoke('getNetworkType')
+  }
+  await invoke('pageshow', { persisted: false })
+  await until(
+    () => shell("document.querySelectorAll('.traceRows [data-route=pageRule]').length===3"),
+    'replaced page rules'
+  )
+  await click('.traceSummary')
+  await match(summary + ' .callGroup')
+  assert.deepEqual(
+    await shell("[...document.querySelectorAll('.callName code')].map(c=>c.textContent)"),
+    ['getNetworkType', 'getNetworkType']
+  )
+  assert.equal(
+    await shell(
+      "new Set([...document.querySelectorAll('.callName small')].map(e=>e.textContent)).size"
+    ),
+    2
+  )
+  await shell("window.larto.invoke('jsapi:clearLog')")
+  await match('.traceEmpty')
+  assert.ok(await shell("document.activeElement.matches('.traceActions input[type=search]')"))
   await verifyPreservedAuth({
     guest,
     shell,
@@ -1544,7 +1663,15 @@ async function verifyInspector(win, guest, shell, page, dismiss, readClipboard) 
 
 // API results and page delivery are independent. These calls hit the same
 // failing settings rule. Only the callback target changes between requests.
-async function verifyCallbackDiagnostics({ page, shell, until, click, match, engine }) {
+async function verifyCallbackDiagnostics({
+  page,
+  shell,
+  until,
+  click,
+  match,
+  engine,
+  readClipboard
+}) {
   await click('.traceFilters [data-filter=all]')
   await shell(`(()=>{
     window.deliveryEvents=[]
@@ -1606,6 +1733,27 @@ async function verifyCallbackDiagnostics({ page, shell, until, click, match, eng
     () => shell("document.querySelectorAll('.traceRows button').length===3"),
     'only affected rows'
   )
+  const affected = await shell(
+    "[...document.querySelectorAll('.traceRows button')].map(b=>b.dataset.id)"
+  )
+  await click('.traceSummary')
+  await match('.callGroup .callIssues')
+  await click('.callInspect')
+  await match('.callSubsets [data-subset=callbacks]')
+  await click('.callSubsets [data-subset=callbacks]')
+  await match('.callSubsets [data-subset=callbacks][aria-pressed=true]')
+  assert.deepEqual(
+    await shell("[...document.querySelectorAll('.callOccurrences button')].map(b=>b.dataset.id)"),
+    affected
+  )
+  await click('.callOccurrences button:nth-child(2)')
+  await match('.traceDetail [data-callback=missingFailure]')
+  assert.equal(await shell('document.activeElement.dataset.id'), affected[1])
+  await click('.traceSummary')
+  await match('.callFailure')
+  await click('.callFailure')
+  await match('.traceDetail [data-callback=failureException]')
+  assert.equal(await shell('document.activeElement.dataset.id'), affected[0])
   for (const [index, note] of ['failureException', 'missingFailure', 'sharedName'].entries()) {
     await click('.traceRows button:nth-child(' + (index + 1) + ')')
     await match('.traceDetail[data-state=failed] [data-callback=' + note + ']')
@@ -1621,6 +1769,7 @@ async function verifyCallbackDiagnostics({ page, shell, until, click, match, eng
   )
   await click('.traceRows [data-route=auth]')
   await match('.traceDetail[data-hint=login] [data-callback=missingFailure]')
+  await match('.traceCopyAuth + .traceLogin')
   await click('.traceDetail .activityLink')
   await match(
     '.activityList[data-source=' +
@@ -1634,9 +1783,32 @@ async function verifyCallbackDiagnostics({ page, shell, until, click, match, eng
     await shell("document.querySelector('.activityDetail').textContent.includes('sentinel')"),
     false
   )
+  await shell(
+    "document.querySelector('.activityRow[data-anchor]').dispatchEvent(new MouseEvent('dblclick',{bubbles:true}))"
+  )
+  await match('.activityRecord .traceDetail[data-hint=login] [data-callback=missingFailure]')
+  await match('.activityRecord .traceCopyAuth')
+  await click('.activityRecord .traceCopyAuth')
+  await until(
+    () => readClipboard()?.includes('requestAuthCode'),
+    'copy the selected auth diagnostic'
+  )
+  assert.match(readClipboard(), /99991691/)
+  assert.doesNotMatch(readClipboard(), /sentinel|cli_check|https?:/)
+  assert.ok(
+    await shell(
+      "!document.querySelector('.activityRecord .traceLogin,.activityRecord .traceMockRule,.activityRecord .activityLink')"
+    )
+  )
+  assert.ok(
+    await shell("!document.querySelector('.activityRecord').textContent.includes('sentinel')")
+  )
   await shell("window.larto.invoke('network:clear')")
   await match('.activityPanel>.activityEmpty')
-  assert.equal(await shell("!!document.querySelector('.activityList,.activityDetail')"), false)
+  assert.equal(
+    await shell("!!document.querySelector('.activityList,.activityDetail,.activityRecord')"),
+    false
+  )
   await click('.activityBack')
   await match('.traceDetail[data-hint=login] [data-callback=missingFailure]')
   console.log('activity-jsapi-verified', engine)

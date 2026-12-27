@@ -51,7 +51,12 @@ export function ContactReference({
   )
 }
 
-export function ContactCheck({ method, spec, trace }: Props & { trace: ContactTrace }) {
+export function ContactCheck({
+  method,
+  spec,
+  trace,
+  readOnly
+}: Props & { readOnly?: boolean; trace: ContactTrace }) {
   const t = useT()
   const issues = contactIssues(spec, trace.shape)
   const present = spec.fields.filter((_, i) => trace.shape[i] !== 'missing').map(([name]) => name)
@@ -72,9 +77,11 @@ export function ContactCheck({ method, spec, trace }: Props & { trace: ContactTr
         </p>
       )}
       <p>{t(method === 'mailto' ? 'contact.mail' : 'contact.phone')}</p>
-      <button type="button" onClick={() => openMethods(method)}>
-        {t('contact.catalog')} →
-      </button>
+      {!readOnly && (
+        <button type="button" onClick={() => openMethods(method)}>
+          {t('contact.catalog')} →
+        </button>
+      )}
     </section>
   )
 }

@@ -180,6 +180,20 @@ export async function verifyNetworkDock({
   )
   await click('.activityFilters [data-filter=problems]')
   await match('.activityRow[data-anchor][data-kind=network]')
+  await click('.activityOpen')
+  await match('.activityRecord[data-kind=network][data-id="' + stock.id + '"] .networkPhases')
+  assert.equal(
+    await shell("document.querySelector('.activityRecord [data-phase=wait] b').textContent"),
+    await shell(
+      "document.querySelector('.activityOriginal .networkDetail [data-phase=wait] b').textContent"
+    )
+  )
+  const summary = readClipboard()
+  await shell("window.larto.invoke('app:copyText','before activity copy')")
+  await click('.activityRecord .copyRequest')
+  await until(() => readClipboard() === summary, 'same redacted network summary')
+  await click('.activityOpen')
+  await match('.activityFilters [data-filter=problems][aria-pressed=true]')
   await click('.activityBack')
   await match('.networkRows button[data-id="' + stock.id + '"][aria-pressed=true]')
   await match('.networkTabs [data-filter=failed][aria-pressed=true]')

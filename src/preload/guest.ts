@@ -107,6 +107,7 @@ let seq = 0
 let mockRules: MockRule[] = []
 let ruleNumbers: number[] | undefined
 let pageRules = false
+let pageRuleRevision = 0
 let committedSnapshot = false
 let revision = -1
 
@@ -435,6 +436,7 @@ function invoke(
       mockRules = parseMockRules(list)
       ruleNumbers = undefined
       pageRules = true
+      pageRuleRevision++
       revision = Math.max(revision, 0) // ignore a late ready response
     }
     setTimeout(() => deliver(p, { errMsg: `${name}:ok` }, true), 0)
@@ -465,9 +467,11 @@ function invoke(
         ? { acceleration: args.enable ? ('start' as const) : ('stop' as const) }
         : {}),
       documentId: currentDocumentId(),
-      ...(!pageRules && committedSnapshot && ruleNumbers?.[index] !== undefined
-        ? { ruleRevision: revision }
-        : {}),
+      ...(pageRules
+        ? { pageRuleRevision }
+        : committedSnapshot && ruleNumbers?.[index] !== undefined
+          ? { ruleRevision: revision }
+          : {}),
       method: name.slice(0, 120),
       pageRule: pageRules,
       ruleNumber: ruleNumbers?.[index] ?? index + 1,

@@ -773,6 +773,39 @@ it('retires pending PC and LAN previews across same-document round trips and ide
   }
 })
 
+it.each(['', 'about:blank'])(
+  'holds the first address through a device change on the bootstrap document (%j)',
+  async (url) => {
+    const guest = Object.assign(new EventEmitter(), {
+      id: 718,
+      isDestroyed: () => false,
+      isLoadingMainFrame: () => false,
+      getURL: () => url,
+      loadURL: vi.fn(async () => undefined),
+      reload: vi.fn(),
+      debugger: Object.assign(new EventEmitter(), {
+        isAttached: () => true,
+        sendCommand: vi.fn(async () => undefined)
+      })
+    })
+    fromId.mockReturnValue(guest)
+    await guestManager.attach(guest.id)
+    try {
+      guestManager.deviceSwitch(guest.id, 'phone', 'begin')
+      const pending = guestManager.navigate(guest as unknown as WebContents, 'https://example.org/')
+      expect(guest.loadURL).not.toHaveBeenCalled()
+      await guestManager.setDevice(guest.id, 'iphone-13', undefined, { reload: true })
+      expect(guest.reload).not.toHaveBeenCalled()
+      expect(guest.loadURL).not.toHaveBeenCalled()
+      guestManager.deviceSwitch(guest.id, 'phone', 'applied')
+      await pending
+      expect(guest.loadURL).toHaveBeenCalledExactlyOnceWith('https://example.org/')
+    } finally {
+      guest.emit('destroyed')
+    }
+  }
+)
+
 it('cancels a queued reload when a closed page changes its address before dispatch', async () => {
   const host = {} as WebContents
   const guest = Object.assign(new EventEmitter(), {

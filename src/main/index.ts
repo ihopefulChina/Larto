@@ -993,6 +993,8 @@ async function bootstrap(): Promise<void> {
           trace.hints[7] !== 'authRateLimit' ||
           trace.hints[8] !== 'authProxy' ||
           trace.hints[9] !== 'authTimeout' ||
+          trace.byCode?.[1014]?.join(',') !== '7,8' ||
+          trace.byHttp?.[429]?.join(',') !== '7' ||
           trace.byFilter?.auth.join(',') !== '3,4,6,7,8,9' ||
           trace.accessReview?.join(',') !== '3,4,5,6,7,8,9' ||
           trace.byFilter?.pages.join(',') !== '1,2' ||

@@ -8,6 +8,7 @@ import type { TraceRow } from '../src/renderer/src/jsapi/trace'
 import {
   activityBar,
   captureActivity,
+  locateActivity,
   activitySamples,
   hasEnd
 } from '../src/renderer/src/lib/activity'
@@ -72,6 +73,7 @@ const network = {
     {
       id: 2,
       startMs: 900,
+      navigation: 9,
       method: 'GET',
       origin: 'https://private.test',
       path: '/order',
@@ -104,6 +106,42 @@ const calls = [
   }
 ] as TraceRow[]
 const target = { source: 'console', id: 4, at: 920 } as const
+it('resolves only the exact source, occurrence and start time even across identical labels', () => {
+  const buffers = [
+    { source: 'console', rows: logs.rows },
+    { source: 'network', rows: network.rows },
+    { source: 'jsapi', rows: calls }
+  ] as const
+  for (const buffer of buffers) {
+    const key = { source: buffer.source, id: 2, at: 900 }
+    const result = locateActivity(key, buffer)
+    expect(result?.row).toBe(buffer.rows[0])
+    expect(result?.source).toBe(buffer.source)
+    for (const other of buffers) {
+      if (other !== buffer) expect(locateActivity(key, other)).toBeUndefined()
+    }
+    expect(locateActivity({ ...key, at: 901 }, buffer)).toBeUndefined()
+    expect(locateActivity({ ...key, id: 4 }, buffer)).toBeUndefined()
+    expect(locateActivity(key, { source: buffer.source, rows: [] })).toBeUndefined()
+  }
+  expect(locateActivity(target, buffers[0])?.row).toBe(logs.rows[1])
+  expect(locateActivity(target, { source: 'console', rows: logs.rows.slice(0, 1) })).toBeUndefined()
+})
+it('reads updated completion data without changing a pending timeline or sending identifiers', () => {
+  const key = { source: 'jsapi', at: 910, id: 4 } as const
+  const data = captureActivity(key, logs, network, calls, 0, 1000)!
+  const finished = { ...calls[2]!, durationMs: 110, state: 'ok' as const }
+  const updated = locateActivity(key, { source: 'jsapi', rows: [finished] })
+  expect(updated?.row).toBe(finished)
+  expect(data.items[data.anchor]).toMatchObject({ pending: true, durationMs: 90 })
+  expect(data.items[2]).toMatchObject({ navigation: 9 })
+  expect(Object.keys(activitySamples(data.items, 910)[2]!).sort()).toEqual([
+    'durationMs',
+    'offsetMs',
+    'problem',
+    'source'
+  ])
+})
 it('never silently changes the selected occurrence, including after eviction', () => {
   const data = captureActivity(target, logs, network, calls, 3, 1000)!
   expect(data.anchor).toBe(1)

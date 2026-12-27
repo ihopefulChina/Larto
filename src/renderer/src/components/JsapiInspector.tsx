@@ -1,14 +1,15 @@
 import { traceCondition } from '@shared/jsapi-catalog'
 import { openMethods, useMethodCatalog } from '@/jsapi/catalog'
 import { networkLimitLabel, networkProfiles } from '@shared/network'
-import { BACKLIGHT_METHODS } from '@shared/backlight'
-import { AccessDetails } from './AccessDetails'
-import { ContactCheck } from './ContactDetails'
-import { VibrationDetail } from './VibrationFeedback'
+import {
+  TraceRecord,
+  readTraceReport,
+  traceControls,
+  timestamp,
+  useTraceLabels
+} from './TraceRecord'
 import { BacklightControl } from '@/components/BacklightControl'
-import { isAccelerometer } from '@shared/accelerometer'
 import { AccelerometerControl } from './AccelerometerControl'
-import { COMPASS_METHODS } from '@shared/compass'
 import { CompassControl } from '@/components/CompassControl'
 import '../styles/inspector.css'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
@@ -18,13 +19,23 @@ import {
   type TraceFilter,
   type TraceReport
 } from '@shared/jsapi-diagnostics'
-import { jsapiTrace, onlyEventCountsChanged, traceObservations, type TraceRow } from '@/jsapi/trace'
+import {
+  jsapiTrace,
+  onlyEventCountsChanged,
+  traceObservations,
+  retainSnapshot,
+  type TraceHistory,
+  type TraceLoss,
+  type TraceRow
+} from '@/jsapi/trace'
 import { loginProgress } from '@/lib/login-progress'
 import { ActivityLink } from './ActivityPanel'
+import { CallSummaryPanel } from './CallSummaryPanel'
+import { captureCalls, isInvocation, type CallBatch } from '@/jsapi/call-summary'
 import { invoke, on } from '@/lib/bridge'
 import { showLoginWindow, useApp, useT } from '@/store/app'
 import { openPermissions } from './modals/SitePermissionsModal'
-import { JSAPI_LOCATION_UPDATES, JSAPI_NETWORK_METHODS, NETWORK_LISTENERS } from '@shared/jsapi'
+import { NETWORK_LISTENERS } from '@shared/jsapi'
 import { findDeviceProfile } from '@shared/devices'
 import { isScanMethod } from '@shared/scan'
 import {
@@ -41,84 +52,18 @@ import { canCreateRule, editableRuleIndex } from '@/jsapi/mock-editor'
 
 import {
   traceView,
+  traceQuery,
   simulated,
-  traceStatus,
+  type CodeChoice,
   type TraceContext,
   type CatalogFocus
 } from '@/jsapi/trace-view'
 
 interface Snapshot {
   cursor: number
+  history: TraceHistory | undefined
   rows: TraceRow[]
   report: TraceReport
-}
-
-function OrientationDetail({ state }: { state: NonNullable<TraceRow['orientation']> }) {
-  const t = useT()
-  const { angle, hint, landscape, source, locked, supportsLock } = state
-  return (
-    <p data-orientation={hint ?? 'default'}>
-      <code>orientation</code> {landscape ? 'landscape' : 'portrait'} · {angle}° ·{' '}
-      {source !== 'system' && <>{t(`trace.page.${source}` as const)} · </>}
-      {t(
-        locked
-          ? landscape
-            ? 'device.lockedLandscape'
-            : 'device.lockedPortrait'
-          : supportsLock
-            ? 'device.follow'
-            : 'device.ignored'
-      )}
-    </p>
-  )
-}
-
-function timestamp(ms: number, precise = false) {
-  const d = new Date(ms)
-  const clock = [d.getHours(), d.getMinutes(), d.getSeconds()]
-    .map((n) => String(n).padStart(2, '0'))
-    .join(':')
-  return precise ? clock + '.' + String(d.getMilliseconds()).padStart(3, '0') : clock
-}
-
-function duration(ms: number) {
-  return ms < 1000 ? Math.round(ms) + ' ms' : (ms / 1000).toFixed(2) + ' s'
-}
-
-function previewHint(row: TraceRow) {
-  if (row.method !== 'openSchema' || row.route !== 'main') return
-  if (row.previewIssue) return // Use the checked snapshot hint for this specific failure.
-  if (row.state === 'pending') return 'schema.pending'
-  if (row.state === 'ok') return 'schema.opened'
-  switch (row.errorCode) {
-    case 104:
-      return 'schema.invalid'
-    case 1001:
-      return 'schema.blocked'
-    case 1002:
-      return 'trace.hint.cancel'
-    case 1014:
-      return 'schema.unavailable'
-  }
-}
-
-function scanHint(row: TraceRow) {
-  if (!isScanMethod(row.method)) return
-  if (row.route === 'fixed') return 'scan.off'
-  if (row.route === 'unsupported' && row.method === 'biz.util.scan') return 'methods.scanOff'
-  if (row.route !== 'shell') return
-  if (row.state === 'pending') return 'scan.pending'
-  if (row.state === 'ok') return 'scan.sent'
-  switch (row.errorCode) {
-    case 1001:
-      return 'scan.pc'
-    case 1505001:
-      return 'scan.busy'
-    case 1505002:
-      return 'trace.hint.cancel'
-    case 112:
-      return 'scan.background'
-  }
 }
 
 function NetworkControl({ pc, pin }: { pc: boolean; pin: () => void }) {
@@ -181,6 +126,73 @@ function NetworkControl({ pc, pin }: { pc: boolean; pin: () => void }) {
   )
 }
 
+function LossNotice({ loss, load }: { loss: TraceLoss; load: boolean }) {
+  const t = useT()
+  return (
+    <div className="traceLoss" title={t('trace.lossHelp')}>
+      <strong>
+        {t(load ? 'trace.loadOmitted' : 'trace.omitted').replace('{n}', String(loss.total))}
+      </strong>
+      {loss.failed > 0 && (
+        <span className="lostFailures">
+          {t('trace.failed')} {loss.failed}
+        </span>
+      )}
+      {loss.auth > 0 && (
+        <span>
+          {t('trace.auth')} {loss.auth}
+        </span>
+      )}
+      {loss.unfinished > 0 && (
+        <span>
+          {t('trace.unfinished')} {loss.unfinished}
+        </span>
+      )}
+    </div>
+  )
+}
+
+function CodePicker({
+  codes,
+  http,
+  onSelect
+}: {
+  codes: CodeChoice[]
+  http: CodeChoice[]
+  onSelect: (token: string) => void
+}) {
+  const t = useT()
+  const options = (items: CodeChoice[], http: boolean) => {
+    if (!items.length) return null
+    return (
+      <optgroup label={t(http ? 'trace.httpGroup' : 'trace.codeGroup')}>
+        {items.map(({ code, count }) => (
+          <option key={code} value={(http ? 'status-code:' : 'code:') + code}>
+            {http ? 'HTTP ' : ''}
+            {code} ({count})
+          </option>
+        ))}
+      </optgroup>
+    )
+  }
+  if (!codes.length && !http.length) return null
+  return (
+    <select
+      className="traceCodes"
+      value=""
+      title={t('trace.codeHelp')}
+      aria-label={t('trace.codes')}
+      onChange={(event) => onSelect(event.target.value)}
+    >
+      <option value="" disabled>
+        {t('trace.codes')}
+      </option>
+      {options(codes, false)}
+      {options(http, true)}
+    </select>
+  )
+}
+
 // Only the footer needs to update while the user reads a frozen list.
 function QueuedCalls({ since }: { since: number }) {
   const t = useT()
@@ -209,9 +221,7 @@ function QueuedCalls({ since }: { since: number }) {
 
 export function JsapiInspector({ active }: { active: boolean }) {
   const t = useT()
-  const connectivity = useApp((s) => s.connectivity)
   const activeSite = useSimulator(canManageSite)
-  const tracking = useSimulator((s) => s.tracking)
   const pc = useApp(
     (s) => findDeviceProfile(s.deviceProfiles, s.settings.deviceId).device.platform === 'pc'
   )
@@ -227,9 +237,19 @@ export function JsapiInspector({ active }: { active: boolean }) {
   const focusRow = useRef(false)
   const expiredButton = useRef<HTMLButtonElement>(null)
   const [selected, setSelected] = useState<number>()
+  const [summary, setSummary] = useState<CallBatch>()
+  const summaryButton = useRef<HTMLButtonElement>(null)
+  const summaryReturn = useRef<number | null>(null)
+  const search = useRef<HTMLInputElement>(null)
+  const resetSummary = () => {
+    setSummary(undefined)
+    if (!document.activeElement?.closest('.callSummary')) summaryReturn.current = null
+  }
   const focusMethod = useApp((s) => s.focusJsapiMethod)
   useLayoutEffect(() => {
     if (!active || !focusMethod) return
+    setSummary(undefined)
+    summaryReturn.current = null
     setFilter(typeof focusMethod === 'string' ? 'all' : 'events')
     setQuery(typeof focusMethod === 'string' ? focusMethod : focusMethod.event)
     setOrigin(typeof focusMethod === 'string' ? 'method' : 'event')
@@ -253,6 +273,7 @@ export function JsapiInspector({ active }: { active: boolean }) {
   useLayoutEffect(
     () =>
       on('guest:identityChanged', () => {
+        resetSummary()
         setOrigin(undefined)
         setQuery('')
         setFilter('all')
@@ -266,6 +287,7 @@ export function JsapiInspector({ active }: { active: boolean }) {
   useLayoutEffect(
     () =>
       jsapiTrace.onReset((retained) => {
+        resetSummary()
         if (!retained.length) {
           setFilter((value) => (value === 'callbacks' ? 'all' : value))
           reading.current = undefined
@@ -277,11 +299,11 @@ export function JsapiInspector({ active }: { active: boolean }) {
         }
         setSnapshot((previous) => {
           if (!previous) return
-          const ids = new Set(previous.rows.map((row) => row.id))
-          const rows = retained.filter((row) => ids.has(row.id))
+          const { rows, history } = retainSnapshot(previous, retained)
           // A frozen comparison never polls again. Rebuild the same flags as a live batch.
           return {
             cursor: previous.cursor,
+            history,
             rows,
             report: { ...analyzeJsapi(traceObservations(rows)), source: 'TypeScript' }
           }
@@ -289,7 +311,7 @@ export function JsapiInspector({ active }: { active: boolean }) {
       }),
     []
   )
-  const frozen = paused || !!context
+  const frozen = paused || !!context || !!summary
   useEffect(() => {
     if (frozen || !active) return
     let live = true
@@ -301,18 +323,14 @@ export function JsapiInspector({ active }: { active: boolean }) {
       const rows = jsapiTrace.read()
       if (rows.length && rows !== previous?.rows) {
         const generation = jsapiTrace.generation
-        let report: TraceReport
-        if (previous && onlyEventCountsChanged(previous.rows, rows)) report = previous.report
-        else {
-          const calls = traceObservations(rows)
-          report = await invoke('jsapi:analyze', calls).catch((): TraceReport => ({
-            ...analyzeJsapi(calls),
-            source: 'TypeScript'
-          }))
-        }
+        const history = jsapiTrace.history
+        const report =
+          previous && onlyEventCountsChanged(previous.rows, rows)
+            ? previous.report
+            : await readTraceReport(rows)
         if (!live) return
         if (jsapiTrace.generation === generation) {
-          previous = { cursor: rows.at(-1)!.id, rows, report }
+          previous = { cursor: rows.at(-1)!.id, rows, report, history }
           setSnapshot(previous)
         }
       }
@@ -327,16 +345,27 @@ export function JsapiInspector({ active }: { active: boolean }) {
   const rows = snapshot?.rows ?? []
   const report = snapshot?.report
   const config = report?.configIndex == null ? undefined : rows[report.configIndex]
+  const firstLoss = snapshot?.history?.firstLoad
+  const configLost = !config && rows[0]?.current && firstLoss?.config
+  const loss = context
+    ? context.load === rows[0]?.load
+      ? firstLoss
+      : undefined
+    : snapshot?.history?.all
+  const notice = loss && <LossNotice loss={loss} load={!!context} />
   const { entries } = useMethodCatalog()
-  const { groups, visible, chosen, expired, hidden } = traceView(rows, report, entries, {
-    filter,
-    query,
-    origin,
-    selected,
-    context
-  })
-  const contact =
-    chosen?.contact && entries.find((entry) => entry.method === chosen.method)?.contact
+  const { groups, visible, chosen, expired, hidden, codes, http } = traceView(
+    rows,
+    report,
+    entries,
+    {
+      filter,
+      query,
+      origin,
+      selected,
+      context
+    }
+  )
   const pageOrigin = useSimulator(currentMockOrigin)
   const editable = chosen && editableRuleIndex(chosen, targets, rules, pageOrigin)
   // A frozen row can outlive the live log. The snapshot remains readable, but
@@ -417,32 +446,11 @@ export function JsapiInspector({ active }: { active: boolean }) {
   }
   const index = chosen ? rows.indexOf(chosen) : -1
   const hint = report?.hints[index]
-  const callbackNote = report?.callbackNotes?.find(([position]) => position === index)?.[1]
   const fileQuota = hint === 'tempQuota' ? 'temporary' : hint === 'savedQuota' ? 'saved' : undefined
-  const updates =
-    chosen &&
-    chosen.current &&
-    JSAPI_LOCATION_UPDATES.has(chosen.method) &&
-    (chosen.route === 'fixed' || chosen.route === 'location')
-  const light =
-    chosen &&
-    chosen.current &&
-    BACKLIGHT_METHODS.has(chosen.method) &&
-    (chosen.route === 'fixed' || chosen.route === 'shell')
-  const acceleration =
-    chosen &&
-    isAccelerometer(chosen.method) &&
-    (chosen.route === 'fixed' || chosen.route === 'shell')
-  const compass =
-    chosen &&
-    chosen.current &&
-    COMPASS_METHODS.has(chosen.method) &&
-    (chosen.route === 'fixed' || chosen.route === 'shell')
-  const pair = report?.resumes?.find(([, end]) => end === index)
-  const started = pair && rows[pair[0]]?.observedAt
+  const { updates, light, acceleration, compass } = traceControls(chosen)
   function rememberReading() {
     const el = list.current
-    if (!el || !active || pinnedNetwork.current !== undefined) return
+    if (!el || !active || summary || pinnedNetwork.current !== undefined) return
     const height = el.querySelector<HTMLElement>('button[data-id]')?.offsetHeight
     const row = height && el.scrollTop > 0 ? visible[Math.floor(el.scrollTop / height)] : undefined
     reading.current = height && row ? { id: row.id, offset: el.scrollTop % height } : undefined
@@ -460,7 +468,14 @@ export function JsapiInspector({ active }: { active: boolean }) {
     else rememberReading()
   }, [active, snapshot])
   useLayoutEffect(() => {
-    if (!active) return
+    if (!active || summary) return
+    if (summaryReturn.current !== null) {
+      if (list.current) list.current.scrollTop = summaryReturn.current
+      summaryReturn.current = null
+      const target = summaryButton.current?.disabled ? search.current : summaryButton.current
+      if (document.activeElement === document.body) target?.focus({ preventScroll: true })
+      return
+    }
     if (expired) {
       if (focusRow.current || document.activeElement === document.body)
         expiredButton.current?.focus()
@@ -473,6 +488,7 @@ export function JsapiInspector({ active }: { active: boolean }) {
     focusRow.current = false
   }, [
     active,
+    summary,
     selected,
     filter,
     query,
@@ -487,49 +503,25 @@ export function JsapiInspector({ active }: { active: boolean }) {
     if (active && chosen && pinnedNetwork.current === chosen.id)
       list.current?.querySelector('[aria-pressed=true]')?.scrollIntoView({ block: 'nearest' })
   }, [active, chosen, snapshot])
-  const source = (row: TraceRow) => {
-    if (row.route === 'main' && row.method === 'openSchema') return t('schema.title')
-    if (row.route === 'shell') {
-      if (BACKLIGHT_METHODS.has(row.method)) return t('light.source')
-      if (isAccelerometer(row.method))
-        return t(row.acceleration ? `accel.${row.acceleration}Source` : 'accel.source')
-      if (COMPASS_METHODS.has(row.method)) return t('compass.title')
-      if (isScanMethod(row.method)) return t('scan.title')
-      if (JSAPI_NETWORK_METHODS.has(row.method) || NETWORK_LISTENERS.has(row.method))
-        return t('network.simulate')
-    }
-    return t(`trace.route.${row.route}` as const) + (row.ruleNumber ? ' #' + row.ruleNumber : '')
-  }
-  const elapsed = (row: TraceRow) => (row.durationMs === null ? '—' : duration(row.durationMs))
-  const status = (row: TraceRow) => t(traceStatus(row))
+  const { source, elapsed, status } = useTraceLabels()
   const check = chosen?.authCheck
-  const notes = report?.authNotes?.filter(([row]) => row === index) ?? []
-  const fieldSummary =
-    check &&
-    (check.issues.length
-      ? t('trace.checkFields').replace('{fields}', check.issues.join(', '))
-      : t('trace.suppliedFields').replace('{fields}', check.fields.join(', ')))
-  const authHttp =
-    typeof chosen?.authNetwork === 'number' ? `HTTP ${chosen.authNetwork}` : undefined
-  const copyAuth = async () => {
-    if (!chosen || !check || !hint) return
-    const text = [
-      [check.method, status(chosen), chosen.errorCode].filter((v) => v !== null).join(' '),
-      !chosen.current && t('trace.previous'),
-      authHttp,
-      fieldSummary,
-      t(`trace.hint.${hint}` as const),
-      ...notes.map(([, note]) => t(`trace.note.${note}` as const))
-    ]
-      .filter(Boolean)
-      .join('\n')
-    try {
-      await invoke('app:copyText', text)
-      useApp.getState().showToast(t('preview.copied'))
-    } catch {
-      useApp.getState().showToast(t('preview.copyFailed'))
-    }
-  }
+  if (summary)
+    return (
+      <CallSummaryPanel
+        batch={summary}
+        notice={notice}
+        close={() => setSummary(undefined)}
+        locate={(row) => {
+          summaryReturn.current = null
+          reading.current = undefined
+          focusRow.current = true
+          setSelected(row.id)
+          setSummary(undefined)
+        }}
+      >
+        {active && <QueuedCalls since={snapshot?.cursor ?? 0} />}
+      </CallSummaryPanel>
+    )
   return (
     <section
       className="tracePanel"
@@ -552,18 +544,33 @@ export function JsapiInspector({ active }: { active: boolean }) {
             <span className="traceFrozen">{t('trace.frozen')}</span>
           </>
         ) : (
-          <input
-            type="search"
-            autoComplete="off"
-            spellCheck={false}
-            value={query}
-            placeholder={t('trace.search')}
-            aria-label={t('trace.search')}
-            onChange={(e) => {
-              setOrigin(undefined)
-              setQuery(e.target.value)
-            }}
-          />
+          <div className="traceSearch">
+            <input
+              type="search"
+              ref={search}
+              autoComplete="off"
+              spellCheck={false}
+              value={query}
+              placeholder={t('trace.search')}
+              title={t('trace.codeHelp')}
+              aria-label={t('trace.search')}
+              onChange={(e) => {
+                setOrigin(undefined)
+                setQuery(e.target.value)
+              }}
+            />
+            <CodePicker
+              codes={codes}
+              http={http}
+              onSelect={(token) => {
+                const text = traceQuery(query, origin).text
+                setQuery(text ? text + ' ' + token : token)
+                setSelected(undefined)
+                browseRows()
+                search.current?.focus()
+              }}
+            />
+          </div>
         )}
         <label>
           <input
@@ -585,7 +592,7 @@ export function JsapiInspector({ active }: { active: boolean }) {
               type="button"
               className="traceMethods"
               title={t('methods.title')}
-              onClick={() => openMethods(query)}
+              onClick={() => openMethods(traceQuery(query, origin).text)}
             >
               {t('methods.short')}
             </button>
@@ -671,10 +678,24 @@ export function JsapiInspector({ active }: { active: boolean }) {
             )}
             <button
               type="button"
+              className="traceSummary"
+              ref={summaryButton}
+              disabled={!visible.some(isInvocation)}
+              title={t('calls.open')}
+              onClick={() => {
+                browseRows()
+                summaryReturn.current = list.current?.scrollTop ?? 0
+                setSummary(captureCalls(visible))
+              }}
+            >
+              {t('calls.title')}
+            </button>
+            <button
+              type="button"
               className="configStatus"
-              data-state={config?.state}
+              data-state={configLost ? 'evicted' : config?.state}
               disabled={!config}
-              title={t('trace.config')}
+              title={t(configLost ? 'trace.configLostHelp' : 'trace.config')}
               onClick={() => {
                 setFilter('auth')
                 setQuery('')
@@ -682,11 +703,13 @@ export function JsapiInspector({ active }: { active: boolean }) {
                 setSelected(config?.id)
               }}
             >
-              config · {config ? status(config) : t('trace.unseen')}
+              config ·{' '}
+              {config ? status(config) : t(configLost ? 'trace.configLost' : 'trace.unseen')}
             </button>
           </>
         )}
       </div>
+      {notice}
       <div className="traceLine traceHead">
         <span>{t('trace.time')}</span>
         <span>{t('trace.method')}</span>
@@ -783,182 +806,44 @@ export function JsapiInspector({ active }: { active: boolean }) {
           )}
         </div>
       )}
-      {chosen && hint && (
-        <section className="traceDetail" data-state={chosen.state} data-hint={hint}>
-          <div>
-            <code>{chosen.method}</code>
-            <strong className="traceStatus" data-simulated={simulated(chosen) || undefined}>
-              {status(chosen)} {chosen.errorCode}
-            </strong>
-            {!context && (
-              <button
-                className="traceContext"
-                type="button"
-                onClick={() => showContext(check ? 'auth' : chosen.access ? 'access' : 'all')}
-              >
-                {t(check ? 'trace.authOrder' : chosen.access ? 'access.review' : 'trace.context')} →
-              </button>
-            )}
-            <ActivityLink source="jsapi" id={chosen.id} at={chosen.time} />
-          </div>
-          <p>
-            {[
-              !chosen.current && t('trace.previous') + ' #' + (chosen.load + 1),
-              timestamp(chosen.time, true),
-              source(chosen),
-              chosen.durationMs !== null && elapsed(chosen)
-            ]
-              .filter(Boolean)
-              .join(' · ')}
-          </p>
-          {callbackNote && (
-            <p className="traceCallback" data-callback={callbackNote}>
-              <strong>{t('trace.callbackTitle')}</strong>{' '}
-              {t(`trace.callback.${callbackNote}` as const)}
-            </p>
-          )}
-          {chosen.event ? (
-            <>
-              <p data-event={chosen.event.name}>
-                {chosen.event.index !== undefined && (
-                  <>
-                    <code>index = {chosen.event.index}</code> ·{' '}
-                  </>
-                )}
-                {chosen.event.count > 1 && (
-                  <>{t('trace.grouped').replace('{n}', String(chosen.event.count))} · </>
-                )}
-                {t(chosen.state === 'failed' ? 'trace.hint.eventFailed' : 'trace.hint.event')}
-              </p>
+      {chosen && report && hint && (
+        <TraceRecord
+          rows={rows}
+          chosen={chosen}
+          report={report}
+          login={
+            chosen.current &&
+            hint === 'login' &&
+            account.status !== 'signedIn' && (
               <button
                 type="button"
-                className="traceEventLink"
-                onClick={() => openMethods(chosen.method, true)}
+                className="traceLogin"
+                onClick={showLoginWindow}
+                disabled={!!progress && !progress.focus}
               >
-                {t('trace.related')}
+                {t(
+                  progress?.focus ? 'toolbar.resumeLogin' : (progress?.message ?? 'toolbar.login')
+                )}
               </button>
-            </>
-          ) : chosen.access &&
-            (chosen.route === 'fixed' || chosen.route === 'rule' || chosen.route === 'pageRule') ? (
+            )
+          }
+          withoutAuth={context?.mode === 'access' && !groups.auth.length}
+          header={
             <>
-              <AccessDetails trace={chosen.access} source={chosen.route} />
-              {context?.mode === 'access' && !groups.auth.length && (
-                <p className="accessNoAuth">{t('access.noAuth')}</p>
+              {!context && (
+                <button
+                  className="traceContext"
+                  type="button"
+                  onClick={() => showContext(check ? 'auth' : chosen.access ? 'access' : 'all')}
+                >
+                  {t(check ? 'trace.authOrder' : chosen.access ? 'access.review' : 'trace.context')}{' '}
+                  →
+                </button>
               )}
+              <ActivityLink source="jsapi" id={chosen.id} at={chosen.time} />
             </>
-          ) : chosen.contact && contact ? (
-            <>
-              {(chosen.route === 'rule' || chosen.route === 'pageRule') && (
-                <p>{t(`trace.hint.${chosen.route}`)}</p>
-              )}
-              <ContactCheck method={chosen.method} spec={contact} trace={chosen.contact} />
-            </>
-          ) : chosen.notice ? (
-            <>
-              <p>
-                {t(`trace.page.${chosen.notice.state}` as const)} ·{' '}
-                {started !== undefined && chosen.observedAt !== undefined && (
-                  <>
-                    <strong className="traceBackgroundTime">
-                      {t('trace.page.backgroundTime').replace(
-                        '{time}',
-                        duration(chosen.observedAt - started)
-                      )}
-                    </strong>{' '}
-                    ·{' '}
-                  </>
-                )}
-                {t('trace.page.count').replace('{count}', String(chosen.notice.count))}
-              </p>
-              <p data-source={chosen.notice.source}>
-                {chosen.notice.source === 'pc' ? (
-                  t('trace.page.pc')
-                ) : (
-                  <>
-                    <code>slideToClose</code> {String(chosen.notice.slide)} ·{' '}
-                    {t(`trace.page.${chosen.notice.source}` as const)} ·{' '}
-                    {t(chosen.notice.slide ? 'trace.page.close' : 'trace.page.back')}
-                  </>
-                )}
-              </p>
-              {chosen.notice.orientation && <OrientationDetail state={chosen.notice.orientation} />}
-            </>
-          ) : chosen.orientation ? (
-            <OrientationDetail state={chosen.orientation} />
-          ) : chosen.vibration ? (
-            <VibrationDetail notice={chosen.vibration} current={chosen.current && !pc} />
-          ) : chosen.network ? (
-            <p data-at-network={chosen.network}>
-              {NETWORK_LISTENERS.has(chosen.method) && chosen.errorCode === 1001
-                ? t('network.pcListener')
-                : [
-                    t('network.atCall'),
-                    chosen.limits
-                      ? networkLimitLabel(chosen.limits)
-                      : t(`network.profile.${chosen.network}`),
-                    t(`network.wifi.${connectivity[chosen.network].wifi}`)
-                  ].join(' · ')}
-              {chosen.errorCode === 1506001 && <> · {t('network.restoreWifi')}</>}
-            </p>
-          ) : light && (pc || chosen.route === 'fixed') ? (
-            <p>{t(pc ? 'light.pc' : 'light.help')}</p>
-          ) : acceleration && chosen.current && chosen.state !== 'pending' ? (
-            <p>
-              {t(
-                pc
-                  ? 'compass.pc'
-                  : chosen.acceleration === 'start'
-                    ? 'accel.start'
-                    : chosen.acceleration === 'stop'
-                      ? 'accel.stop'
-                      : 'accel.params'
-              )}
-            </p>
-          ) : compass ? (
-            <p>{t(pc ? 'compass.pc' : 'compass.help')}</p>
-          ) : updates && chosen.route === 'fixed' ? (
-            <p>{t(pc ? 'settings.location.pc' : 'settings.location.fixed')}</p>
-          ) : updates && chosen.state === 'ok' ? (
-            <p data-tracking={tracking}>
-              {t(`settings.location.${tracking === 'active' ? 'running' : tracking}` as const)}
-            </p>
-          ) : chosen.navigation ? (
-            <>
-              {chosen.navigation.reversed && (
-                <p>
-                  {t('trace.nav.reverse')} <code>iosRightItemsFlipped: true</code>
-                </p>
-              )}
-              {chosen.navigation.pcText && <p>{t('trace.nav.pc')}</p>}
-              <p>{t(chosen.navigation.retain ? 'trace.nav.keep' : 'trace.nav.reset')}</p>
-            </>
-          ) : chosen.leave ? (
-            <p data-leave={chosen.leave}>{t(`trace.leave.${chosen.leave}` as const)}</p>
-          ) : (
-            <p>
-              {authHttp && (
-                <>
-                  <strong>{authHttp}</strong>
-                  {' · '}
-                </>
-              )}
-              {t(previewHint(chosen) ?? scanHint(chosen) ?? (`trace.hint.${hint}` as const))}
-            </p>
-          )}
-          {fieldSummary && (
-            <p className="traceAuthFields" data-issues={!!check?.issues.length}>
-              {fieldSummary}
-            </p>
-          )}
-          {check && notes.length > 0 && (
-            <ul className="traceAuthNotes">
-              {notes.map(([, note]) => (
-                <li key={note} data-auth-note={note}>
-                  {t(`trace.note.${note}` as const)}
-                </li>
-              ))}
-            </ul>
-          )}
+          }
+        >
           {chosen.current && chosen.network && !(pc && NETWORK_LISTENERS.has(chosen.method)) && (
             <NetworkControl
               pc={pc}
@@ -1087,22 +972,7 @@ export function JsapiInspector({ active }: { active: boolean }) {
               {t(hasDraft ? 'trace.resumeRule' : 'settings.mocks.create')}
             </button>
           )}
-          {check && (
-            <button type="button" className="traceCopyAuth" onClick={copyAuth}>
-              {t('trace.copyAuth')}
-            </button>
-          )}
-          {chosen.current && hint === 'login' && account.status !== 'signedIn' && (
-            <button
-              type="button"
-              className="traceLogin"
-              onClick={showLoginWindow}
-              disabled={!!progress && !progress.focus}
-            >
-              {t(progress?.focus ? 'toolbar.resumeLogin' : (progress?.message ?? 'toolbar.login'))}
-            </button>
-          )}
-        </section>
+        </TraceRecord>
       )}
       <footer>
         <span>{t('trace.privacy')}</span>

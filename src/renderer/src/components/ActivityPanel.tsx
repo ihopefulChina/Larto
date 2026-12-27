@@ -27,6 +27,7 @@ import {
 import { invoke, on } from '@/lib/bridge'
 import { useApp, useT } from '@/store/app'
 import { BackIcon } from './icons'
+import { ActivityRecord } from './ActivityRecord'
 
 const ActivityContext = createContext<
   ((row: ActivityTarget, button: HTMLButtonElement) => void) | null
@@ -96,6 +97,12 @@ function ActivityPanel({ target, close }: { target: ActivityTarget; close: () =>
   const back = useRef<HTMLButtonElement>(null)
   const [data, setData] = useState<ActivitySnapshot | null>()
   const [radius, setRadius] = useState(2000)
+  const [expanded, setExpanded] = useState(false)
+  const list = useRef<HTMLDivElement>(null)
+  function showRecord(open: boolean) {
+    setExpanded(open)
+    list.current?.focus({ preventScroll: true })
+  }
   useLayoutEffect(() => {
     back.current?.focus()
     let live = true
@@ -105,6 +112,7 @@ function ActivityPanel({ target, close }: { target: ActivityTarget; close: () =>
       if (!live) return
       live = false
       setData(null)
+      setExpanded(false)
       if (back.current?.closest('.activityPanel')?.contains(document.activeElement))
         back.current.focus()
     }
@@ -143,7 +151,8 @@ function ActivityPanel({ target, close }: { target: ActivityTarget; close: () =>
         if (e.key !== 'Escape' || e.nativeEvent.isComposing || e.keyCode === 229) return
         e.stopPropagation()
         e.preventDefault()
-        close()
+        if (expanded) showRecord(false)
+        else close()
       }}
     >
       <div className="activityHead">
@@ -176,7 +185,13 @@ function ActivityPanel({ target, close }: { target: ActivityTarget; close: () =>
         )}
       </div>
       {data ? (
-        <ActivityTable data={data} radius={radius} />
+        <ActivityTable
+          data={data}
+          radius={radius}
+          list={list}
+          expanded={expanded}
+          showRecord={showRecord}
+        />
       ) : (
         <p className="activityEmpty" role="status">
           {t(data === null ? 'activity.expired' : 'activity.loading')}
@@ -193,7 +208,19 @@ function clock(at: number) {
 
 type Filter = 'all' | 'problems' | ActivitySource
 
-function ActivityTable({ data, radius }: { data: ActivitySnapshot; radius: number }) {
+function ActivityTable({
+  data,
+  radius,
+  list,
+  expanded,
+  showRecord
+}: {
+  data: ActivitySnapshot
+  radius: number
+  list: React.RefObject<HTMLDivElement | null>
+  expanded: boolean
+  showRecord: (open: boolean) => void
+}) {
   const t = useT()
   const { items, anchor } = data
   const [base, setBase] = useState(anchor)
@@ -203,7 +230,6 @@ function ActivityTable({ data, radius }: { data: ActivitySnapshot; radius: numbe
   const [filter, setFilter] = useState<Filter>('all')
   const [selected, setSelected] = useState(base)
   const [analysis, setAnalysis] = useState<{ center: number; report: ActivityReport }>()
-  const list = useRef<HTMLDivElement>(null)
   const sourceName = (source: ActivitySource) =>
     source === 'jsapi' ? 'JSAPI' : t(`activity.${source}`)
   const pivot = (index: number) => {
@@ -238,9 +264,26 @@ function ActivityTable({ data, radius }: { data: ActivitySnapshot; radius: numbe
   const current = index === undefined ? undefined : items[index]
   const crossing = new Set(report?.crossing)
   const activeRow = useRef<HTMLDivElement>(null)
+  const previousView = useRef<{ key: string; top: number } | null>(null)
   useLayoutEffect(() => {
+    if (range && index === undefined && expanded) {
+      showRecord(false)
+      return
+    }
+    const view = [filter, radius, base, center, index].join('/')
+    if (list.current) {
+      const saved = previousView.current
+      if (expanded && !saved) previousView.current = { key: view, top: list.current.scrollTop }
+      if (!expanded) {
+        previousView.current = null
+        if (saved?.key === view) {
+          list.current.scrollTop = saved.top
+          return
+        }
+      }
+    }
     activeRow.current?.scrollIntoView({ block: 'nearest' })
-  }, [index, filter, radius, base, center])
+  }, [index, filter, radius, base, center, expanded, range])
   const chip = (key: Filter, title: string, count: number) => (
     <button
       key={key}
@@ -300,11 +343,18 @@ function ActivityTable({ data, radius }: { data: ActivitySnapshot; radius: numbe
           if (
             index === undefined ||
             e.nativeEvent.isComposing ||
+            e.keyCode === 229 ||
             e.altKey ||
             e.metaKey ||
             e.ctrlKey
           )
             return
+          if (e.key === 'Enter') {
+            e.preventDefault()
+            e.stopPropagation()
+            if (!e.repeat) showRecord(!expanded)
+            return
+          }
           const pos = rows.indexOf(index)
           const next =
             e.key === 'ArrowDown'
@@ -338,6 +388,10 @@ function ActivityTable({ data, radius }: { data: ActivitySnapshot; radius: numbe
               data-anchor={i === base || undefined}
               data-problem={item.problem || undefined}
               data-crossing={crossing.has(i) || undefined}
+              onDoubleClick={() => {
+                setSelected(i)
+                showRecord(true)
+              }}
               onClick={() => {
                 setSelected(i)
                 list.current?.focus({ preventScroll: true })
@@ -360,9 +414,19 @@ function ActivityTable({ data, radius }: { data: ActivitySnapshot; radius: numbe
         )}
       </div>
       {current && index !== undefined && (
-        <div className="activityDetail" data-kind={current.source}>
-          <div>
+        <div
+          key={index}
+          className="activityDetail"
+          data-kind={current.source}
+          data-expanded={expanded}
+        >
+          <div className="activitySummary">
             <strong>{sourceName(current.source)}</strong> <time>{clock(current.at)}</time>
+            {current.navigation !== undefined && (
+              <span>
+                {t('activity.navigation')} #{current.navigation}
+              </span>
+            )}
             <span>
               {t(current.status)} {current.code}
             </span>
@@ -382,9 +446,30 @@ function ActivityTable({ data, radius }: { data: ActivitySnapshot; radius: numbe
                 {t('activity.center')}
               </button>
             )}
+            <button
+              className="activityOpen"
+              type="button"
+              aria-expanded={expanded}
+              title={
+                t(expanded ? 'activity.collapse' : 'activity.open') +
+                (expanded ? ' (Esc)' : ' (Enter)')
+              }
+              onClick={() => showRecord(!expanded)}
+            >
+              {t(expanded ? 'activity.collapse' : 'activity.open')}
+            </button>
           </div>
-          <pre dir="auto">{current.label}</pre>
-          {current.detail && <code>{current.detail}</code>}
+          {expanded ? (
+            <ActivityRecord
+              target={current}
+              focusList={() => list.current?.focus({ preventScroll: true })}
+            />
+          ) : (
+            <>
+              <pre dir="auto">{current.label}</pre>
+              {current.detail && <code>{current.detail}</code>}
+            </>
+          )}
         </div>
       )}
       <div className="activityFoot">

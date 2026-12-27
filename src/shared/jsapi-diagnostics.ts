@@ -423,6 +423,8 @@ export function analyzeJsapi(calls: TraceObservation[]) {
   const authNotes: [number, AuthNote][] = []
   const callbackNotes: [number, ReturnType<typeof callbackNote>][] = []
   const byFilter: FilterIndex = { failed: [], auth: [], mocked: [], pages: [], events: [] }
+  const byCode: Record<number, number[]> = {}
+  const byHttp: Record<number, number[]> = {}
   const accessReview = calls.some((c) => c.accessMock)
     ? calls.flatMap((c, i) => (c.accessMock || isAuthRoute(c.route) ? [i] : []))
     : undefined
@@ -436,7 +438,11 @@ export function analyzeJsapi(calls: TraceObservation[]) {
       }
     }
     if (call.current && call.route === 'config') configIndex = i
-    if (call.state === 'failed') byFilter.failed.push(i)
+    if (call.state === 'failed') {
+      byFilter.failed.push(i)
+      if (call.errorCode !== null) (byCode[call.errorCode] ??= []).push(i)
+      if (typeof call.authNetwork === 'number') (byHttp[call.authNetwork] ??= []).push(i)
+    }
     if (isMockRoute(call.route)) byFilter.mocked.push(i)
     if (isAuthRoute(call.route)) byFilter.auth.push(i)
     if (call.route === 'page') byFilter.pages.push(i)
@@ -447,6 +453,8 @@ export function analyzeJsapi(calls: TraceObservation[]) {
   })
   return {
     byFilter,
+    ...(Object.keys(byCode).length && { byCode }),
+    ...(Object.keys(byHttp).length && { byHttp }),
     ...(accessReview && { accessReview }),
     failed: byFilter.failed.length,
     auth: byFilter.auth.length,

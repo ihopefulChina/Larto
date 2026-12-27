@@ -105,7 +105,7 @@ export const DEFAULT_SETTINGS: Settings = {
   deviceId: DEFAULT_DEVICE_ID,
   customDevices: [],
   zoom: DEFAULT_ZOOM,
-  autoFit: false,
+  autoFit: true,
   toolbar: DEFAULT_TOOLBAR,
   shortcutOverrides: {},
   /** The debugger is what people open the tool for; start with it docked. */

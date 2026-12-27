@@ -175,7 +175,7 @@ impl Default for Settings {
             device_id: DEFAULT_DEVICE_ID.into(),
             custom_devices: Vec::new(),
             zoom: DEFAULT_ZOOM,
-            auto_fit: false,
+            auto_fit: true,
             toolbar: crate::toolbar::defaults(),
             shortcut_overrides: Default::default(),
             show_dev_tools: true,
@@ -207,6 +207,9 @@ impl Settings {
     pub fn validate(mut self) -> Result<Self, String> {
         if self.version != 1 {
             return Err("unsupported settings version".into());
+        }
+        if !(50..=150).contains(&self.zoom) {
+            return Err("saved zoom must be between 50 and 150".into());
         }
         crate::proxy::normalize(&mut self.proxy)?;
         if !(1024..=65535).contains(&self.mcp.port) {
@@ -258,6 +261,10 @@ impl Settings {
         let mut raw: Value = serde_json::from_str(value).map_err(|error| error.to_string())?;
         if !raw.is_object() {
             raw = Value::Object(serde_json::Map::new());
+        }
+        // Older profiles stored a fixed zoom without an auto-fit switch.
+        if raw.get("zoom").is_some() && raw.get("autoFit").is_none() {
+            raw["autoFit"] = Value::Bool(false);
         }
         let custom_devices = raw
             .as_object_mut()
@@ -327,6 +334,34 @@ mod tests {
         assert_eq!(settings.mcp.port, DEFAULT_MCP_PORT);
         assert!(settings.show_dev_tools);
         assert_eq!(settings.startup_panel, DebugPanel::DevTools);
+    }
+
+    #[test]
+    fn fit_follows_the_canvas_unless_a_fixed_zoom_was_saved() {
+        assert!(Settings::default().auto_fit);
+        for (raw, zoom, automatic) in [
+            (r#"{"theme":"light"}"#, 100, true),
+            (r#"{"autoFit":false}"#, 100, false),
+            (r#"{"zoom":100}"#, 100, false),
+            (r#"{"zoom":90}"#, 90, false),
+            (r#"{"autoFit":true,"zoom":75}"#, 75, true),
+        ] {
+            let settings = Settings::from_json(raw).unwrap();
+            assert_eq!((settings.zoom, settings.auto_fit), (zoom, automatic));
+            let saved = serde_json::to_string(&settings).unwrap();
+            assert_eq!(Settings::from_json(&saved).unwrap(), settings);
+        }
+    }
+
+    #[test]
+    fn fitted_percentages_below_the_saved_range_only_live_in_the_canvas() {
+        for zoom in [0, 38, 49, 50, 90, 100, 150, 151] {
+            let raw = serde_json::json!({ "zoom": zoom }).to_string();
+            assert_eq!(
+                Settings::from_json(&raw).is_ok(),
+                (50..=150).contains(&zoom)
+            );
+        }
     }
 
     #[test]

@@ -85,6 +85,7 @@ async function run() {
   // Enter must also work before the settings write and the layout frames
   // complete. Holding the save ensures the request actually overlaps them.
   const register = ipcMain.handle.bind(ipcMain)
+  let readyGuest
   ipcMain.handle = (channel, handle) =>
     register(channel, async (event, ...args) => {
       if (channel === 'settings:set' && args[0].deviceId === 'nexus-5') {
@@ -93,6 +94,7 @@ async function run() {
       }
       if (channel === 'guest:loadPage') submitted++
       const value = await handle(event, ...args)
+      if (channel === 'guest:ready') readyGuest = args[0]
       if (channel === 'guest:setDevice' && args[0].reload) deviceReady = true
       return value
     })
@@ -112,6 +114,11 @@ async function run() {
   await wait('.localStart [data-start=address]')
   ipcMain.handle = register
   const guest = webContents.getAllWebContents().find((w) => w.getType() === 'webview')
+  // The shell draws the start page before Chromium commits its initial blank document.
+  await until(
+    () => readyGuest === guest.id && !guest.isLoadingMainFrame() && guest.getURL() !== '',
+    'initial guest navigation'
+  )
   if (damaged) {
     await wait('.settingsRecovery')
     const state = await shell("window.larto.invoke('account:getState')")

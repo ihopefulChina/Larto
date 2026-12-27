@@ -318,24 +318,56 @@ async fn handle(State(service): State<Arc<Service>>, req: Request) -> Response {
         .into_response()
 }
 
-// Accept both spellings of the two parameterless live reads on the existing
-// pipe. Metadata, task requests and unusual inputs need the full SDK validator.
+// Keep ordinary reads valid tools/call requests even for an older host. A
+// missing arguments object on a log tool is an SDK error, unlike an empty one.
 fn tool_params(mut params: Value) -> Value {
-    let Some(fields) = params.as_object_mut() else {
+    let Some(fields) = params.as_object().filter(|fields| fields.len() == 2) else {
         return params;
     };
-    if fields.len() == 2
-        && matches!(
-            fields.get("name").and_then(Value::as_str),
-            Some("get_state" | "list_devices")
-        )
-        && fields
-            .get("arguments")
-            .and_then(Value::as_object)
-            .is_some_and(|args| args.is_empty())
-    {
-        fields.remove("arguments");
+    let (Some(name), Some(args)) = (
+        fields.get("name").and_then(Value::as_str),
+        fields.get("arguments").and_then(Value::as_object),
+    ) else {
+        return params;
+    };
+    let (mut limit, max) = match name {
+        "get_state" | "list_devices" if args.is_empty() => return json!({"name":name}),
+        "get_console" => (100, 500),
+        "get_jsapi_log" => (100, 300),
+        "network_log" => (50, 300),
+        _ => return params,
+    };
+    // Validate the entire request before adding defaults. Metadata, unknown
+    // fields and invalid arguments must reach the SDK without partial rewrites.
+    for (key, value) in args {
+        match (name, key.as_str()) {
+            (_, "limit") => {
+                // The SDK accepts integral JSON numbers such as 1.0 and 1e2.
+                let Some(n) = value.as_f64() else {
+                    return params;
+                };
+                if n.fract() != 0.0 || !(1.0..=f64::from(max)).contains(&n) {
+                    return params;
+                }
+                limit = n as u32;
+            }
+            ("get_console", "level")
+                if matches!(
+                    value.as_str(),
+                    Some("verbose" | "info" | "warning" | "error")
+                ) => {}
+            ("network_log", "filter")
+                if matches!(
+                    value.as_str(),
+                    Some("all" | "failed" | "slow" | "pending" | "xhr")
+                ) => {}
+            _ => return params,
+        }
     }
+    if name == "network_log" && !args.contains_key("filter") {
+        params["arguments"]["filter"] = json!("all");
+    }
+    params["arguments"]["limit"] = json!(limit);
     params
 }
 
@@ -404,7 +436,7 @@ mod tests {
     }
 
     #[test]
-    fn only_plain_reads_drop_empty_arguments() {
+    fn only_parameterless_reads_drop_empty_arguments() {
         for name in ["get_state", "list_devices"] {
             let simple = json!({"name":name});
             assert_eq!(tool_params(json!({"name":name,"arguments":{}})), simple);
@@ -422,6 +454,69 @@ mod tests {
         for original in [
             json!({"name":"clear_console","arguments":{}}),
             json!({"name":"set_zoom","arguments":{}}),
+        ] {
+            assert_eq!(tool_params(original.clone()), original);
+        }
+    }
+
+    #[test]
+    fn plain_log_reads_fill_defaults_on_the_existing_tool_pipe() {
+        for (name, expected) in [
+            ("get_console", json!({"limit":100})),
+            ("get_jsapi_log", json!({"limit":100})),
+            ("network_log", json!({"filter":"all","limit":50})),
+        ] {
+            let params = json!({"name":name,"arguments":expected});
+            assert_eq!(tool_params(json!({"name":name,"arguments":{}})), params);
+            assert_eq!(tool_params(params.clone()), params);
+        }
+        for level in ["verbose", "info", "warning", "error"] {
+            assert_eq!(
+                tool_params(
+                    json!({"name":"get_console","arguments":{"level":level,"limit":500.0}})
+                ),
+                json!({"name":"get_console","arguments":{"level":level,"limit":500}})
+            );
+        }
+        for filter in ["all", "failed", "slow", "pending", "xhr"] {
+            assert_eq!(
+                tool_params(json!({"name":"network_log","arguments":{"filter":filter}})),
+                json!({"name":"network_log","arguments":{"filter":filter,"limit":50}})
+            );
+        }
+    }
+
+    #[test]
+    fn unrecognized_log_calls_preserve_the_original_sdk_input() {
+        for name in ["network_log", "get_console", "get_jsapi_log"] {
+            for original in [
+                json!({"name":name}),
+                json!({"name":name,"arguments":null}),
+                json!({"name":name,"arguments":[]}),
+                json!({"name":name,"arguments":{},"_meta":{}}),
+                json!({"name":name,"arguments":{},"task":{}}),
+                json!({"name":name,"arguments":{},"other":1}),
+                json!({"name":name,"arguments":{"extra":true}}),
+                json!({"name":name,"arguments":{"level":"error","filter":"all"}}),
+            ] {
+                assert_eq!(tool_params(original.clone()), original);
+            }
+            let max = if name == "get_console" { 500 } else { 300 };
+            for limit in [
+                json!(0),
+                json!(max + 1),
+                json!(2.5),
+                json!("1"),
+                Value::Null,
+            ] {
+                let original = json!({"name":name,"arguments":{"limit":limit}});
+                assert_eq!(tool_params(original.clone()), original);
+            }
+        }
+        for original in [
+            json!({"name":"network_log","arguments":{"filter":"other"}}),
+            json!({"name":"get_console","arguments":{"level":null}}),
+            json!({"name":"get_jsapi_log","arguments":{"level":"error"}}),
         ] {
             assert_eq!(tool_params(original.clone()), original);
         }

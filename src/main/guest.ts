@@ -156,12 +156,18 @@ class GuestManager extends EventEmitter<GuestEvents> {
   private firstRequest: string | null = null
   private readonly initialNavigation = new InitialNavigation()
 
+  private onStartPage(guest: WebContents) {
+    // The shell can accept input before the initial about:blank has committed.
+    if (this.rendererLost || this.firstRequest !== null) return false
+    const url = guest.getURL()
+    return url === '' || url === 'about:blank'
+  }
+
   deviceSwitch(id: number, key: string, phase: 'begin' | 'applied' | 'failed') {
     const guest = this.contents
     if (!guest || guest.id !== id) return
     if (phase === 'begin') {
-      if (!this.firstRequest && guest.getURL() === 'about:blank' && !this.rendererLost)
-        this.initialNavigation.begin(key, DEVICE_APPLY_TIMEOUT_MS)
+      if (this.onStartPage(guest)) this.initialNavigation.begin(key, DEVICE_APPLY_TIMEOUT_MS)
     } else {
       this.initialNavigation.end(key, phase === 'applied')
     }
@@ -1506,9 +1512,7 @@ class GuestManager extends EventEmitter<GuestEvents> {
       }
       // The local start screen is shell UI over the bootstrap document.
       // Reloading it would race with an address submitted during emulation.
-      const reload =
-        options.reload &&
-        (this.rendererLost || this.firstRequest !== null || contents.getURL() !== 'about:blank')
+      const reload = options.reload && !this.onStartPage(contents)
       const applied = await this.applyEmulation(contents, device, 'all', nextViewport, generation)
       if (generation !== this.emulationGeneration) {
         log.debug(

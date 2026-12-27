@@ -155,6 +155,19 @@ async function run() {
   assert.equal(pending.url, 'about:blank')
   const devices = await tool('list_devices')
   assert.ok(devices.some((d) => d.id === 'nexus-5'))
+  // Read all three live buffers before a mutating tool needs the SDK. A
+  // pending navigation must remain visible without leaking its private URL.
+  const [requests, messages, calls] = await Promise.all([
+    tool('network_log', { filter: 'pending', limit: 1 }),
+    tool('get_console', { level: 'warning' }),
+    tool('get_jsapi_log')
+  ])
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].origin, base)
+  assert.equal('path' in requests[0], false)
+  assert.ok(!JSON.stringify(requests).includes('private'))
+  assert.ok(messages.every((row) => row.level === 'warning'))
+  assert.deepEqual(calls, [])
   const early = [...imported].sort()
   // A newer address must supersede a blocked startup. It must not inherit the
   // initial URL on stop, and the bootstrap document must not become a bookmark.
@@ -173,7 +186,7 @@ async function run() {
   assert.deepEqual([...imported].sort(), sdk)
   if (process.env.LARTO_DISABLE_RUST_SIDECAR === '1') assert.ok(fallback)
   else if (process.env.LARTO_RUST_SIDECAR) assert.ok(!fallback)
-  // A previous local binary can still forward empty arguments to the SDK.
+  // A previous local binary can still forward unnormalized calls to the SDK.
   if (fallback || process.env.LARTO_RUST_SIDECAR) assert.deepEqual(early, fallback ? sdk : [])
   console.log('mcp-imports-verified')
   assert.equal(guest.getURL(), 'about:blank')

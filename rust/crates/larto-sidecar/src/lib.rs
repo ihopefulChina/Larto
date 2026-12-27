@@ -593,6 +593,13 @@ fn dispatch_method(
                 serde_json::from_value(params.clone()).map_err(|_| invalid())?;
             Ok(json!(snapshot.analyze().ok_or_else(invalid)?))
         }
+        "jsapi.summary" => {
+            params_object(params)?;
+            let invalid = || DispatchError::invalid_params("invalid JSAPI summary");
+            let snapshot: larto_core::jsapi_diagnostics::summary::Snapshot =
+                serde_json::from_value(params.clone()).map_err(|_| invalid())?;
+            Ok(json!(snapshot.summarize().ok_or_else(invalid)?))
+        }
         "jsapi.analyze" => {
             params_object(params)?;
             let invalid = || DispatchError::invalid_params("invalid JSAPI snapshot");

@@ -1,5 +1,6 @@
 import {
   JSAPI_TRACE_LIMIT,
+  isAuthRoute,
   authStops,
   validAuthDiagnostics,
   validFileDiagnostics,
@@ -41,6 +42,7 @@ export interface TraceRow extends TraceObservation {
   observedAt?: number
   ruleNumber?: number
   ruleRevision?: number
+  pageRuleRevision?: number
   authCheck?: AuthCheck
   contact?: ContactTrace
   access?: AccessTrace
@@ -204,10 +206,60 @@ function mockDetails(detail?: ContactTrace | AccessTrace) {
 
 // Buffer only metadata. Replacing the array makes it possible to coalesce bursts
 // into one snapshot, without triggering renders or IPC on the callback path.
+// The head of the ring is the only retained document that can have lost a
+// prefix. Keep two immutable tallies, never the evicted records or their IDs.
+export interface TraceLoss {
+  total: number
+  failed: number
+  auth: number
+  config: boolean
+  unfinished: number
+}
+export interface TraceHistory {
+  all: TraceLoss
+  firstLoad: TraceLoss | undefined
+}
+
+function countLoss(loss: TraceLoss | undefined, row: TraceRow): TraceLoss {
+  return {
+    total: (loss?.total ?? 0) + 1,
+    failed: (loss?.failed ?? 0) + Number(row.state === 'failed'),
+    auth: (loss?.auth ?? 0) + Number(isAuthRoute(row.route)),
+    config: !!loss?.config || row.route === 'config',
+    unfinished:
+      (loss?.unfinished ?? 0) + Number(row.state === 'pending' || row.state === 'interrupted')
+  }
+}
+
+function loseRow(history: TraceHistory | undefined, row: TraceRow, next?: TraceRow): TraceHistory {
+  return {
+    all: countLoss(history?.all, row),
+    firstLoad: next?.load === row.load ? countLoss(history?.firstLoad, row) : undefined
+  }
+}
+
+// A preserved navigation reconciles frozen rows with the live log. Count only
+// losses from that snapshot, excluding newer calls still waiting to be shown.
+export function retainSnapshot(
+  previous: { rows: TraceRow[]; history: TraceHistory | undefined },
+  retained: TraceRow[]
+) {
+  let { history } = previous
+  const ids = new Set(previous.rows.map((row) => row.id))
+  const rows = retained.filter((row) => ids.has(row.id))
+  for (let i = 0; i < previous.rows.length - rows.length; i++)
+    history = loseRow(history, previous.rows[i]!, previous.rows[i + 1])
+  return { rows, history }
+}
+
 export class JsapiTrace {
   private sequence = 0
   private clearedThrough = 0
   private entries: TraceRow[] = []
+  private losses: TraceHistory | undefined
+  get history() {
+    return this.losses
+  }
   private readonly resets = new Set<(retained: TraceRow[]) => void>()
   onReset(listener: (retained: TraceRow[]) => void) {
     this.resets.add(listener)
@@ -230,6 +282,8 @@ export class JsapiTrace {
 
   private append(entry: Omit<TraceRow, 'id' | 'current' | 'load'>) {
     const id = ++this.sequence
+    if (this.entries.length === JSAPI_TRACE_LIMIT)
+      this.losses = loseRow(this.losses, this.entries[0]!, this.entries[1])
     this.entries = [
       ...this.entries.slice(1 - JSAPI_TRACE_LIMIT),
       { ...entry, id, current: true, load: this.generation }
@@ -389,6 +443,9 @@ export class JsapiTrace {
       ...(!hit.pageRule && hit.ruleRevision !== undefined
         ? { ruleRevision: hit.ruleRevision }
         : {}),
+      ...(hit.pageRule && hit.pageRuleRevision !== undefined
+        ? { pageRuleRevision: hit.pageRuleRevision }
+        : {}),
       state: hit.ok ? 'ok' : 'failed',
       errorCode: hit.errorCode
     })
@@ -420,6 +477,7 @@ export class JsapiTrace {
 
   clear() {
     this.clearedThrough = this.sequence
+    this.losses = undefined
     this.reset([])
   }
 

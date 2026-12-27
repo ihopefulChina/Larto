@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url'
 import { app, BrowserWindow, screen, shell } from 'electron'
 import { APP_NAME } from '@shared/constants'
 import { customProfile } from '@shared/custom-devices'
-import { findDevice, type DeviceSpec } from '@shared/devices'
+import { DEFAULT_DEVICE_ID, DEFAULT_ZOOM, findDevice, type DeviceSpec } from '@shared/devices'
 import type { IpcEventChannel, IpcEvents } from '@shared/ipc'
 import type { SettingsStore } from './store'
 import { resolveTheme, windowBackgroundColor } from './theme'
@@ -144,6 +144,18 @@ export function createMainWindow(
   })
   mainWindow = win
 
+  // Only new automatic windows need this correction. Saved bounds already
+  // include the native frame, and manual zoom grows through fitWindowToDevice.
+  if (!settings.get().windowBounds && settings.get().autoFit) {
+    const frame = nativeFrameSize(win)
+    const area = screen.getDisplayMatching(win.getBounds()).workArea
+    const outer = framedSize(bounds, area, frame)
+    if (outer.width !== bounds.width || outer.height !== bounds.height) {
+      win.setSize(outer.width, outer.height)
+      win.center()
+    }
+  }
+
   // App startup waits for the first show attempt. macOS can deliver ready-to-show and
   // complete show() without emitting a separate visibility transition.
   const show = () => {
@@ -213,13 +225,13 @@ export function isCurrentShellUrl(url: string): boolean {
 function restoreBounds(settings: SettingsStore, sizeFor: WindowSizer) {
   const { windowBounds: saved, deviceId, zoom, autoFit } = settings.get()
   // First launch: size the window so the default device is fully visible (centred by Electron).
-  if (!saved && autoFit)
+  if (!saved && autoFit && deviceId !== DEFAULT_DEVICE_ID)
     return framedSize(DEFAULT_WINDOW, screen.getPrimaryDisplay().workArea, { width: 0, height: 0 })
   const custom = settings.get().customDevices?.find((row) => row.id === deviceId)
   if (!saved)
     return sizeForDevice(
       custom ? customProfile(custom).device : findDevice(deviceId),
-      zoom,
+      autoFit ? DEFAULT_ZOOM : zoom,
       screen.getPrimaryDisplay().workArea,
       undefined,
       sizeFor

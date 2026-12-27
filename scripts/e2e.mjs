@@ -1292,11 +1292,16 @@ try {
         stdio: ['ignore', 'pipe', 'pipe']
       }
     )
-    if (run === 'restart')
+    if (run === 'restart') {
       check(
         'returning to a saved workspace does not initialize unused MCP, updater or QR modules',
         result.includes('startup-imports-verified')
       )
+      check(
+        'mobile first paint fits before Rust is ready, bottom taps reach the page and manual zoom is retained',
+        result.includes('startup-fit-verified')
+      )
+    }
     check(
       run === 'fresh'
         ? 'cancel a queued link before attach without reopening a stale address'
@@ -1343,7 +1348,7 @@ try {
     recovery.includes('first-request-verified')
   )
   check(
-    'MCP reads live devices and loads only the selected transport on demand',
+    'MCP reads devices and all three logs before Rust needs the SDK for navigation',
     recovery.includes('mcp-imports-verified')
   )
   check(
@@ -1689,6 +1694,14 @@ try {
   check(
     'vibration badge, burst count, layout stability, toast, replay, background and synchronous mock priority',
     shellTest.includes('vibration-verified')
+  )
+  check(
+    'JSAPI exact codes, scoped error options, evicted authentication and retained totals',
+    shellTest.includes('trace-codes-verified ' + engine)
+  )
+  check(
+    'JSAPI call statistics respect filters and pause, locate precise records and restore reading position',
+    shellTest.includes('call-summary-verified ' + engine)
   )
   check(
     'nearby activity retains the occurrence, restores request filters and invalidates on clear',

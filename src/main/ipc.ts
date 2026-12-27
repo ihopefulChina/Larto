@@ -25,6 +25,7 @@ import { ClearFailure, storageUsage } from './site-data'
 import { STORAGE_AUTHORIZE, STORAGE_REPLY, type GuestStorageReply } from '@shared/web-storage'
 import { storageAccess } from './web-storage'
 import { analyzeActivity } from './activity'
+import { readCallSummary } from './jsapi-summary'
 import { analyzeOrigins, analyzeSelection } from './network-origins'
 import { isPrivateDiagnosticHost, navigationIssue } from './network-log'
 import { pageTiming } from './page-timing'
@@ -902,6 +903,7 @@ export function registerIpc(deps: IpcDeps): void {
     readMockEditPlan(deps.settings.get().mockRules, edit, deps.rustSidecar)
   )
   handle('jsapi:analyze', (_e, calls) => readJsapiReport(calls, deps.rustSidecar))
+  handle('jsapi:summary', (_e, calls) => readCallSummary(calls, deps.rustSidecar))
   handle('jsapi:exitPlan', (_e, options) => readExitPlan(options, deps.rustSidecar))
   const inspectNetwork = async (scope: 'status' | 'guest' | 'all') => {
     if (scope !== 'status' && scope !== 'guest' && scope !== 'all') return null

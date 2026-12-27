@@ -40,9 +40,11 @@ export class IdeSplitController {
   }
 
   setLayout(layout: IdeSplitLayout): void {
+    // Editing a custom device invalidates the measured zoom even if the
+    // renderer reports exactly the same geometry for the updated device.
+    if (layout.fit) this.settings.reportAutoFit(layout.fit.deviceId, layout.fit.zoom)
     if (this.layout && sameIdeSplitLayout(this.layout, layout)) return
     this.layout = layout
-    if (layout.fit) this.settings.reportAutoFit(layout.fit.deviceId, layout.fit.zoom)
     if (!layout.enabled || layout.covered) {
       this.end('cancel')
       this.hideSash()

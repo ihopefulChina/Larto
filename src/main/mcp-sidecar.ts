@@ -12,6 +12,7 @@ interface Host {
   guest(): unknown
   state(): CallToolResult
   devices(): CallToolResult
+  readLog(params: Record<string, unknown>): Promise<CallToolResult> | undefined
   tools(): Promise<McpServer>
   exited(): void
 }
@@ -108,14 +109,22 @@ export function startMcpSidecar(
   }
   let tools: ReturnType<typeof connectTools> | undefined
   const callTool = async (id: number, params: Record<string, unknown>) => {
-    // Rust normalizes only empty arguments. Metadata, extra fields and malformed
-    // input still go through the SDK, including requests from older sidecars.
+    // Accept only ordinary reads. Everything else keeps the SDK validator,
+    // including metadata and noncanonical requests from older sidecars.
     if (isDeepStrictEqual(params, { name: 'get_state' })) {
       write({ jsonrpc: '2.0', id, result: host.state() })
       return
     }
     if (isDeepStrictEqual(params, { name: 'list_devices' })) {
       write({ jsonrpc: '2.0', id, result: host.devices() })
+      return
+    }
+    const log = host.readLog(params)
+    if (log) {
+      // Network analysis may complete after a port change. Never forward a
+      // snapshot from a retired listener or retry a failed read via the SDK.
+      const result = await log
+      if (!lifetime.signal.aborted && host.current()) write({ jsonrpc: '2.0', id, result })
       return
     }
     const deadline = performance.now() + 60_000

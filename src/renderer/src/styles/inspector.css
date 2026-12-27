@@ -7,10 +7,13 @@
   min-width: 300px;
   min-height: 0;
   background: var(--bg-card);
+}
+.debugWorkspace,
+.networkPanel {
   --trace-danger: #ba332d;
   --trace-waiting: #895a03;
 }
-:root[data-theme='dark'] .debugWorkspace {
+:root[data-theme='dark'] :is(.debugWorkspace, .networkPanel) {
   --trace-danger: #ff9087;
   --trace-waiting: #ebbb6d;
 }
@@ -196,9 +199,46 @@
   border-bottom: 1px solid var(--border);
   padding: 7px 10px;
 }
+.traceSearch {
+  display: flex;
+  gap: 5px;
+  flex: 1;
+  min-width: 195px;
+}
+.traceCodes {
+  max-width: 79px;
+  border: 1px solid var(--url-border);
+  border-radius: 4px;
+  color: var(--fg);
+  background: var(--bg-url);
+  font-size: 12px;
+  padding-inline: 6px 2px;
+}
+.traceLoss {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 3px 12px;
+  padding: 5px 10px;
+  background: var(--strip);
+  color: var(--fg-secondary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.45;
+  border-bottom: 1px solid var(--border);
+}
+.traceLoss strong,
+.traceFilters .configStatus[data-state='evicted'] {
+  color: var(--trace-waiting);
+  opacity: 1;
+  font-weight: 500;
+}
+.traceLoss .lostFailures {
+  color: var(--trace-danger);
+}
 .traceActions input[type='search'] {
   flex: 1;
-  min-width: 105px;
+  min-width: 0;
   height: 26px;
   padding: 0 9px;
   border: 1px solid var(--url-border);
@@ -262,7 +302,7 @@
 .configStatus[data-state='pending'] {
   color: var(--trace-waiting);
 }
-.tracePanel [data-state='ok'] .traceStatus[data-simulated],
+:is(.tracePanel, .activityRecord) [data-state='ok'] .traceStatus[data-simulated],
 .traceDetail .accessDetails .accessWarning {
   color: var(--trace-waiting);
 }
@@ -608,11 +648,11 @@
   padding: 8px 8px 4px;
 }
 .consoleFilters [data-level='error'] span,
-.consolePanel [data-level='error'] .consoleLevel {
+:is(.consolePanel, .activityRecord) [data-level='error'] .consoleLevel {
   color: var(--trace-danger);
 }
 .consoleFilters [data-level='warning'] span,
-.consolePanel [data-level='warning'] .consoleLevel {
+:is(.consolePanel, .activityRecord) [data-level='warning'] .consoleLevel {
   color: var(--trace-waiting);
 }
 .consoleOptions {
@@ -920,7 +960,7 @@
   .traceActions {
     gap: 5px;
   }
-  .traceActions input[type='search'] {
+  .traceSearch {
     flex-basis: 100%;
   }
   .traceActions label {

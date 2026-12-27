@@ -20,13 +20,14 @@ import { inspectAddress } from '@shared/url'
 import { ZOOM_LEVELS } from '@shared/devices'
 import type { JsapiLogEntry, ShellCommand } from '@shared/ipc'
 import { JSAPI_LOG_BATCH, JSAPI_LOG_LIMIT, jsapiLogEntry } from '@shared/jsapi'
-import { filterNetwork, NETWORK_LIMIT, networkFilters } from '@shared/network'
+import { filterNetwork, NETWORK_LIMIT, networkFilters, type NetworkFilter } from '@shared/network'
+import { CONSOLE_LIMIT, type ConsoleLevel } from '@shared/page-console'
 import type { RustSidecarClient } from './rust-sidecar'
 import { ThemeModeSchema } from './settings-schema'
 import type { AccountService } from './account'
 import { withoutCredentialIds } from './account-work'
 import { devToolsDock } from './devtools-dock'
-import { guestManager, type ConsoleEntry } from './guest'
+import { guestManager } from './guest'
 import type { SettingsStore } from './store'
 import { createLogger } from './logger'
 import { startMcpSidecar, type McpSidecar } from './mcp-sidecar'
@@ -45,6 +46,16 @@ const text = (value: unknown) => ({
   ]
 })
 
+// Return the same MCP tool error on both transports. A buffer exception may
+// contain a private URL or part of a page message.
+async function logResult(read: () => unknown) {
+  try {
+    return text(await read())
+  } catch {
+    return { ...text('Log unavailable'), isError: true }
+  }
+}
+
 // Keep the projection live. Saving or reverting a custom screen can change
 // both the order and the valid ids without restarting the MCP listener.
 function listDevices() {
@@ -59,6 +70,19 @@ function listDevices() {
     }))
   )
 }
+
+// Rust fills defaults only on ordinary log calls. Recheck the exact shape
+// locally. The SDK advertises the same fields as optional and handles all
+// other input, including a missing arguments object or request metadata.
+const consoleQuery = z.strictObject({
+  limit: z.number().int().positive().max(CONSOLE_LIMIT),
+  level: z.enum(['verbose', 'info', 'warning', 'error']).optional()
+})
+const jsapiQuery = z.strictObject({ limit: z.number().int().positive().max(JSAPI_LOG_LIMIT) })
+const networkQuery = z.strictObject({
+  filter: z.enum(networkFilters),
+  limit: z.number().int().positive().max(NETWORK_LIMIT)
+})
 
 export interface McpDeps {
   planClient?: Pick<RustSidecarClient, 'request'>
@@ -216,6 +240,7 @@ export class McpService {
             guest: () => guestManager.state,
             state: () => this.readState(),
             devices: listDevices,
+            readLog: (params) => this.readLog(params),
             tools: () => this.createServer(),
             exited: () => {
               if (this.native !== child) return
@@ -435,8 +460,71 @@ export class McpService {
     })
   }
 
-  // Plain state and device reads use the same snapshots on both paths.
-  // Import the SDK for other tool calls or TypeScript fallback requests.
+  private readLog(params: Record<string, unknown>) {
+    if (Object.keys(params).length !== 2 || !Object.hasOwn(params, 'arguments')) return
+    switch (params.name) {
+      case 'get_console': {
+        const query = consoleQuery.safeParse(params.arguments)
+        if (query.success) return this.readConsole(query.data.limit, query.data.level)
+        return
+      }
+      case 'get_jsapi_log': {
+        const query = jsapiQuery.safeParse(params.arguments)
+        if (query.success) return this.readJsapi(query.data.limit)
+        return
+      }
+      case 'network_log': {
+        const query = networkQuery.safeParse(params.arguments)
+        if (query.success) return this.readNetwork(query.data.limit, query.data.filter)
+      }
+    }
+  }
+
+  private readConsole(limit = 100, level?: ConsoleLevel) {
+    return logResult(() => guestManager.consoleEntries(limit, level))
+  }
+
+  private readJsapi(limit = 100) {
+    return logResult(() => this.jsapiLog.slice(-limit))
+  }
+
+  private readNetwork(limit = 50, filter: NetworkFilter = 'all') {
+    return logResult(async () => {
+      const report = await guestManager.network.read(this.deps.planClient)
+      const rows = filterNetwork(report.rows, filter).slice(0, limit)
+      return rows.map(
+        ({
+          id,
+          startMs,
+          origin,
+          method,
+          type,
+          status,
+          error,
+          cached,
+          durationMs,
+          slow,
+          state,
+          issue
+        }) => ({
+          id,
+          startMs,
+          origin,
+          method,
+          type,
+          status,
+          error,
+          cached,
+          durationMs,
+          slow,
+          state,
+          issue
+        })
+      )
+    })
+  }
+
+  // Both transports use the same snapshots, filters and public projections.
   private async createServer() {
     const { McpServer } = await import('@modelcontextprotocol/sdk/server/mcp.js')
     const server = new McpServer({ name: APP_NAME.toLowerCase(), version: app.getVersion() })
@@ -754,13 +842,9 @@ export class McpService {
       {
         title: 'Get console logs',
         description: 'Recent console messages from the page.',
-        inputSchema: {
-          limit: z.number().int().positive().max(500).optional(),
-          level: z.enum(['verbose', 'info', 'warning', 'error']).optional()
-        }
+        inputSchema: consoleQuery.partial({ limit: true }).shape
       },
-      async ({ limit, level }) =>
-        text(guestManager.consoleEntries(limit ?? 100, level as ConsoleEntry['level'] | undefined))
+      async ({ limit, level }) => this.readConsole(limit, level)
     )
 
     server.registerTool(
@@ -778,9 +862,9 @@ export class McpService {
         title: 'Get JSAPI log',
         description:
           'Recent Feishu JSAPI calls made by the page and how the simulator answered them.',
-        inputSchema: { limit: z.number().int().positive().max(300).optional() }
+        inputSchema: jsapiQuery.partial().shape
       },
-      async ({ limit }) => text(this.jsapiLog.slice(-(limit ?? 100)))
+      async ({ limit }) => this.readJsapi(limit)
     )
 
     server.registerTool(
@@ -789,46 +873,9 @@ export class McpService {
         title: 'Inspect page requests',
         description:
           'Recent HTTP(S) requests from the simulator, newest first. Returns request IDs, origins, timing and failures without paths, query strings, headers or bodies. Slow means at least 1000 ms. Filters apply before the limit.',
-        inputSchema: {
-          filter: z.enum(networkFilters).optional(),
-          limit: z.number().int().positive().max(NETWORK_LIMIT).optional()
-        }
+        inputSchema: networkQuery.partial().shape
       },
-      async ({ filter, limit }) => {
-        const report = await guestManager.network.read(this.deps.planClient)
-        const rows = filterNetwork(report.rows, filter ?? 'all').slice(0, limit ?? 50)
-        return text(
-          rows.map(
-            ({
-              id,
-              startMs,
-              origin,
-              method,
-              type,
-              status,
-              error,
-              cached,
-              durationMs,
-              slow,
-              state,
-              issue
-            }) => ({
-              id,
-              startMs,
-              origin,
-              method,
-              type,
-              status,
-              error,
-              cached,
-              durationMs,
-              slow,
-              state,
-              issue
-            })
-          )
-        )
-      }
+      async ({ filter, limit }) => this.readNetwork(limit, filter)
     )
     return server
   }

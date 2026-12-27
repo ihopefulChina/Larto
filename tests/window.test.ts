@@ -54,7 +54,7 @@ describe('host window sizing', () => {
   const phone = findDevice('iphone-17-pro')
   const saved = { x: -1100, y: 50, width: 1000, height: 760 }
 
-  function open(windowBounds?: Electron.Rectangle) {
+  function open(windowBounds?: Electron.Rectangle, autoFit = false) {
     const sizeFor = vi.fn(localWindowSize)
     const getBounds = vi.fn(() => saved)
     const win = Object.assign(new EventEmitter(), {
@@ -68,13 +68,15 @@ describe('host window sizing', () => {
       getBounds,
       getContentBounds: () => ({ width: getBounds().width - 16, height: getBounds().height - 54 }),
       setMinimumSize: vi.fn(),
+      setSize: vi.fn(),
+      center: vi.fn(),
       setBounds: vi.fn()
     })
     newWindow.mockImplementationOnce(function () {
       return win
     })
     const settings = {
-      get: () => ({ deviceId: phone.id, zoom: 75, windowBounds })
+      get: () => ({ deviceId: phone.id, zoom: 75, windowBounds, autoFit })
     } as SettingsStore
     createMainWindow(settings, undefined, sizeFor)
     win.emit('ready-to-show')
@@ -100,6 +102,22 @@ describe('host window sizing', () => {
     expect(sizeFor).toHaveBeenCalledExactlyOnceWith(phone, 100)
     expect(win.setMinimumSize).toHaveBeenCalledWith(975, 694)
     expect(win.setBounds).toHaveBeenCalledWith({ x: -1196, y: 10, width: 1196, height: 1000 }, true)
+  })
+
+  it('gives auto fit a full phone on a tall display and accounts for native borders once', () => {
+    const { win, sizeFor } = open(undefined, true)
+    expect(sizeFor).toHaveBeenCalledExactlyOnceWith(phone, 100)
+    expect(newWindow).toHaveBeenCalledWith(expect.objectContaining({ width: 1180, height: 984 }))
+    expect(win.setSize).toHaveBeenCalledExactlyOnceWith(1196, 1000)
+    expect(win.center).toHaveBeenCalledOnce()
+  })
+
+  it('retains the saved outer bounds in auto mode including on a small screen', () => {
+    const { win, sizeFor } = open(saved, true)
+    expect(newWindow).toHaveBeenCalledWith(expect.objectContaining(saved))
+    expect(win.setSize).not.toHaveBeenCalled()
+    expect(win.center).not.toHaveBeenCalled()
+    expect(sizeFor).not.toHaveBeenCalled()
   })
 
   it('allows a tablet to use a compact window without growing it in auto mode', () => {

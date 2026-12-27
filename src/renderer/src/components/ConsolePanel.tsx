@@ -4,20 +4,11 @@ import { ActivityLink } from './ActivityPanel'
 import { invoke, on } from '@/lib/bridge'
 import { mergeConsoleChanges } from '@shared/page-console'
 import { useApp, useT } from '@/store/app'
-import { consoleView, logLocation, matchesLog, type ConsoleScope } from '@/lib/console-view'
+import { consoleView, matchesLog, type ConsoleScope } from '@/lib/console-view'
+import { ConsoleRecord, consoleTime as time } from './ConsoleRecord'
 import { BackIcon, TrashIcon } from './icons'
 
 const filters = ['all', 'error', 'warning', 'info', 'verbose'] as const
-function time(ts: number) {
-  const d = new Date(ts)
-  return (
-    [d.getHours(), d.getMinutes(), d.getSeconds()]
-      .map((n) => String(n).padStart(2, '0'))
-      .join(':') +
-    '.' +
-    String(d.getMilliseconds()).padStart(3, '0')
-  )
-}
 
 async function readChanges(previous: ConsoleReport | undefined) {
   const last = previous?.rows.at(-1)
@@ -181,17 +172,6 @@ export function ConsolePanel({
       reset()
     } catch {
       useApp.getState().showToast(t('console.clearFailed'))
-    }
-  }
-  const copy = async (row: ConsoleLine) => {
-    try {
-      await invoke(
-        'app:copyText',
-        [time(row.ts), row.level, row.message, logLocation(row)].filter(Boolean).join(' ')
-      )
-      useApp.getState().showToast(t('preview.copied'))
-    } catch {
-      useApp.getState().showToast(t('preview.copyFailed'))
     }
   }
   const levelLabel = (level: ConsoleLevel) => t(`console.${level}`)
@@ -452,16 +432,10 @@ export function ConsolePanel({
         </div>
       )}
       {focus && (
-        <div className="consoleDetail" data-level={focus.row.level}>
-          <div>
-            <span className="consoleLevel">{levelLabel(focus.row.level)}</span>
-            <time>{time(focus.row.ts)}</time>
-            <span>#{focus.row.document}</span>
-            <button type="button" onClick={() => void copy(focus.row)}>
-              {t('console.copy')}
-            </button>
-            <ActivityLink source="console" id={focus.row.id} at={focus.row.ts} />
-          </div>
+        <ConsoleRecord
+          row={focus.row}
+          link={<ActivityLink source="console" id={focus.row.id} at={focus.row.ts} />}
+        >
           {!context && (focus.occurrences.length > 1 || query.trim() || filter !== 'all') && (
             <div className="consoleNavigation">
               {focus.occurrences.length > 1 && (
@@ -501,9 +475,7 @@ export function ConsolePanel({
               </button>
             </div>
           )}
-          <pre dir="auto">{focus.row.message}</pre>
-          {focus.row.source && <code>{logLocation(focus.row)}</code>}
-        </div>
+        </ConsoleRecord>
       )}
       <footer>
         {received > 0 ? (

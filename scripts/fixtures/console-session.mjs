@@ -164,6 +164,23 @@ export async function verifyConsole({ win, guest, page, shell, until, readClipbo
     false
   )
   await click('.activityFilters [data-filter=console]')
+  await key('.activityList', 'Enter')
+  await match('.activityRecord[data-kind=console][data-id="' + middle + '"] .consoleDetail')
+  assert.equal(await shell("document.querySelector('.activityRecord time').textContent"), timestamp)
+  assert.equal(await shell("document.querySelector('.activityRecord pre').textContent"), 'no stock')
+  assert.ok(
+    await shell(
+      "!document.querySelector('.activityRecord .activityLink') && !document.querySelector('.activityRecord').textContent.includes('hidden-sentinel')"
+    )
+  )
+  await shell("document.querySelector('.activityRead button').focus()")
+  await click('.activityRead button')
+  await match('.activityRecord .consoleDetail')
+  await match('.activityList:focus')
+  await key('.activityList', 'Escape')
+  await match('.activityOpen[aria-expanded=false]')
+  await match('.activityFilters [data-filter=console][aria-pressed=true]')
+  assert.ok(await shell("!document.querySelector('.activityRecord')"))
   assert.ok(
     await shell(
       "[...document.querySelectorAll('.activityPanel,.activityHead,.activityList,.activityRow,.activityDetail')].every(el=>el.scrollWidth<=el.clientWidth+1)"

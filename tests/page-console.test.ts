@@ -13,6 +13,26 @@ function event(
   return { message, level, source, line, ts: 42 }
 }
 
+it('reads one sanitized occurrence, including a retained load, without replay after eviction or clear', async () => {
+  const log = new PageConsole(() => {})
+  log.navigate('https://dev.test/start')
+  log.append(event('same'))
+  log.append(event('same'))
+  const [first, second] = (await log.read())!.rows
+  log.navigate('https://dev.test/reload')
+  expect(log.record(first!.id, first!.ts)).toEqual(first)
+  expect(log.record(first!.id, second!.ts + 1)).toBeNull()
+  expect(log.record(String(first!.id) as unknown as number, first!.ts)).toBeNull()
+  expect(log.record(second!.id, second!.ts)?.source).toBe('https://dev.test/assets/bundle.js')
+  for (let i = 0; i < 499; i++) log.append(event('same'))
+  expect(log.record(first!.id, first!.ts)).toBeNull()
+  expect(log.record(second!.id, second!.ts)).toEqual(second)
+  log.clear()
+  log.append(event('same'))
+  expect(log.record(second!.id, second!.ts)).toBeNull()
+  log.clear()
+})
+
 it('publishes a bounded batch, filters before slicing for MCP, and does not replay a clear', () => {
   vi.useFakeTimers()
   try {

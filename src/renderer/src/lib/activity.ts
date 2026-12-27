@@ -1,6 +1,6 @@
 import type { ActivitySample, ActivitySource } from '@shared/activity'
-import type { ConsoleLine, ConsoleReport } from '@shared/page-console'
-import type { NetworkEntry, NetworkReport } from '@shared/network'
+import type { ConsoleReport } from '@shared/page-console'
+import type { NetworkReport } from '@shared/network'
 import { traceStatus } from '../jsapi/trace-view'
 import type { TraceRow } from '@/jsapi/trace'
 import type { I18nKey } from '@shared/i18n'
@@ -31,32 +31,25 @@ export interface ActivitySnapshot {
   omitted: number
 }
 
-type ActivityBuffer =
-  | { source: 'console'; rows: readonly ConsoleLine[] }
-  | { source: 'network'; rows: readonly NetworkEntry[] }
-  | { source: 'jsapi'; rows: TraceRow[] }
-
-// The same label, URL, method or timestamp can occur more than once. Never
-// substitute a newer row when an occurrence has left its source buffer.
-export function locateActivity(target: ActivityTarget, buffer: ActivityBuffer) {
-  if (target.source !== buffer.source) return
-  const { id, at } = target
-  switch (buffer.source) {
-    case 'console': {
-      const row = buffer.rows.find((r) => r.id === id && r.ts === at)
-      if (row) return { source: buffer.source, row }
-      break
-    }
-    case 'network': {
-      const row = buffer.rows.find((r) => r.id === id && r.startMs === at)
-      if (row) return { source: buffer.source, row }
-      break
-    }
-    case 'jsapi': {
-      const row = buffer.rows.find((r) => r.id === id && r.time === at)
-      if (row) return { source: buffer.source, row, rows: buffer.rows }
-    }
-  }
+// A visible notification needs preceding visibility changes in this document
+// so the diagnostic engine can pair it with the first unmatched hide.
+export function locateTraceActivity(target: ActivityTarget, calls: TraceRow[]) {
+  if (target.source !== 'jsapi') return
+  const index = calls.findIndex((r) => r.id === target.id && r.time === target.at)
+  const row = calls[index]
+  if (!row) return
+  if (!row.current || row.route !== 'page' || row.state !== 'ok' || row.notice?.state !== 'visible')
+    return { row, rows: [row] }
+  const history = calls.slice(0, index + 1)
+  const rows = history
+    .slice(history.findLastIndex((entry) => !entry.current) + 1)
+    .filter(
+      (entry) =>
+        entry.route === 'page' &&
+        entry.state === 'ok' &&
+        (entry.notice?.state === 'hidden' || entry.notice?.state === 'visible')
+    )
+  return { row, rows }
 }
 
 // Each source owns its IDs and navigation boundaries. Correlate only by

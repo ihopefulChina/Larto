@@ -116,6 +116,7 @@
 | 1cy | 从同期活动查看原记录 | `ActivityPanel`、`ActivityRecord` 和三个面板共用的详情 | 核对同名日志的具体一次、请求阶段、鉴权与回调诊断。切换和刷新详情不改变快照，淘汰不替换，清空不回填，收起后恢复定位。 |
 | 1cz | JSAPI 调用统计 | `jsapi.summary`、`CallSummaryPanel`、`JsapiInspector` | 当前筛选内按加载、接口、条件和来源分组。定位最近失败和耗时最长的原记录，退出恢复暂停、筛选和阅读位置。旧版或停用 Rust 时回退。 |
 | 1da | JSAPI 错误码筛选和移出提示 | `jsapi.analyze`、`JsapiTrace`、`JsapiInspector` | 区分 JSAPI 错误码、同尾数字与鉴权 HTTP 状态。按搜索与分类统计可选项。超过容量后核对失败、鉴权、当前页 config、暂停、统计、保留与清空。 |
+| 1db | 同期活动单条读取 | `console:record`、`network:record`、`ActivityRecord` | 核对详情不重复传整份报告，保留全页时间偏移、重定向链及页面恢复计时。验证进行中、刷新、淘汰和清空后的迟到响应。 |
 | 2 | MCP | `mcp.rs`、`mcp-sidecar.ts`、`mcp.ts` | 仅回环，验证工具按需加载、并发同 ID、端口切换、进程退出与 TypeScript 回退 |
 | 3 | 名称/图标 | `build/icon.icns`, `resources/`, `scripts/make-icons.mjs` | 完成 |
 | 4 | 官网（Apple 风、暗色切换） | `website/`（纯静态，无构建） + `pages.yml` | 完成；hero 为应用真实截图；Pages 已部署 https://ihopefulchina.github.io/Larto/ |

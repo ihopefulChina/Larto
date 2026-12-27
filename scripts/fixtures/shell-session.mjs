@@ -224,8 +224,34 @@ let failMockSave = false
 let pendingMockSave
 let statusQueries = 0
 let networkPolls = 0
+const activityReads = []
+let delayedTraceDetail
 let holdStatus
 ipcMain.handle = (channel, handler) => {
+  if (['network:read', 'network:record', 'console:read', 'console:record'].includes(channel))
+    return register(channel, async (event, ...args) => {
+      const reply = await handler(event, ...args)
+      if (channel.endsWith(':record')) {
+        assert.ok(reply && !('rows' in reply))
+        assert.deepEqual(args, [reply.id, reply.ts ?? reply.startMs])
+      }
+      activityReads.push([channel, args[0]])
+      return reply
+    })
+  if (channel === 'jsapi:analyze')
+    return register(channel, async (event, calls) => {
+      const reply = await handler(event, calls)
+      const gate = delayedTraceDetail
+      if (
+        gate &&
+        calls.some((call) => call.route === 'auth' && call.callbackIssue === 'nameMissing')
+      ) {
+        delayedTraceDetail = undefined
+        gate.sent.resolve(calls.length)
+        await gate.resume.promise
+      }
+      return reply
+    })
   if (channel === 'settings:set')
     return register(channel, async (event, patch) => {
       if (pendingMockSave && patch?.mockRules) {
@@ -1641,11 +1667,12 @@ async function verifyInspector(win, guest, shell, page, dismiss, readClipboard) 
   })
   win.webContents.send('shell:command', { type: 'selectDevTools' })
   await until(() => nativeView()?.getVisible(), 'explicit select from MCP')
-  await verifyConsole({ win, guest, page, shell, until, readClipboard, engine })
+  await verifyConsole({ win, guest, page, shell, until, readClipboard, engine, activityReads })
   await verifyNetworkDock({
     win,
     guest,
     polls: () => networkPolls,
+    activityReads,
     page,
     shell,
     until,
@@ -1803,8 +1830,17 @@ async function verifyCallbackDiagnostics({
   assert.ok(
     await shell("!document.querySelector('.activityRecord').textContent.includes('sentinel')")
   )
+  const detail = { sent: Promise.withResolvers(), resume: Promise.withResolvers() }
+  delayedTraceDetail = detail
+  await click('.activityRead button')
+  await until(() => !delayedTraceDetail, 'refresh only the selected auth diagnostic')
+  assert.equal(await detail.sent.promise, 1)
   await shell("window.larto.invoke('network:clear')")
   await match('.activityPanel>.activityEmpty')
+  detail.resume.resolve()
+  await shell(
+    'new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))'
+  )
   assert.equal(
     await shell("!!document.querySelector('.activityList,.activityDetail,.activityRecord')"),
     false

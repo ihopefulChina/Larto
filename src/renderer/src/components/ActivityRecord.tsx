@@ -1,6 +1,6 @@
 import { useLayoutEffect, useState } from 'react'
 import { jsapiTrace } from '@/jsapi/trace'
-import { locateActivity, type ActivityTarget } from '@/lib/activity'
+import { locateTraceActivity, type ActivityTarget } from '@/lib/activity'
 import { invoke } from '@/lib/bridge'
 import { useT } from '@/store/app'
 import { ConsoleRecord, consoleTime } from './ConsoleRecord'
@@ -9,22 +9,20 @@ import { TraceRecord, readTraceReport } from './TraceRecord'
 import { RefreshIcon } from './icons'
 
 async function readRecord(target: ActivityTarget) {
-  const { source } = target
+  const { source, id, at: started } = target
   const at = Date.now()
-  const match = locateActivity(
-    target,
-    source === 'jsapi'
-      ? { source, rows: jsapiTrace.read() }
-      : source === 'network'
-        ? { source, rows: (await invoke('network:read')).rows }
-        : { source, rows: (await invoke('console:read'))?.rows ?? [] }
-  )
-  if (!match) return null
-  if (match.source === 'jsapi') {
-    const report = await readTraceReport(match.rows)
-    return { ...match, report, at }
+  if (source === 'console') {
+    const row = await invoke('console:record', id, started)
+    return row && { source, row, at }
   }
-  return { ...match, at }
+  if (source === 'network') {
+    const row = await invoke('network:record', id, started)
+    return row && { source, row, at }
+  }
+  const match = locateTraceActivity(target, jsapiTrace.read())
+  if (!match) return null
+  const report = await readTraceReport(match.rows)
+  return { source, ...match, report, at }
 }
 
 // Read only the selected source. Late replies cannot repopulate the next
@@ -42,7 +40,7 @@ export function ActivityRecord({
   useLayoutEffect(() => {
     let live = true
     setRecord(undefined)
-    // Avoid starting a full buffer read for every key repeat when browsing.
+    // Skip intermediate selections during key repeat.
     const timer = setTimeout(() => {
       void readRecord(target).then(
         (next) => {

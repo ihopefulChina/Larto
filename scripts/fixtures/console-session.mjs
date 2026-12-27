@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict'
 
-export async function verifyConsole({ win, guest, page, shell, until, readClipboard, engine }) {
+export async function verifyConsole({
+  win,
+  guest,
+  page,
+  shell,
+  until,
+  readClipboard,
+  engine,
+  activityReads
+}) {
   const click = (selector) => shell(`document.querySelector('${selector}').click()`)
   const match = (selector) =>
     until(() => shell(`!!document.querySelector('${selector}')`), selector)
@@ -164,6 +173,7 @@ export async function verifyConsole({ win, guest, page, shell, until, readClipbo
     false
   )
   await click('.activityFilters [data-filter=console]')
+  const beforeDetail = activityReads.length
   await key('.activityList', 'Enter')
   await match('.activityRecord[data-kind=console][data-id="' + middle + '"] .consoleDetail')
   assert.equal(await shell("document.querySelector('.activityRecord time').textContent"), timestamp)
@@ -177,6 +187,10 @@ export async function verifyConsole({ win, guest, page, shell, until, readClipbo
   await click('.activityRead button')
   await match('.activityRecord .consoleDetail')
   await match('.activityList:focus')
+  assert.deepEqual(activityReads.slice(beforeDetail), [
+    ['console:record', Number(middle)],
+    ['console:record', Number(middle)]
+  ])
   await key('.activityList', 'Escape')
   await match('.activityOpen[aria-expanded=false]')
   await match('.activityFilters [data-filter=console][aria-pressed=true]')

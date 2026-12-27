@@ -39,6 +39,7 @@ type RequestRecord = {
   custom?: CustomNetwork
   requestId: number
   previousId?: number
+  chainId: number
   webContentsId: number
   id: number
   method: string
@@ -390,6 +391,7 @@ export class NetworkLog {
       id,
       navigation: parent?.navigation ?? this.navigation,
       requestId: event.id,
+      chainId: parent?.chainId ?? id,
       ...(parent && { previousId: parent.id }),
       webContentsId: event.webContentsId,
       method: /^(GET|POST|HEAD|OPTIONS|PUT|PATCH|DELETE|CONNECT|TRACE)$/.test(event.method)
@@ -582,10 +584,30 @@ export class NetworkLog {
     return pending
   }
 
-  private async snapshot(client?: Client): Promise<NetworkReport> {
+  async record(id: number, at: number, client?: Client): Promise<NetworkEntry | null> {
+    if (!Number.isSafeInteger(id) || !Number.isSafeInteger(at)) return null
+    const selected = this.records.find((row) => row.id === id && row.timing.startMs === at)
+    if (!selected) return null
+    // A detail needs the entire retained redirect chain, but its time origin
+    // still belongs to the full waterfall. Capture both before the RPC.
+    const first = Math.min(...this.records.map((row) => row.timing.startMs))
+    const report = await (this.cached ??
+      this.snapshot(
+        client,
+        this.records.filter((row) => row.chainId === selected.chainId)
+      ))
+    if (!this.records.includes(selected)) return null
+    const row = report.rows.find((row) => row.id === id)
+    if (!row) return null
+    // Overlap is a whole-buffer statistic, never a property of the chain alone.
+    const detail = { ...row, offsetMs: at - first }
+    delete detail.overlap
+    return detail
+  }
+
+  private async snapshot(client?: Client, records = this.records.slice()): Promise<NetworkReport> {
     const generation = this.generation
     const omitted = this.omitted
-    const records = this.records.slice()
     // mark() and finish() replace the timing object. A slow reply cannot mix a new
     // terminal state with an older snapshot or re-populate a cleared view.
     const positions = new Map(records.map(({ id }, index) => [id, index]))

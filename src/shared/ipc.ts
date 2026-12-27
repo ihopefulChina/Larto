@@ -26,7 +26,13 @@ import type { CacheSelection, SiteData } from './site-data'
 import type { AccountState, LoginResult, RestoreResult, SaveRetryResult } from './account'
 import type { AddressInspection } from './url'
 import type { AddressEdit, AddressResult } from './addresses'
-import type { ConsoleChanges, ConsoleCursor, ConsoleReport, ConsoleStatus } from './page-console'
+import type {
+  ConsoleChanges,
+  ConsoleCursor,
+  ConsoleLine,
+  ConsoleReport,
+  ConsoleStatus
+} from './page-console'
 import type { DeviceSearchRow } from './device-search'
 import type { DeviceProfile, DeviceSpec, FitCanvas } from './devices'
 import type { Display, OrientationCommand } from './orientation'
@@ -54,6 +60,7 @@ import type {
   NetworkIssue,
   NetworkBaseline,
   NetworkComparison,
+  NetworkEntry,
   NetworkProfile,
   NetworkPreparation,
   NetworkProfileChange,
@@ -427,6 +434,7 @@ export interface IpcRequests {
   'network:loadIssue': [[code: string], NetworkIssue | null]
   'network:timing': [[id: number, documentId: string], PageTiming | null]
   'network:read': [[], NetworkReport]
+  'network:record': [[id: number, at: number], NetworkEntry | null]
   'network:poll': [
     [since?: number],
     { revision: number; report: NetworkReport; baseline?: NetworkBaseline } | null
@@ -440,6 +448,7 @@ export interface IpcRequests {
   'location:status': [[], LocationStatus]
   'console:status': [[], ConsoleStatus]
   'console:read': [[], ConsoleReport | null]
+  'console:record': [[id: number, at: number], ConsoleLine | null]
   'console:changes': [[cursor?: ConsoleCursor], ConsoleChanges | null]
   'console:clear': [[], void]
   'network:clear': [[], void]

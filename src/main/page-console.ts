@@ -209,6 +209,11 @@ export class PageConsole {
     }
   }
 
+  record(id: number, at: number): ConsoleLine | null {
+    if (!Number.isSafeInteger(id) || !Number.isSafeInteger(at)) return null
+    return this.rows.find((row) => row.id === id && row.ts === at) ?? null
+  }
+
   async read(
     client?: Pick<RustSidecarClient, 'request'>,
     includeErrors = false

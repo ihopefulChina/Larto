@@ -626,6 +626,83 @@ it('cuts chains at login hosts, guest changes, missing owners, clears, errors an
   }
 })
 
+it('reads only the selected chain with full-page offsets and never sends paths or IDs', async () => {
+  const log = new NetworkLog(() => 17)
+  log.start({ ...start, resourceType: 'mainFrame' })
+  log.finish({ ...end, statusCode: 302 }, true)
+  log.start({ ...start, id: 7, timestamp: 750 })
+  log.finish({ ...end, id: 7, timestamp: 1250 })
+  log.start({ ...start, timestamp: 1200 })
+  const request = vi
+    .fn()
+    .mockImplementation(async (_, { observations, nowMs }) => analyzeNetwork(observations, nowMs))
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(1500)
+  try {
+    expect(await log.record(3, 1000, { request })).toBeNull()
+    expect(await log.record(1, 1200, { request })).toBeNull()
+    expect(await log.record(1, NaN, { request })).toBeNull()
+    expect(request).not.toHaveBeenCalled()
+    const first = await log.record(1, 1000, { request })
+    const last = await log.record(3, 1200, { request })
+    expect(first).toMatchObject({
+      navigation: 1,
+      offsetMs: 250,
+      chain: { count: 2, index: 0, spanMs: 500 }
+    })
+    expect(last).toMatchObject({
+      state: 'pending',
+      offsetMs: 450,
+      durationMs: 300,
+      chain: { index: 1 }
+    })
+    for (const [name, input] of request.mock.calls) {
+      expect(name).toBe('network.analyze')
+      expect(input.observations).toHaveLength(2)
+      expect(input.observations[1].redirectFrom).toBe(0)
+      expect(JSON.stringify(input)).not.toMatch(/private|submit|example|"id"|requestId|chainId/)
+    }
+    const full = await log.read()
+    for (const detail of [first, last]) {
+      const original = full.rows.find((r) => r.id === detail!.id)!
+      expect(original.overlap).toBeDefined()
+      const { overlap, ...rest } = original
+      expect(detail).toEqual(rest)
+    }
+    clock.mockReturnValue(1600)
+    expect((await log.record(1, 1000))?.chain?.spanMs).toBe(600)
+    log.finish({ ...end, timestamp: 1700, statusCode: 201 })
+    const completed = await log.record(3, 1200, {
+      request: vi.fn().mockRejectedValue(new Error('offline'))
+    })
+    expect(completed).toMatchObject({ status: 201, durationMs: 500, state: 'complete' })
+    const cached = await log.read()
+    expect(await log.record(3, 1200, { request })).toEqual(completed)
+    expect(request).toHaveBeenCalledTimes(2)
+    expect(cached.rows[0]!.overlap).toBeDefined()
+  } finally {
+    clock.mockRestore()
+  }
+})
+
+it('limits a cold detail to one timing despite 299 neighbors and rejects late reads', async () => {
+  for (const change of ['clear', 'evict']) {
+    const log = new NetworkLog(() => 17)
+    for (let id = 0; id < NETWORK_LIMIT; id++) log.start({ ...start, id })
+    const request = vi.fn().mockResolvedValue({ rows: [{ state: 'failed', path: 'wrong' }] })
+    expect(await log.record(1, 1000, { request })).toMatchObject({
+      id: 1,
+      state: 'pending',
+      path: '/submit'
+    })
+    expect(request.mock.calls[0]![1].observations).toHaveLength(1)
+    const late = log.record(1, 1000, { request })
+    if (change === 'clear') log.clear()
+    log.start({ ...start, id: 500 })
+    expect(await late).toBeNull()
+    expect(await log.record(1, 1000)).toBeNull()
+  }
+})
+
 it('marks a partial chain after eviction, and falls back when the sidecar misses the links', async () => {
   const log = new NetworkLog(() => 17)
   for (const timestamp of [1000, 1200, 1400]) {
@@ -641,6 +718,9 @@ it('marks a partial chain after eviction, and falls back when the sidecar misses
     delete analysis.chains
     return analysis
   })
+  const detail = await log.record(2, 1200, { request: old })
+  expect(old.mock.calls[0]![1].observations).toHaveLength(2)
+  expect(detail?.chain).toMatchObject({ firstId: 2, count: 2, spanMs: 300, truncated: true })
   const report = await log.read({ request: old })
   expect(report.source).toBe('TypeScript')
   expect(report.rows.at(-1)?.chain).toEqual({
@@ -662,6 +742,7 @@ it('retains an evicted redirect predecessor on the only remaining hop, never acr
     log.start({ ...start, id })
     log.finish({ ...end, id })
   }
+  expect(await log.record(2, 1200)).toMatchObject({ earlierRedirect: true, state: 'failed' })
   const report = await log.read()
   const hop = report.rows.at(-1)!
   expect(hop).toMatchObject({ id: 2, state: 'failed', earlierRedirect: true })

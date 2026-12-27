@@ -6,6 +6,7 @@ export async function verifyNetworkDock({
   win,
   guest,
   polls,
+  activityReads,
   page,
   shell,
   until,
@@ -180,8 +181,10 @@ export async function verifyNetworkDock({
   )
   await click('.activityFilters [data-filter=problems]')
   await match('.activityRow[data-anchor][data-kind=network]')
+  const beforeDetail = activityReads.length
   await click('.activityOpen')
   await match('.activityRecord[data-kind=network][data-id="' + stock.id + '"] .networkPhases')
+  assert.deepEqual(activityReads.slice(beforeDetail), [['network:record', stock.id]])
   assert.equal(
     await shell("document.querySelector('.activityRecord [data-phase=wait] b').textContent"),
     await shell(

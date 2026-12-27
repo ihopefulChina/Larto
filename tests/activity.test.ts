@@ -8,7 +8,7 @@ import type { TraceRow } from '../src/renderer/src/jsapi/trace'
 import {
   activityBar,
   captureActivity,
-  locateActivity,
+  locateTraceActivity,
   activitySamples,
   hasEnd
 } from '../src/renderer/src/lib/activity'
@@ -106,32 +106,51 @@ const calls = [
   }
 ] as TraceRow[]
 const target = { source: 'console', id: 4, at: 920 } as const
-it('resolves only the exact source, occurrence and start time even across identical labels', () => {
-  const buffers = [
-    { source: 'console', rows: logs.rows },
-    { source: 'network', rows: network.rows },
-    { source: 'jsapi', rows: calls }
-  ] as const
-  for (const buffer of buffers) {
-    const key = { source: buffer.source, id: 2, at: 900 }
-    const result = locateActivity(key, buffer)
-    expect(result?.row).toBe(buffer.rows[0])
-    expect(result?.source).toBe(buffer.source)
-    for (const other of buffers) {
-      if (other !== buffer) expect(locateActivity(key, other)).toBeUndefined()
-    }
-    expect(locateActivity({ ...key, at: 901 }, buffer)).toBeUndefined()
-    expect(locateActivity({ ...key, id: 4 }, buffer)).toBeUndefined()
-    expect(locateActivity(key, { source: buffer.source, rows: [] })).toBeUndefined()
-  }
-  expect(locateActivity(target, buffers[0])?.row).toBe(logs.rows[1])
-  expect(locateActivity(target, { source: 'console', rows: logs.rows.slice(0, 1) })).toBeUndefined()
+it('reads only the exact JSAPI occurrence, even across identical timestamps and labels', () => {
+  const key = { source: 'jsapi', id: 2, at: 900 } as const
+  const twin = { ...calls[0]!, id: 3 }
+  const result = locateTraceActivity(key, [twin, ...calls])
+  expect(result?.row).toBe(calls[0])
+  expect(result?.rows).toEqual([calls[0]])
+  expect(locateTraceActivity({ ...key, source: 'console' }, calls)).toBeUndefined()
+  expect(locateTraceActivity({ ...key, source: 'network' }, calls)).toBeUndefined()
+  expect(locateTraceActivity({ ...key, at: 901 }, calls)).toBeUndefined()
+  expect(locateTraceActivity(key, [twin])).toBeUndefined()
+  expect(locateTraceActivity(key, [])).toBeUndefined()
 })
+
+it('keeps successful visibility events only through the selected resume in the current document', () => {
+  const notice = (id: number, state: 'hidden' | 'visible'): TraceRow => ({
+    ...calls[1]!,
+    id,
+    route: 'page',
+    notice: { state, count: 1, source: 'page', slide: false }
+  })
+  const first = notice(11, 'hidden')
+  const second = notice(12, 'hidden')
+  const visible = notice(13, 'visible')
+  const history: TraceRow[] = [
+    notice(9, 'hidden'),
+    calls[0]!,
+    notice(10, 'visible'),
+    first,
+    calls[1]!,
+    second,
+    { ...notice(14, 'visible'), state: 'failed' },
+    { ...notice(15, 'visible'), route: 'rule' },
+    visible,
+    notice(16, 'hidden')
+  ]
+  const result = locateTraceActivity({ source: 'jsapi', id: 13, at: visible.time }, history)
+  expect(result?.rows).toEqual([history[2], first, second, visible])
+  expect(result?.rows.at(-1)).toBe(result?.row)
+})
+
 it('reads updated completion data without changing a pending timeline or sending identifiers', () => {
   const key = { source: 'jsapi', at: 910, id: 4 } as const
   const data = captureActivity(key, logs, network, calls, 0, 1000)!
   const finished = { ...calls[2]!, durationMs: 110, state: 'ok' as const }
-  const updated = locateActivity(key, { source: 'jsapi', rows: [finished] })
+  const updated = locateTraceActivity(key, [finished])
   expect(updated?.row).toBe(finished)
   expect(data.items[data.anchor]).toMatchObject({ pending: true, durationMs: 90 })
   expect(data.items[2]).toMatchObject({ navigation: 9 })

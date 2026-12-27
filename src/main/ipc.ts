@@ -947,6 +947,9 @@ export function registerIpc(deps: IpcDeps): void {
     )
   })
   handle('network:read', () => guestManager.network.read(deps.rustSidecar))
+  handle('network:record', (_event, id, at) =>
+    guestManager.network.record(id, at, deps.rustSidecar)
+  )
   handle('network:poll', (_event, since) => guestManager.network.poll(since, deps.rustSidecar))
   handle('location:status', () => guestManager.location.status)
   handle('network:origins', (_event, groups) => analyzeOrigins(groups, deps.rustSidecar))
@@ -958,6 +961,7 @@ export function registerIpc(deps: IpcDeps): void {
   handle('network:clear', () => guestManager.network.clear())
   handle('console:status', () => guestManager.pageConsole.status())
   handle('console:read', () => guestManager.pageConsole.read(deps.rustSidecar))
+  handle('console:record', (_event, id, at) => guestManager.pageConsole.record(id, at))
   handle('console:changes', (_event, cursor) =>
     guestManager.pageConsole.changes(cursor, deps.rustSidecar)
   )

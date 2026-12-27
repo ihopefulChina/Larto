@@ -520,12 +520,46 @@ fn dispatch_method(
                 serde_json::from_value(params.clone()).map_err(|_| invalid())?;
             Ok(json!(request.analyze().ok_or_else(invalid)?))
         }
+        "activity.summary" => {
+            let map = params_object(params)?;
+            let invalid = || DispatchError::invalid_params("invalid activity selection");
+            // Serde also accepts missing Option fields, positional structs and
+            // externally tagged enums. Match the shell's JSON object contract.
+            let events = params["events"].as_array().ok_or_else(invalid)?;
+            if !map.contains_key("reference") || !events.iter().all(|row| row["source"].is_string())
+            {
+                return Err(invalid());
+            }
+            let selection: larto_core::activity::Selection =
+                serde_json::from_value(params.clone()).map_err(|_| invalid())?;
+            Ok(json!(selection.summarize().ok_or_else(invalid)?))
+        }
         "activity.timeline" => {
             params_object(params)?;
             let invalid = || DispatchError::invalid_params("invalid activity timeline");
             let snapshot: larto_core::activity::Snapshot =
                 serde_json::from_value(params.clone()).map_err(|_| invalid())?;
             Ok(json!(snapshot.analyze().ok_or_else(invalid)?))
+        }
+        "network.sockets" => {
+            params_object(params)?;
+            let invalid = || DispatchError::invalid_params("invalid socket traffic");
+            let frames = params["frames"].as_array().ok_or_else(invalid)?;
+            if frames.len() > 300 || !frames.iter().all(Value::is_object) {
+                return Err(invalid());
+            }
+            if let Some(filter) = params.get("filter") {
+                if !filter["direction"].is_string()
+                    || !filter["kind"].is_string()
+                    || filter["opcodes"].as_array().map(Vec::len) != Some(frames.len())
+                    || filter["eligible"].as_array().map(Vec::len) != Some(frames.len())
+                {
+                    return Err(invalid());
+                }
+            }
+            let traffic: larto_core::sockets::Traffic =
+                serde_json::from_value(params.clone()).map_err(|_| invalid())?;
+            Ok(json!(traffic.analyze().ok_or_else(invalid)?))
         }
         "network.selection" => {
             params_object(params)?;
@@ -681,6 +715,87 @@ mod tests {
 
     fn response(line: &str) -> Value {
         serde_json::from_str(line).unwrap()
+    }
+
+    #[test]
+    fn socket_stats_accept_only_anonymous_metadata() {
+        let frame = json!({"slot":0,"sent":true,"bytes":3,"offsetMs":0});
+        let valid = json!({"connections":1,"frames":[frame]});
+        assert_eq!(
+            call("network.sockets", valid.clone())["result"]["streams"][0]["sentBytes"],
+            3
+        );
+        let mut private = valid;
+        private["frames"][0]["payloadData"] = json!("private-sentinel");
+        for input in [
+            private,
+            json!({"connections":1,"frames":[[0,0,true,3]]}),
+            json!({"connections":1,"frames":[],"url":"private-sentinel"}),
+            json!({"connections":1,"frames":vec![frame;301]}),
+        ] {
+            let result = call("network.sockets", input);
+            assert_eq!(result["error"]["code"], -32602);
+            assert!(!result.to_string().contains("private-sentinel"));
+        }
+    }
+
+    #[test]
+    fn filters_are_strict_and_cannot_forward_queries() {
+        let input = json!({"connections":1,"frames":[{"slot":0,"sent":true,"bytes":15,"offsetMs":0}],"filter":{"direction":"sent","kind":"text","minBytes":10,"opcodes":[1],"eligible":[true]}});
+        assert_eq!(
+            call("network.sockets", input.clone())["result"]["selection"],
+            json!([{"rows":[0],"bytes":15}])
+        );
+        for (field, value) in [
+            ("query", json!("private-sentinel")),
+            ("direction", json!({"all":null})),
+            ("kind", json!("bad")),
+            ("opcodes", json!([16])),
+            ("eligible", json!([1])),
+            ("eligible", json!([])),
+            ("minBytes", json!(-1)),
+        ] {
+            let mut bad = input.clone();
+            bad["filter"][field] = value;
+            let reply = call("network.sockets", bad);
+            assert_eq!(reply["error"]["code"], -32602);
+            assert!(!reply.to_string().contains("private-sentinel"));
+        }
+    }
+
+    #[test]
+    fn activity_summary_only_accepts_relative_samples_and_positions() {
+        let event = json!({"source":"network","offsetMs":-10,"durationMs":10,"problem":true});
+        let input = json!({"events":[event.clone()],"selected":0,"reference":0});
+        assert_eq!(
+            call("activity.summary", input.clone())["result"],
+            json!({"keyRows":[0],"crossing":0,"problems":1,"counts":[0,1,0]})
+        );
+        let mut missing = input.clone();
+        missing.as_object_mut().unwrap().remove("reference");
+        assert_eq!(call("activity.summary", missing)["error"]["code"], -32602);
+        for (path, value) in [
+            ("/selected", json!(1)),
+            ("/reference", json!(-1)),
+            ("/events", json!([])),
+            ("/events/0/offsetMs", json!(1)),
+            ("/events/0/problem", json!(1)),
+            ("/events/0/source", json!("console")),
+            ("/events/0/source", json!({"network":null})),
+            ("/events/0", json!(["network", -10, 10, true])),
+            ("/events/0/durationMs", json!(9007199254740992u64)),
+        ] {
+            let mut bad = input.clone();
+            *bad.pointer_mut(path).unwrap() = value;
+            assert_eq!(call("activity.summary", bad)["error"]["code"], -32602);
+        }
+        for field in ["label", "detail", "id", "url", "time", "method", "code"] {
+            let mut bad = input.clone();
+            bad["events"][0][field] = json!("private");
+            let reply = call("activity.summary", bad);
+            assert_eq!(reply["error"]["code"], -32602);
+            assert!(!reply.to_string().contains("private"));
+        }
     }
 
     #[test]

@@ -1,5 +1,5 @@
 import '../../styles/network.css'
-import { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, type CSSProperties, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   networkProfiles,
   networkLimitLabel,
@@ -8,10 +8,10 @@ import {
   type NetworkComparison,
   type NetworkBaseline,
   type NetworkSeries,
-  type NetworkProfile,
-  type NetworkReport
+  type NetworkProfile
 } from '@shared/network'
 import { invoke, on } from '@/lib/bridge'
+import { advanceNetwork, networkCursor, type NetworkFrame } from '@shared/network-clock'
 import {
   failedDocument,
   atPeak,
@@ -33,6 +33,7 @@ import { Modal } from '../Modal'
 import { NetworkLimitsEditor } from './NetworkLimits'
 import { NetworkComparisonView, type ComparisonSample } from './NetworkComparison'
 import { NetworkOrigins, type OriginGroup } from './NetworkOrigins'
+import { SocketView, type SocketPosition } from './SocketView'
 import { PageTimingView } from './PageTimingView'
 import { NetworkBuilder, NavigationFilter, SelectionTotals } from './NetworkFilters'
 import { clearRequestIds, readablePath } from '@/lib/network-query'
@@ -84,16 +85,22 @@ export function NetworkPanel({ active, blocked = false }: { active: boolean; blo
   const modal = useApp((s) => s.modal === 'network')
   const mode = needsReset ? 'error' : limits ? 'custom' : profile
   const unavailable = useSimulator((s) => s.webContentsId === null || s.closed)
-  const [report, setReport] = useState<NetworkReport>()
+  const [snapshot, setSnapshot] = useState<NetworkFrame>()
+  const report = snapshot?.report
   const [baseline, setBaseline] = useState<NetworkBaseline>()
   const [diff, setDiff] = useState<NetworkComparison>()
   // Keep the frozen comparison mounted while inspecting a live request.
   const [sample, setSample] = useState<ComparisonSample>()
   const showingDiff = !!diff && !sample
   const [diffBusy, setDiffBusy] = useState(false)
-  const [timing, setTiming] = useState(false)
+  const [subview, setSubview] = useState<'timing' | 'sockets'>()
+  const recording = useSimulator((s) => s.recordingSockets)
+  const socketPosition = useRef<SocketPosition>({})
+  const socketBack = useRef<HTMLButtonElement>(null)
+  const overviewBack = useRef<HTMLButtonElement>(null)
+  const socketButton = useRef<HTMLButtonElement>(null)
   const timingButton = useRef<HTMLButtonElement>(null)
-  const returnToTiming = useRef(false)
+  const returnTo = useRef<'timing' | 'sockets' | 'overview' | undefined>(undefined)
   const operation = useRef(0)
   const [failure, setFailure] = useState<'waiting' | 'lost'>()
 
@@ -128,7 +135,7 @@ export function NetworkPanel({ active, blocked = false }: { active: boolean; blo
     inspection?.kind === 'overlap'
       ? report?.rows.find((row) => row.id === inspection.from)
       : undefined
-  const frozen = !!inspection || !!drill || showingDiff || timing || origins
+  const frozen = !!inspection || !!drill || showingDiff || !!subview || origins
   const peaks = peak?.subset ?? report?.peaks ?? []
   const interval = peak && peaks[peak.index]
   const focusRow = useRef(false)
@@ -186,7 +193,7 @@ export function NetworkPanel({ active, blocked = false }: { active: boolean; blo
       if (ticket === operation.current) setDiffBusy(false)
     }
   }
-  const requested = useApp((s) => s.focusNetworkFailure)
+  const requested = useApp((s) => s.networkTarget)
   function refilter() {
     releaseFailure()
     reading.current = undefined
@@ -231,14 +238,14 @@ export function NetworkPanel({ active, blocked = false }: { active: boolean; blo
       setScope('all')
       setOrigins(false)
       savedPosition.current = null
-      setTiming(false)
+      setSubview(undefined)
       revision.current++
       closeDiff()
       setBaseline(undefined)
       releaseFailure()
       tracking.current = false
       reading.current = undefined
-      setReport(undefined)
+      setSnapshot(undefined)
       setInspection(undefined)
       setDrill(undefined)
       setFocused(undefined)
@@ -246,7 +253,8 @@ export function NetworkPanel({ active, blocked = false }: { active: boolean; blo
       setGeneration((n) => n + 1)
     })
     const identity = on('guest:identityChanged', () => {
-      setTiming(false)
+      socketPosition.current = {}
+      setSubview(undefined)
       closeDiff()
       setBaseline(undefined)
       setEditing(false)
@@ -262,8 +270,13 @@ export function NetworkPanel({ active, blocked = false }: { active: boolean; blo
 
   useLayoutEffect(() => {
     if (!active || !requested) return
-    useApp.setState({ focusNetworkFailure: false })
-    setTiming(false)
+    useApp.setState({ networkTarget: null })
+    if (requested === 'sockets') {
+      socketBack.current?.focus({ preventScroll: true })
+      setSubview('sockets')
+      return
+    }
+    setSubview(undefined)
     revision.current++
     closeDiff()
     resetFilters()
@@ -278,13 +291,18 @@ export function NetworkPanel({ active, blocked = false }: { active: boolean; blo
     if (paused || frozen || !active || blocked) return
     const current = ++revision.current
     let timer: ReturnType<typeof setTimeout>
-    let since: number | undefined
+    // Starting a new polling loop always takes a fresh snapshot, including
+    // after a pause, a frozen inspection or a switch between panels.
+    let frame: NetworkFrame | undefined
     const refresh = async () => {
       try {
-        const update = await invoke('network:poll', since)
+        const change = await invoke('network:watch', networkCursor(frame))
         if (current !== revision.current) return
-        if (update) {
-          since = update.revision
+        if (change) {
+          const update = advanceNetwork(frame, change) ?? (await invoke('network:poll'))
+          if (current !== revision.current) return
+          if (!update) throw Error('network snapshot invalidated')
+          frame = update
           const next = update.report
           setBaseline(update.baseline)
           if (diff && diff.baseline.id !== update.baseline?.id) closeDiff()
@@ -306,7 +324,7 @@ export function NetworkPanel({ active, blocked = false }: { active: boolean; blo
               tracking.current = true
             }
           }
-          setReport(next)
+          setSnapshot(update)
         }
         setProblem(false)
       } catch {
@@ -392,7 +410,7 @@ export function NetworkPanel({ active, blocked = false }: { active: boolean; blo
     const observer = new ResizeObserver(revealSelection)
     observer.observe(list.current)
     return () => observer.disconnect()
-  }, [active, showingDiff, timing, showingOrigins])
+  }, [active, showingDiff, subview, showingOrigins])
   // Rows have equal height. Keep the first visible request and the partial
   // offset when newer requests arrive, including after visiting another tab.
   function rememberPosition() {
@@ -404,6 +422,10 @@ export function NetworkPanel({ active, blocked = false }: { active: boolean; blo
     reading.current = row && height ? { id: row.id, offset: y % height } : undefined
   }
   useLayoutEffect(() => {
+    if (active && !subview && returnTo.current === 'overview') {
+      returnTo.current = undefined
+      overviewBack.current?.focus({ preventScroll: true })
+    }
     if (!active || !list.current) return
     const position = reading.current
     if (!tracking.current && position) {
@@ -416,9 +438,10 @@ export function NetworkPanel({ active, blocked = false }: { active: boolean; blo
       returnToOrigins.current = false
       originsButton.current?.focus({ preventScroll: true })
     }
-    if (returnToTiming.current) {
-      returnToTiming.current = false
-      timingButton.current?.focus({ preventScroll: true })
+    if (returnTo.current) {
+      const ref = returnTo.current === 'timing' ? timingButton : socketButton
+      returnTo.current = undefined
+      ref.current?.focus({ preventScroll: true })
     }
     if (focusRow.current) {
       // The same table can be scrolled to the end in chronological views.
@@ -433,11 +456,11 @@ export function NetworkPanel({ active, blocked = false }: { active: boolean; blo
       target?.focus({ preventScroll: true })
     }
     revealSelection()
-  }, [active, selected, rows, inChain, band, showingDiff, timing, showingOrigins, focused])
+  }, [active, selected, rows, inChain, band, showingDiff, subview, showingOrigins, focused])
   useLayoutEffect(() => {
     if (list.current && (!tracking.current || !selected)) list.current.scrollTop = 0
   }, [query, filter, descending, scope, navigation?.id])
-  if (!active && !diff && !origins) return null
+  if (!active && !diff && !origins && subview !== 'sockets') return null
 
   const select = (id: number) => {
     releaseFailure()
@@ -454,7 +477,7 @@ export function NetworkPanel({ active, blocked = false }: { active: boolean; blo
     revision.current++
     // A lower-priority render for an earlier poll may already have been queued.
     // Commit the report that the user actually saw together with this action.
-    setReport(report)
+    setSnapshot(snapshot)
   }
   function showOrigins() {
     freeze()
@@ -599,9 +622,10 @@ export function NetworkPanel({ active, blocked = false }: { active: boolean; blo
   const diffView = diff && (
     <NetworkComparisonView
       key={diff.baseline.id}
+      backRef={showingDiff ? overviewBack : null}
       data={diff}
       loading={diffBusy}
-      hidden={!active || !!sample}
+      hidden={!active || !!sample || subview === 'sockets'}
       refresh={() => void changeBaseline('compare')}
       discard={() => void changeBaseline('discard')}
       close={() => {
@@ -618,28 +642,47 @@ export function NetworkPanel({ active, blocked = false }: { active: boolean; blo
   )
   const originView = origins && report && (
     <NetworkOrigins
+      backRef={showingOrigins ? overviewBack : null}
       report={report}
-      hidden={!active || !showingOrigins}
+      hidden={!active || !showingOrigins || subview === 'sockets'}
       open={inspectOrigin}
       close={closeOrigins}
     />
   )
-  if (showingDiff || showingOrigins || !active)
+  if (subview !== 'sockets' && (showingDiff || showingOrigins || !active))
     return (
       <>
         {diffView}
         {originView}
       </>
     )
-  if (timing)
+  if (subview === 'sockets')
+    return (
+      <>
+        {diffView}
+        {originView}
+        <SocketView
+          backRef={socketBack}
+          position={socketPosition}
+          blocked={!active || blocked}
+          back={() => {
+            if (showingDiff || showingOrigins) returnTo.current = 'overview'
+            else if (!inspection && !drill && !sample) returnTo.current = 'sockets'
+            else focusRow.current = true
+            setSubview(undefined)
+          }}
+        />
+      </>
+    )
+  if (subview === 'timing')
     return (
       <>
         {diffView}
         <PageTimingView
           blocked={blocked}
           back={() => {
-            returnToTiming.current = true
-            setTiming(false)
+            returnTo.current = 'timing'
+            setSubview(undefined)
           }}
         />
       </>
@@ -983,6 +1026,20 @@ export function NetworkPanel({ active, blocked = false }: { active: boolean; blo
               {t('limits.edit')}
             </button>
           )}
+          {!sample && !editing && (
+            <button
+              type="button"
+              className="socketOpen"
+              ref={socketButton}
+              disabled={diffBusy}
+              onClick={() => setSubview('sockets')}
+            >
+              {recording && (
+                <span className="socketDot" role="img" aria-label={t('socket.active')} />
+              )}
+              WebSocket
+            </button>
+          )}
           {paused && <span className="networkPaused">{t('network.paused')}</span>}
           {sample && !editing && (
             <span className="networkBaseline diffVisit">
@@ -1003,7 +1060,7 @@ export function NetworkPanel({ active, blocked = false }: { active: boolean; blo
                 className="timingOpen"
                 ref={timingButton}
                 disabled={unavailable || diffBusy}
-                onClick={() => setTiming(true)}
+                onClick={() => setSubview('timing')}
               >
                 {t('timing.title')}
               </button>
@@ -1072,7 +1129,10 @@ export function NetworkPanel({ active, blocked = false }: { active: boolean; blo
             {t('network.timeline')} <small>{elapsed(span)}</small>
           </span>
         </div>
-        <div className="networkRows">
+        <div
+          className="networkRows"
+          style={{ '--network-span': Math.max(1, span) } as CSSProperties}
+        >
           {rows.map((row, index) => (
             <button
               type="button"
@@ -1114,64 +1174,13 @@ export function NetworkPanel({ active, blocked = false }: { active: boolean; blo
                 }
               }}
             >
-              <span>{row.id}</span>
-              <span>{row.method}</span>
-              <span className="networkAddress" title={row.origin + row.path}>
-                <span>
-                  {readablePath(row.path)}
-                  {row.pathTruncated && '…'}
-                </span>
-                <small>
-                  <b>{row.method} · </b>
-                  {row.navigation !== undefined && multipleScopes && (
-                    <em className="networkLoadTag">#{row.navigation} · </em>
-                  )}
-                  {row.origin}
-                </small>
-              </span>
-              <span>{row.type}</span>
-              <span title={row.error ?? undefined}>
-                {row.error
-                  ? t(`network.${row.state}` as const)
-                  : (row.status ?? t(`network.${row.state}` as const))}
-              </span>
-              <span className="networkDuration" data-slow={row.slow}>
-                {elapsed(row.durationMs)}
-              </span>
-              <span
-                className="waterfall"
-                data-slow={row.slow}
-                data-cache={row.cached}
-                title={[
-                  '+' + elapsed(row.offsetMs) + ' · ' + elapsed(row.durationMs),
-                  ...(anchor && !inChain && anchor !== row
-                    ? [t('network.shared') + ' ' + sharedTime(row, anchor) + ' ms']
-                    : []),
-                  ...networkPhases(row).map((p) => t(`network.${p.label}`) + ' ' + p.ms + ' ms')
-                ].join('\n')}
-              >
-                {band && !inChain && (
-                  <span
-                    className="networkPeakBand"
-                    aria-hidden
-                    style={{
-                      left: (100 * (band.offsetMs - start)) / Math.max(1, span) + '%',
-                      width: (100 * band.durationMs) / Math.max(1, span) + '%'
-                    }}
-                  />
-                )}
-                <i
-                  style={{
-                    left:
-                      'min(100% - 3px, ' +
-                      (100 * (row.offsetMs - start)) / Math.max(1, span) +
-                      '%)',
-                    width: (100 * row.durationMs) / Math.max(1, span) + '%'
-                  }}
-                >
-                  {row.state === 'complete' && <PhaseBar row={row} />}
-                </i>
-              </span>
+              <NetworkCells
+                row={row}
+                t={t}
+                multipleScopes={multipleScopes}
+                band={inChain ? undefined : band}
+                start={start}
+              />
             </button>
           ))}
           {!rows.length && (
@@ -1206,6 +1215,7 @@ export function NetworkPanel({ active, blocked = false }: { active: boolean; blo
       {filtered && !frozen && !!all.length && !invalid && (
         <SelectionTotals
           rows={rows}
+          advancedMs={snapshot?.advancedMs ?? 0}
           total={all.length}
           active={active && !blocked && !editing}
           inspect={(windows) => {
@@ -1439,3 +1449,84 @@ export function NetworkPanel({ active, blocked = false }: { active: boolean; blo
     </>
   )
 }
+
+// With a live request, only the denominator of the scale changes for every
+// settled bar. Inherit it once instead of rewriting two styles per row.
+function portion(ms: number) {
+  return 'calc(100% * ' + ms + ' / var(--network-span))'
+}
+
+const NetworkCells = memo(function NetworkCells({
+  row,
+  t,
+  multipleScopes,
+  band,
+  start
+}: {
+  row: NetworkEntry
+  t: ReturnType<typeof useT>
+  multipleScopes: boolean
+  band: NetworkEntry | NetworkPeak | undefined
+  start: number
+}) {
+  const anchor = band && 'id' in band ? band : undefined
+  return (
+    <>
+      <span>{row.id}</span>
+      <span>{row.method}</span>
+      <span className="networkAddress" title={row.origin + row.path}>
+        <span>
+          {readablePath(row.path)}
+          {row.pathTruncated && '…'}
+        </span>
+        <small>
+          <b>{row.method} · </b>
+          {row.navigation !== undefined && multipleScopes && (
+            <em className="networkLoadTag">#{row.navigation} · </em>
+          )}
+          {row.origin}
+        </small>
+      </span>
+      <span>{row.type}</span>
+      <span title={row.error ?? undefined}>
+        {row.error
+          ? t(`network.${row.state}` as const)
+          : (row.status ?? t(`network.${row.state}` as const))}
+      </span>
+      <span className="networkDuration" data-slow={row.slow}>
+        {elapsed(row.durationMs)}
+      </span>
+      <span
+        className="waterfall"
+        data-slow={row.slow}
+        data-cache={row.cached}
+        title={[
+          '+' + elapsed(row.offsetMs) + ' · ' + elapsed(row.durationMs),
+          ...(anchor && anchor !== row
+            ? [t('network.shared') + ' ' + sharedTime(row, anchor) + ' ms']
+            : []),
+          ...networkPhases(row).map((p) => t(`network.${p.label}`) + ' ' + p.ms + ' ms')
+        ].join('\n')}
+      >
+        {band && (
+          <span
+            className="networkPeakBand"
+            aria-hidden
+            style={{
+              left: portion(band.offsetMs - start),
+              width: portion(band.durationMs)
+            }}
+          />
+        )}
+        <i
+          style={{
+            left: 'min(100% - 3px, ' + portion(row.offsetMs - start) + ')',
+            width: portion(row.durationMs)
+          }}
+        >
+          {row.state === 'complete' && <PhaseBar row={row} />}
+        </i>
+      </span>
+    </>
+  )
+})

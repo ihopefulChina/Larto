@@ -37,6 +37,7 @@ export function DevToolsPane() {
   const t = useT()
   const active = useApp((s) => s.debugTab)
   const inactive = active !== 'devtools'
+  const recording = useSimulator((s) => s.recordingSockets)
   const [status, setStatus] = useState<ConsoleStatus>()
   useEffect(() => {
     const update = (next: ConsoleStatus) =>
@@ -331,6 +332,14 @@ export function DevToolsPane() {
                         ? 'network.short'
                         : 'console.title'
                   )}
+              {tab === 'network' && recording && (
+                <span
+                  className="socketDot"
+                  role="img"
+                  aria-label={t('socket.active')}
+                  title={t('socket.active')}
+                />
+              )}
               {tab === 'console' && !!status?.errors && (
                 <span className="errorCount" aria-label={t('console.error') + ' ' + status.errors}>
                   {status.errors > 99 ? '99+' : status.errors}

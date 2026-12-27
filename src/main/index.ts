@@ -355,6 +355,7 @@ async function bootstrap(): Promise<void> {
     settings.invalidateFit()
     sendToRenderer('guest:display', display)
   })
+  guestManager.on('socketRecording', (active) => sendToRenderer('sockets:recording', active))
   guestManager.on('networkCleared', () => sendToRenderer('network:cleared', undefined))
   guestManager.on('consoleChanged', (status) => sendToRenderer('console:changed', status))
   guestManager.on('networkPreparation', (change) => sendToRenderer('network:preparation', change))

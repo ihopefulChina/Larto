@@ -400,6 +400,9 @@ export function Simulator({
           ...(stage === 'cancelled' && { changingNetwork: null })
         })
     })
+    const offSockets = on('sockets:recording', (recordingSockets) =>
+      useSimulator.setState({ recordingSockets })
+    )
     const offNetwork = on('network:changed', ({ id, profile, custom, needsReset, applying }) => {
       const state = useSimulator.getState()
       if (state.webContentsId !== id) return
@@ -435,6 +438,7 @@ export function Simulator({
       offHistoryError()
       offDisplay()
       offPreparation()
+      offSockets()
       offNetwork()
       wv.removeEventListener('did-attach', attachGuest)
       wv.removeEventListener('dom-ready', onDomReady)

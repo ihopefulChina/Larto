@@ -140,6 +140,7 @@
   border-radius: 4px;
 }
 .networkClear svg {
+  fill: currentColor;
   display: block;
   width: 15px;
   height: 15px;

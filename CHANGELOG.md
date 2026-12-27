@@ -4,6 +4,26 @@
 
 ## [Unreleased]
 
+## [0.4.0] — 2026-12-27
+
+这次更新把网页、网络请求、页面日志和 JSAPI 调用放在同一个调试窗口。排查一次点击没有反应时，可以从失败的请求或调用打开「同期活动」，对照前后的日志、请求耗时和回调，再复制一份不含网址和正文的摘要。
+
+### 网页调试
+
+- 在「网络」查看请求瀑布图、重定向、并发峰值和正在等待的请求。可对比两次操作、按导航筛选或模拟慢网与断网。
+- 在「网络 → WebSocket」开始录制，再刷新网页或触发新连接。可按方向、类型和大小筛选，开启文本预览后可跨连接查找。默认不保留消息正文。
+- 在「JSAPI 调用」按错误码定位问题，查看签名网址、回调状态和命中的 Mock 规则。可以从调用记录编辑和试匹配规则。
+- 自定义机型、工具栏和快捷键，支持自动适应窗口、独立调试器、网页内查找与存储对比。按 ⇧⌘K 或 Ctrl+Shift+K 查找操作。
+
+### Rust 与 MCP
+
+- Rust 辅助进程负责更多设备计算、JSAPI 路由与诊断、网络分析和日志筛选。保留 TypeScript 回退，安装包已内置对应架构的辅助进程。
+- 桌面端与 `larto-mcp@0.4.0` 共提供 19 个工具。新增 `network_log`，支持查询自定义机型和截取含停靠调试器的工作区。使用固定版本的 stdio 客户端请同步升级。
+
+### 下载与验证
+
+请在下方下载对应架构的安装包，并用同版本的 `SHA256SUMS.txt` 核对。macOS 应用仅做 ad-hoc 签名，未公证。Windows 和 Linux 包未签名。真实飞书与 Lark 账号登录、会话恢复、切换租户、JSAPI 授权、真机预览及安装升级仍待 UAT。
+
 ## [0.3.0] — 2026-12-22
 
 Larto 现在为 macOS Apple Silicon、Intel Mac、Windows x64 和 Linux x64 随包提供 Rust 辅助进程。升级时无需安装 Rust，也无需迁移原有设置或重配 MCP 客户端。
@@ -298,6 +318,7 @@ Larto 现在为 macOS Apple Silicon、Intel Mac、Windows x64 和 Linux x64 随�
 - 本版本为 **ad-hoc 签名、未公证**。首次打开需在「系统设置 → 隐私与安全性」选择「仍要打开」；若提示「已损坏」，执行 `xattr -dr com.apple.quarantine /Applications/Larto.app` 后重试。macOS 上 electron-updater 的静默安装需要 Developer ID 签名，因此应用内更新会跳转下载页。
 - 仅 macOS 13+ Apple Silicon（arm64）。不做 Intel / Windows / 小程序等其它模块。
 
+[0.4.0]: https://github.com/ihopefulChina/Larto/releases/tag/v0.4.0
 [0.3.0]: https://github.com/ihopefulChina/Larto/releases/tag/v0.3.0
 [0.2.2]: https://github.com/ihopefulChina/Larto/releases/tag/v0.2.2
 [0.1.8]: https://github.com/ihopefulChina/Larto/releases/tag/v0.1.8

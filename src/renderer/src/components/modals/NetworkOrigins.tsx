@@ -21,11 +21,13 @@ const labels = {
 
 export function NetworkOrigins({
   report,
+  backRef,
   hidden,
   open,
   close
 }: {
   report: NetworkReport
+  backRef: React.RefObject<HTMLButtonElement | null> | null
   hidden: boolean
   open: (group: OriginGroup) => void
   close: () => void
@@ -109,7 +111,13 @@ export function NetworkOrigins({
       }}
     >
       <div className="networkActions">
-        <button className="networkBack" type="button" autoFocus={!hidden} onClick={close}>
+        <button
+          ref={backRef}
+          className="networkBack"
+          type="button"
+          autoFocus={!hidden}
+          onClick={close}
+        >
           ← {t('network.back')}
         </button>
         <span className="peakFrozen">{t('network.peakSnapshot')}</span>

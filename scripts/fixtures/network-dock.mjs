@@ -195,6 +195,19 @@ export async function verifyNetworkDock({
   await shell("window.larto.invoke('app:copyText','before activity copy')")
   await click('.activityRecord .copyRequest')
   await until(() => readClipboard() === summary, 'same redacted network summary')
+  await click('.activityShareOpen')
+  await match('.activityShare[data-source=' + engine + '] pre [data-anchor][data-problem]')
+  const preview = await shell("document.querySelector('.activityShare pre').textContent")
+  assert.match(preview, /Issues/)
+  assert.match(preview, /HTTP 503/)
+  assert.doesNotMatch(preview, /parallel|stock|sentinel|https?:|127\.0\.0\.1/)
+  assert.equal(readClipboard(), summary)
+  await click('.activityBack')
+  await until(
+    () => shell("document.activeElement.matches('.activityShareOpen')"),
+    'restore the activity summary button'
+  )
+  assert.deepEqual(activityReads.slice(beforeDetail), [['network:record', stock.id]])
   await click('.activityOpen')
   await match('.activityFilters [data-filter=problems][aria-pressed=true]')
   await click('.activityBack')
@@ -517,6 +530,16 @@ async function verifyComparison({ page, shell, until, click, match, clear, engin
   }
   await kept()
   assert.equal(await shell('document.activeElement.id'), 'tab-network')
+  await click('.quickTrigger')
+  await match('#quick-sockets')
+  await click('#quick-sockets')
+  await match('.socketView .networkBack')
+  await click('.socketView .networkBack')
+  await kept()
+  await until(
+    () => shell("document.activeElement.matches('.networkDiff .networkBack')"),
+    'restore comparison after WebSocket'
+  )
   await click('.diffSamples section:nth-child(2) .diffSample')
   await match('.networkRows [data-id="' + latest.id + '"][aria-pressed=true]')
   await match('.diffReturn:enabled')

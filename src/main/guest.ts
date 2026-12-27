@@ -36,6 +36,7 @@ import { translate } from '@shared/i18n'
 import { GuestPermissionPolicy, permissionOrigin } from './permissions'
 import type { CacheSelection } from '@shared/site-data'
 import { ClearFailure, clearOriginData, readClearPlan } from './site-data'
+import { SocketMonitor } from './socket-monitor'
 import { NetworkLog, isPrivateDiagnosticHost } from './network-log'
 import { PageConsole } from './page-console'
 import type { ConsoleEntry, ConsoleStatus } from '@shared/page-console'
@@ -86,6 +87,7 @@ export interface GuestEvents {
   clearingSite: []
   restoringCookies: [sync: Promise<void>]
   networkCleared: []
+  socketRecording: [boolean]
   networkPreparation: [change: NetworkPreparation]
   networkChanged: [change: NetworkProfileChange]
 }
@@ -127,6 +129,21 @@ class GuestManager extends EventEmitter<GuestEvents> {
     return this.networkProfile === 'normal' && !this.networkPlan && !this.networkNeedsReset
   }
 
+  readonly sockets = new SocketMonitor((recording) => this.emit('socketRecording', recording))
+
+  startSockets(host: WebContents, id: number, documentId: string, text: boolean) {
+    const guest = this.contents
+    const current = () => this.isCurrentDocument(host, id, documentId) && !this.pageClosed
+    if (!guest || typeof text !== 'boolean' || !current()) return false
+    return this.sockets.start(guest.debugger, guest.getURL(), text, current, (targetId, valid) =>
+      this.cdpQueue.ordered(async () => {
+        if (!valid()) return
+        await this.renewInsetSession(guest, targetId)
+        if (this.contents === guest) await this.applyInsets(guest, this.device, this.display)
+      })
+    )
+  }
+
   readonly network = new NetworkLog(
     () => this.guest?.id,
     () => this.emit('networkCleared'),
@@ -142,6 +159,7 @@ class GuestManager extends EventEmitter<GuestEvents> {
 
   private revokeGuestData(): void {
     // Revoke paths and in-flight snapshots even if the deferred cookie read fails.
+    this.sockets.clear()
     this.network.clear()
     this.previewRevision++
     this.emit('identityChanged')
@@ -450,6 +468,7 @@ class GuestManager extends EventEmitter<GuestEvents> {
         ? `session=${pair[0].value}; session_list=${pair[1].value.split('_').filter(Boolean).join('_')}`
         : null
       if (this.preferGuestSession() && next !== this.guestCookieHeader) {
+        this.sockets.clear()
         this.network.clear()
         this.clearConsole()
       }
@@ -726,6 +745,7 @@ class GuestManager extends EventEmitter<GuestEvents> {
       this.rendererLost = false
       update()
       discardBootstrap(url)
+      this.sockets.navigate(url)
       this.pageConsole.navigate(url)
       this.endDocument(true)
       if (this.location.navigate()) this.syncLocation()
@@ -888,6 +908,7 @@ class GuestManager extends EventEmitter<GuestEvents> {
     const guest = this.contents
     if (!guest || guest.hostWebContents !== host) return
     if (this.pageClosed || (documentId && documentId !== this.documentId)) return
+    this.sockets.clear()
     this.closedPage = { url: guest.getURL(), title: guest.getTitle() }
     this.revokeDocument(false)
     if (guest.isLoadingMainFrame()) guest.stop()
@@ -895,7 +916,10 @@ class GuestManager extends EventEmitter<GuestEvents> {
 
   private endDocument(committed = false): void {
     this.closedPage = undefined
-    if (!committed) this.pageConsole.navigate('about:blank')
+    if (!committed) {
+      this.sockets.clear()
+      this.pageConsole.navigate('about:blank')
+    }
     this.revokeDocument(committed)
   }
 
@@ -1018,6 +1042,7 @@ class GuestManager extends EventEmitter<GuestEvents> {
   }
 
   private readonly onDebuggerDetach = (_event: unknown, reason: string) => {
+    this.sockets.stop(true)
     log.warn(`guest debugger detached: ${reason}`)
     this.invalidateNetworkRequest()
     this.insetSession = undefined
@@ -1311,6 +1336,49 @@ class GuestManager extends EventEmitter<GuestEvents> {
       log.warn('simulator language override unavailable')
   }
 
+  // A later observer session would otherwise restore zero insets on the next
+  // navigation. Keep the independent inset session last, even after recording stops.
+  private async renewInsetSession(contents: WebContents, targetId: string) {
+    const dbg = contents.debugger
+    const previous = this.insetSession
+    const { sessionId } = await dbg.sendCommand('Target.attachToTarget', {
+      targetId,
+      flatten: true
+    })
+    if (!sessionId) throw Error('Missing inset session')
+    if (contents !== this.contents) {
+      await dbg.sendCommand('Target.detachFromTarget', { sessionId }).catch(() => {})
+      return
+    }
+    this.insetSession = sessionId
+    if (previous) await dbg.sendCommand('Target.detachFromTarget', { sessionId: previous })
+  }
+  private applyInsets(contents: WebContents, device: DeviceSpec, display: Display) {
+    const bottom = device.homeIndicator ? SIM_HOME_INDICATOR_HEIGHT : 0
+    const side = display.sideInset
+    // The simulated navigation/status bars are outside the webview.
+    // Send explicit zeroes too, so changing to PC clears the iPhone inset.
+    return contents.debugger
+      .sendCommand(
+        'Emulation.setSafeAreaInsetsOverride',
+        {
+          insets: {
+            left: side,
+            top: 0,
+            right: side,
+            bottom,
+            bottomMax: bottom,
+            ...(side ? { leftMax: side, rightMax: side } : {})
+          }
+        },
+        ...(this.insetSession ? [this.insetSession] : [])
+      )
+      .catch((error: unknown) => {
+        if (!/wasn't found|method not found|not supported/i.test(String(error))) throw error
+        log.warn('CSS safe-area emulation unavailable')
+      })
+  }
+
   /** Blink reapplies CDP sessions in attachment order on every document commit.
    * Attach our own emulation session last, including when the dock is reopened.
    * Only Larto's debugger is reconnected. The inspector stays on its target. */
@@ -1323,22 +1391,18 @@ class GuestManager extends EventEmitter<GuestEvents> {
       // dispatch a spurious online event as the user opens the inspector.
       // Detaching would also release an active geolocation override to
       // watchPosition listeners on the current page.
-      if (dbg.isAttached() && this.networkReleased && !this.location.ownsOverride) {
+      const preserveSession = this.location.ownsOverride || this.sockets.recording
+      if (dbg.isAttached() && this.networkReleased && !preserveSession) {
+        this.sockets.stop(true)
         dbg.off('detach', this.onDebuggerDetach)
         dbg.detach()
         this.insetSession = undefined
-      } else if (dbg.isAttached() && this.location.ownsOverride) {
+      } else if (dbg.isAttached() && preserveSession) {
         // Blink restores the last session's CSS safe area on every new page.
-        // Reconnect only the inset session, leaving location watches intact.
-        const previous = this.insetSession
+        // Reconnect only the inset session, preserving location and socket watches.
         const { targetInfo } = await dbg.sendCommand('Target.getTargetInfo')
-        const { sessionId } = await dbg.sendCommand('Target.attachToTarget', {
-          targetId: targetInfo.targetId,
-          flatten: true
-        })
+        await this.renewInsetSession(contents, targetInfo.targetId)
         if (contents !== this.contents) return
-        this.insetSession = sessionId
-        if (previous) await dbg.sendCommand('Target.detachFromTarget', { sessionId: previous })
       }
       await this.sendEmulation(contents, this.device, 'all', this.viewport)
       if (this.networkProfile !== 'normal' || this.networkPlan)
@@ -1880,8 +1944,6 @@ class GuestManager extends EventEmitter<GuestEvents> {
       if (fresh && this.location.ownsOverride) commands.push(this.location.apply(dbg))
       if (fresh && this.language?.locale) commands.push(this.applyLanguage(contents, this.language))
       if (scope === 'all') {
-        const bottom = device.homeIndicator ? SIM_HOME_INDICATOR_HEIGHT : 0
-        const side = display.sideInset
         commands.push(
           dbg.sendCommand('Emulation.setDeviceMetricsOverride', {
             width: viewport.width,
@@ -1904,27 +1966,7 @@ class GuestManager extends EventEmitter<GuestEvents> {
             positionX: 0,
             positionY: 0
           }),
-          // The simulated navigation/status bars are outside the webview.
-          // Send explicit zeroes too, so changing to PC clears the iPhone inset.
-          dbg
-            .sendCommand(
-              'Emulation.setSafeAreaInsetsOverride',
-              {
-                insets: {
-                  left: side,
-                  top: 0,
-                  right: side,
-                  bottom,
-                  bottomMax: bottom,
-                  ...(side ? { leftMax: side, rightMax: side } : {})
-                }
-              },
-              ...(this.insetSession ? [this.insetSession] : [])
-            )
-            .catch((error: unknown) => {
-              if (!/wasn't found|method not found|not supported/i.test(String(error))) throw error
-              log.warn('CSS safe-area emulation unavailable')
-            })
+          this.applyInsets(contents, device, display)
         )
       }
       commands.push(
@@ -2017,6 +2059,7 @@ class GuestManager extends EventEmitter<GuestEvents> {
         this.clearConsole()
         await this.clearFiles?.()
         check()
+        this.sockets.clear()
         this.network.clear()
         this.permissions.clear()
         try {

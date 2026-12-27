@@ -83,7 +83,11 @@ export function PageRecovery({ problem, firstRequest, loading, focusUrl }: Props
       {code && !loading && <code>{code}</code>}
       <div>
         {problem?.kind === 'network' && !blockedPort && (
-          <button type="button" className="btn" onClick={() => useApp.getState().openNetwork(true)}>
+          <button
+            type="button"
+            className="btn"
+            onClick={() => useApp.getState().openNetwork('failure')}
+          >
             {t('network.title')}
           </button>
         )}

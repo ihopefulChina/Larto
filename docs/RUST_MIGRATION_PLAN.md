@@ -78,9 +78,11 @@ cargo fmt --manifest-path rust/Cargo.toml -- --check
 | `network.custom` | `{ profile, downloadKbps, uploadKbps, latencyMs }`，应用自定义限速时请求 | 将 `normal`、`4g` 或 `3g` 转为当前网页的 CDP 参数。速率乘 125 得到字节每秒，零表示该方向不限速。拒绝全零、超限、离线和多余字段。Electron 校验全部字段并独立回退 |
 | `network.profiles` | `{}`，启动时读取一次 | `normal`、`4g`、`3g` 和 `offline`，延迟用毫秒，吞吐量用字节每秒。Electron 校验完整预设，异常或旧版时回退到 TypeScript |
 | `activity.timeline` | `{ events }`，至多 500 条日志、300 条网络和 300 条 JSAPI，仅含来源、相对起点、时长和问题标记 | 前后 0.5、2、10 秒内的记录和问题索引、分类数量及跨越基准时刻的索引 |
+| `activity.summary` | `{ events, selected, reference }`，同样的四个字段按相对起点排序。两个位置从 0 开始，基准被筛掉时 `reference` 必须为 `null` | `{ keyRows, counts, problems, crossing }`，关键行在筛选结果中的位置、三类记录数、问题数和跨越基准时刻的数量 |
 | `network.selection` | `{ rows }`，筛选后至多 300 条相对起点、时长、状态 | 跨度、活跃时间、并发峰值与时段、失败、进行中、成功数量和成功耗时中位数、P95 |
 | `network.origins` | `{ groups }`，按来源分组且按发起顺序排列的相对开始时间、时长和状态，合计最多 300 条 | 每组的活跃毫秒数、失败和进行中数量、首个失败与最长已结束请求的组内下标。无符合项时省略对应下标 |
-| `network.analyze` | `{ observations, nowMs }`，最多 300 条计时（含可选 `sentMs`、`responseMs`）、状态码、错误码、缓存、重定向及可选的 `simulatedOffline`、前一跳位置 `redirectFrom`、同路径首行位置 `seriesFrom`、同次导航首个保留位置 `navigationFrom` | `{ timeline, summary, rows, chains?, peaks?, series?, navigations? }`，按输入顺序给出相对开始时间、总耗时、可选分段 `phases`、状态、慢请求标记和问题类别，区分模拟断网与普通断网。时间轴包含 `spanMs`、`busyMs` 和 `peak`，并发至少为 2 时另附各段峰值的 `offsetMs`、`durationMs`。与其他请求重叠的行附 `overlap`（`count`、`sharedMs`） |
+| `network.analyze` | `{ observations, nowMs, includeClock? }`，最多 300 条计时（含可选 `sentMs`、`responseMs`）、状态码、错误码、缓存、重定向及可选的 `simulatedOffline`、前一跳位置 `redirectFrom`、同路径首行位置 `seriesFrom`、同次导航首个保留位置 `navigationFrom` | `{ timeline, summary, rows, chains?, peaks?, series?, navigations?, clock? }`，按输入顺序给出相对开始时间、总耗时、可选分段 `phases`、状态、慢请求标记和问题类别，区分模拟断网与普通断网。时间轴包含 `spanMs`、`busyMs` 和 `peak`，并发至少为 2 时另附各段峰值的 `offsetMs`、`durationMs`。与其他请求重叠的行附 `overlap`（`count`、`sharedMs`） |
+| `network.sockets` | `{ connections, frames, filter? }`，最多 32 个连接、300 条消息。按位置、时间、方向和大小计算，可用操作码和预览匹配标记筛选 | 各连接收发条数和字节数、最长间隔、每条消息距同连接上一条的毫秒数 |
 | `files.plan` | `pick`、`media`、`video`、`read` 或 `store`，仅选项与数值 | 选择上限、媒体时长和压缩策略、读取范围和编码、保存后用量或错误码 |
 | `system.ping` | `{}` | `"pong"`，仅在共享进程发生超时后检查是否恢复处理请求 |
 | `jsapi.catalog` | `{}` | 按桥方法名排序的 `{ method, group, sdk, callbacks?, topic?, contact?, events? }[]`，不含响应、规则和查询条件 |
@@ -254,6 +256,10 @@ Electron 主进程保留 TypeScript fallback，使用相同样例比对结果。
 98. **按筛选结果统计 JSAPI 调用**。Rust `jsapi.summary` 在打开统计时按组计算成员、异常、已计时的成功次数、中位数、P95 和耗时最长的完成记录。输入仅含快照内的组号、状态、毫秒数和回调提示标记。主进程复核结果并保留 TypeScript 回退。方法名、参数、页面与规则标识留在渲染层，不改动网页注入、同步回调或鉴权流程。
 99. **JSAPI 错误码与鉴权 HTTP 状态**。Rust 基于现有诊断输入分别索引失败错误码和已验证的 HTTP 状态。仅返回快照位置，错误码限 JavaScript 安全整数。主进程核对完整索引，保留 TypeScript 回退。方法名、筛选词、加载边界与移出记录的计数留在渲染层，搜索不追加 RPC。
 100. **同期活动详情**。打开时间线时生成完整快照。切换原记录时，网络复用现有报告或只向 `network.analyze` 提交当前重定向链的时序，沿用 Rust 校验与 TypeScript 回退。JSAPI 单条诊断保留恢复事件配对所需的可见性变化。已收集的控制台消息直接按编号与时间定位，无需再做整页分组。
+101. **同期活动脱敏摘要**。`activity.summary` 处理筛选内的相对时序和两个位置。统计来源、问题与跨越基准的数量。最多选 16 条，保留首尾、选中项与可见基准的相邻记录、各来源首末问题和最长正时长。剩余位置优先保留问题，再按记录区间到基准的距离补齐。并列保留原顺序。主进程校验结果，保留 TypeScript 回退。状态码和复制文字留在渲染进程。
+102. **在途请求持续计时**。按需在 `network.analyze` 中提供 `clock`。只有存在未结束请求且采样时刻严格晚于所有已知事件，Rust 才返回采样毫秒数、在途行、需延长的重定向链成员位置和末段峰值标记。主进程用 TypeScript 对照，旧程序、超时或结果不一致时保留本地计算。相同版本无需反复提交在存记录。
+103. **WebSocket 消息统计**。主进程按保留顺序把连接映射到连续位置。Rust 在一次遍历内分别统计各连接，允许不同连接的相对时钟交错，同一连接不得倒退。首条保留消息没有上一条，间隔为空。同毫秒内的后续消息间隔为零。主进程检查每一项，超时、旧版、不可用或不一致时回退。只有选中消息才会按编号向主进程取已允许保留的文本，正文、地址、握手和 Chromium 连接标识都不进 RPC。
+104. **WebSocket 筛选**。可选的 `filter` 包含方向、类型、最小字节数、逐条操作码与预览命中标记。要求两组数组与消息等长。返回各连接命中的全局位置和总字节数，不改变整组统计和原始间隔。省略该字段时兼容旧协议。
 
 `openapi.prepare` 继续只处理可公开的请求字段。应用 ID 先校验原始类型，有异常时保留宿主现有的转换和发送路径。在途请求、授权确认顺序和是否已到期需要根据当前文档、身份、窗口与用户输入实时判断。主进程在发包前再次核对，授权码及授权服务的响应不进入 sidecar。
 

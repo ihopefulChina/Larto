@@ -26,6 +26,7 @@ pub mod scan;
 pub mod settings;
 pub mod shortcuts;
 pub mod site_data;
+pub mod sockets;
 pub mod tenants;
 pub mod toolbar;
 pub mod url;

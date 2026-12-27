@@ -89,6 +89,36 @@ export async function verifyToolbar({ win, guest, shell, page, click, until, dis
   await click('.networkMenu [data-profile=normal]')
   await until(async () => !(await controls()).includes('network'), 'hidden network after recovery')
   await click('.quickTrigger')
+  await click('#quick-sockets')
+  await click('.socketRecord:enabled')
+  await until(
+    () => shell("!!document.querySelector('.socketView[data-recording=true]')"),
+    'record from quick actions'
+  )
+  await dismiss()
+  await until(
+    () =>
+      shell(
+        "document.querySelector('.toolBar-actions [data-network] .socketDot')?.getBoundingClientRect().height>0 && !document.querySelector('.socketView')"
+      ),
+    'visible recording with closed inspector'
+  )
+  assert.ok(!saved().includes('network'))
+  await click('.toolBar-actions [data-network]')
+  await until(
+    () => shell("!!document.querySelector('.socketView[data-recording=true]')"),
+    'reopen the recording'
+  )
+  await dismiss()
+  await click('.networkMenu > button:enabled')
+  await click('.networkMenu .socketStop')
+  await until(
+    async () => !(await controls()).includes('network'),
+    'stop from unpinned network toolbar'
+  )
+  assert.equal(await shell("window.larto.invoke('sockets:read').then(r=>r.recording)"), false)
+  await shell("window.larto.invoke('sockets:clear')")
+  await click('.quickTrigger')
   await click('#quick-toolbar')
   await until(isOpen, 'customize via quick actions')
   await click('.toolbarEditor .restore')

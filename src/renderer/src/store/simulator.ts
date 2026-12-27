@@ -94,6 +94,7 @@ interface SimulatorState {
   webPreview: boolean
   networkListening: boolean
   networkApplied: NetworkProfile
+  recordingSockets: boolean
   networkProfile: NetworkProfile
   networkLimits: CustomNetwork | null
   appliedLimits: CustomNetwork | null
@@ -165,6 +166,7 @@ export const useSimulator = create<SimulatorState>((set) => ({
   webPreview: false,
   networkListening: false,
   networkApplied: 'normal',
+  recordingSockets: false,
   networkProfile: 'normal',
   networkLimits: null,
   appliedLimits: null,
@@ -193,6 +195,7 @@ export const useSimulator = create<SimulatorState>((set) => ({
       navBar: DEFAULT_NAV,
       networkListening: false,
       networkApplied: 'normal',
+      recordingSockets: false,
       networkProfile: 'normal',
       networkLimits: null,
       appliedLimits: null,

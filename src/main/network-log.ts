@@ -19,6 +19,12 @@ import {
   type NetworkTiming,
   type NetworkIssue
 } from '@shared/network'
+import type {
+  NetworkClock,
+  NetworkCursor,
+  NetworkFrame,
+  NetworkRefresh
+} from '@shared/network-clock'
 import { requestTimeline } from '@shared/network-selection'
 import type { RustSidecarClient } from './rust-sidecar'
 
@@ -225,28 +231,65 @@ export function analyzeNetwork(observations: NetworkTiming[], nowMs: number): Ne
   }
 }
 
+// At a shared boundary, new starts and finishes can change the peak and
+// other rows' overlap. Wait for a sample strictly past every recorded event.
+function liveClock(
+  observations: NetworkTiming[],
+  atMs: number,
+  analysis: NetworkAnalysis
+): NetworkClock | undefined {
+  if (!analysis.summary.pending || !Number.isSafeInteger(atMs) || atMs < 0) return
+  const pending: number[] = []
+  for (const [i, row] of observations.entries()) {
+    if (
+      [row.startMs, row.endMs, row.sentMs, row.responseMs].some(
+        (t) => t != null && (!Number.isSafeInteger(t) || t < 0 || t >= atMs)
+      )
+    )
+      return
+    if (row.endMs === null) pending.push(i)
+  }
+  const chainRows = (analysis.chains ?? []).flatMap(({ members, spanMs }) =>
+    spanMs !== undefined && observations[members.at(-1)!]!.endMs === null ? members : []
+  )
+  return {
+    atMs,
+    pending,
+    chainRows,
+    extendPeak: pending.length > 1 && pending.length === analysis.timeline.peak
+  }
+}
+
 export async function checkedNetworkAnalysis(
   observations: NetworkTiming[],
   nowMs: number,
-  client?: Client
+  client?: Client,
+  includeClock = false
 ) {
   let analysis = analyzeNetwork(observations, nowMs)
+  let clock = includeClock ? liveClock(observations, nowMs, analysis) : undefined
   let source: NetworkReport['source'] = 'TypeScript'
   if (client) {
     try {
-      const reply = await client.request<NetworkAnalysis>('network.analyze', {
-        observations,
-        nowMs
-      })
-      if (isDeepStrictEqual(reply, analysis)) {
-        analysis = reply
+      const reply = await client.request<NetworkAnalysis & { clock?: NetworkClock }>(
+        'network.analyze',
+        {
+          observations,
+          nowMs,
+          ...(clock && { includeClock: true })
+        }
+      )
+      if (isDeepStrictEqual(reply, clock ? { ...analysis, clock } : analysis)) {
+        const { clock: plan, ...result } = reply
+        analysis = result
+        clock = plan
         source = 'Rust'
       }
     } catch {
       // No retries. A missing or outdated method leaves collection intact.
     }
   }
-  return { analysis, source }
+  return { analysis, source, clock }
 }
 
 // Pass only a known Chromium constant or a status. No location, response,
@@ -338,6 +381,9 @@ export class NetworkLog {
   private active = new Map<number, RequestRecord>()
   private redirects = new Map<number, RequestRecord>()
   private cached?: Promise<NetworkReport>
+  // Keep the panel-only plan with that precise in-flight snapshot. A second
+  // reader of the same revision can have a different sample time.
+  private readonly clocks = new WeakMap<NetworkReport, NetworkClock>()
 
   constructor(
     private guestId: () => number | undefined,
@@ -525,7 +571,8 @@ export class NetworkLog {
     this.baseline = {
       info,
       cursor: this.sequence,
-      rows: this.read(client)
+      // A panel refresh may share this in-flight snapshot with the mark.
+      rows: this.read(client, true)
         .then((report) => report.rows)
         .catch(() => null)
     }
@@ -559,21 +606,36 @@ export class NetworkLog {
 
   // A running request changes duration even without webRequest events. Capture
   // the revision before awaiting so a later completion still triggers a refresh.
-  async poll(since?: number, client?: Client) {
+  async poll(since?: number, client?: Client, live = false): Promise<NetworkFrame | null> {
     const revision = this.revision
     if (since === revision && !this.active.size) return null
     const generation = this.generation
     const mark = this.baseline
-    const report = await this.read(client)
+    const report = await this.read(client, live)
     if (this.generation !== generation || mark !== this.baseline) return null
-    return { revision, report, ...(mark && { baseline: mark.info }) }
+    const clock = live && this.clocks.get(report)
+    return { revision, report, ...(mark && { baseline: mark.info }), ...(clock && { clock }) }
   }
 
-  read(client?: Client): Promise<NetworkReport> {
+  async watch(cursor?: NetworkCursor, client?: Client): Promise<NetworkRefresh | null> {
+    const since = cursor?.revision
+    if (
+      since === this.revision &&
+      this.active.size &&
+      cursor?.atMs !== undefined &&
+      Number.isSafeInteger(cursor.atMs)
+    ) {
+      const nowMs = Date.now()
+      if (nowMs >= cursor.atMs) return { revision: since, nowMs }
+    }
+    return this.poll(since, client, true)
+  }
+
+  read(client?: Client, live = false): Promise<NetworkReport> {
     // The panel and MCP can ask for the same snapshot concurrently. Only keep
     // it after completion if there are no running timers left to update.
     if (this.cached) return this.cached
-    const pending = this.snapshot(client)
+    const pending = this.snapshot(client, undefined, live)
     this.cached = pending
     if (this.active.size) {
       const release = () => {
@@ -605,7 +667,11 @@ export class NetworkLog {
     return detail
   }
 
-  private async snapshot(client?: Client, records = this.records.slice()): Promise<NetworkReport> {
+  private async snapshot(
+    client?: Client,
+    records = this.records.slice(),
+    live = false
+  ): Promise<NetworkReport> {
     const generation = this.generation
     const omitted = this.omitted
     // mark() and finish() replace the timing object. A slow reply cannot mix a new
@@ -633,7 +699,12 @@ export class NetworkLog {
       }
     )
     const nowMs = Date.now()
-    const { analysis, source } = await checkedNetworkAnalysis(observations, nowMs, client)
+    const { analysis, source, clock } = await checkedNetworkAnalysis(
+      observations,
+      nowMs,
+      client,
+      live
+    )
     if (generation !== this.generation) {
       const { timeline, summary } = analyzeNetwork([], nowMs)
       return { timeline, summary, rows: [], source }
@@ -697,7 +768,7 @@ export class NetworkLog {
         }
       })
       .reverse()
-    return {
+    const report: NetworkReport = {
       source,
       timeline: analysis.timeline,
       summary: analysis.summary,
@@ -707,5 +778,7 @@ export class NetworkLog {
       ...(series && { series }),
       ...(analysis.peaks && { peaks: analysis.peaks })
     }
+    if (clock) this.clocks.set(report, clock)
+    return report
   }
 }

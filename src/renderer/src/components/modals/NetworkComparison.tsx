@@ -82,6 +82,7 @@ type Props = {
   close: () => void
   refresh: () => void
   discard: () => void
+  backRef: React.RefObject<HTMLButtonElement | null> | null
   hidden: boolean
   locate: (sample: ComparisonSample) => void
 }
@@ -92,6 +93,7 @@ export function NetworkComparisonView({
   refresh,
   discard,
   locate,
+  backRef,
   hidden
 }: Props) {
   const backTo = useRef<HTMLButtonElement | null>(null)
@@ -128,7 +130,13 @@ export function NetworkComparisonView({
       }}
     >
       <div className="networkActions">
-        <button type="button" className="networkBack" autoFocus={!hidden} onClick={close}>
+        <button
+          type="button"
+          ref={backRef}
+          className="networkBack"
+          autoFocus={!hidden}
+          onClick={close}
+        >
           ← {t('comparison.back')}
         </button>
         <span className="peakFrozen">{t('network.peakSnapshot')}</span>

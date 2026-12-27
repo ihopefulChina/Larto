@@ -97,11 +97,18 @@ const REQUEST_CHANNELS = {
   'network:limitPresets': true,
   'network:loadIssue': true,
   'network:timing': true,
+  'sockets:start': true,
+  'sockets:stop': true,
+  'sockets:clear': true,
+  'sockets:read': true,
+  'sockets:preview': true,
   'network:read': true,
   'network:record': true,
+  'network:watch': true,
   'network:poll': true,
   'network:origins': true,
   'activity:timeline': true,
+  'activity:summary': true,
   'network:selection': true,
   'network:mark': true,
   'network:unmark': true,
@@ -131,6 +138,7 @@ const REQUEST_CHANNELS = {
 } satisfies Record<IpcRequestChannel, true>
 
 const EVENT_CHANNELS = {
+  'sockets:recording': true,
   'network:cleared': true,
   'console:changed': true,
   'network:changed': true,

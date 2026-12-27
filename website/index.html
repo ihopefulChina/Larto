@@ -13,7 +13,7 @@
     <meta property="og:title" content="Larto — 跨平台飞书 H5 调试工作台" />
     <meta
       property="og:description"
-      content="Larto 0.3.0 随包提供 Rust 辅助进程。设备模拟、Chromium DevTools、飞书登录与 18 个本机 MCP 工具集中在一个窗口。"
+      content="Larto 0.4.0 支持 WebSocket 消息查找、请求对比和 JSAPI 诊断，提供 19 个本机 MCP 工具。"
     />
     <meta
       property="og:image"
@@ -55,7 +55,7 @@
               />
             </svg>
           </a>
-          <a class="header-cta" href="#downloads">下载 0.3.0</a>
+          <a class="header-cta" href="#downloads">下载 0.4.0</a>
         </div>
       </div>
     </header>
@@ -64,11 +64,11 @@
       <section class="hero" id="top">
         <div class="shell hero-grid">
           <div class="hero-copy">
-            <p class="eyebrow"><span class="status-dot" aria-hidden="true"></span>开源 · 0.3.0</p>
-            <h1>在桌面上调试飞书 H5。</h1>
+            <p class="eyebrow"><span class="status-dot" aria-hidden="true"></span>开源 · 0.4.0</p>
+            <h1>在桌面上调试<br />飞书 H5。</h1>
             <p class="hero-lead">
-              在模拟器里切换机型，用旁边的 Chromium DevTools 检查网络请求和页面元素。
-              扫码登录后可验证 JSAPI 鉴权，也可以通过 MCP 让 AI 操作调试器。
+              左侧切换机型、操作网页，右侧查看请求、日志与 JSAPI
+              调用。扫码登录后验证飞书鉴权，也可以用 MCP 让 AI 帮你复现问题。
             </p>
             <div class="hero-actions">
               <a
@@ -85,9 +85,9 @@
             </p>
           </div>
 
-          <aside class="release-proof" aria-label="0.3.0 发布摘要">
+          <aside class="release-proof" aria-label="0.4.0 发布摘要">
             <div class="proof-head">
-              <span>RELEASE / 0.3.0</span>
+              <span>RELEASE / 0.4.0</span>
               <span class="proof-state">公开构建</span>
             </div>
             <dl class="proof-list">
@@ -110,8 +110,8 @@
               <div>
                 <dt>本次更新</dt>
                 <dd>
-                  <a href="https://github.com/ihopefulChina/Larto/releases/tag/v0.3.0"
-                    >内置 Rust 辅助进程 ↗</a
+                  <a href="https://github.com/ihopefulChina/Larto/releases/tag/v0.4.0"
+                    >网络分析与 JSAPI 诊断 ↗</a
                   >
                 </dd>
               </div>
@@ -130,14 +130,14 @@
               <img
                 src="public/hero-light.webp"
                 width="2360"
-                height="2100"
+                height="1968"
                 alt="Larto 主窗口：左侧 iPhone 17 Pro 模拟器，右侧停靠 Chromium DevTools"
                 fetchpriority="high"
                 decoding="async"
               />
             </picture>
           </div>
-          <figcaption>同一窗口完成页面模拟、元素检查、网络分析与控制台调试。</figcaption>
+          <figcaption>按 ⇧⌘K 或 Ctrl+Shift+K 搜索机型、打开网络面板或查找调试操作。</figcaption>
         </figure>
       </section>
 
@@ -158,7 +158,7 @@
               <h2 id="download-title">选择你的平台。</h2>
             </div>
             <p data-release-summary aria-live="polite">
-              Larto 0.3.0 · 所有公开包均提供 SHA-256 校验
+              Larto 0.4.0 · 所有公开包均提供 SHA-256 校验
             </p>
           </div>
 
@@ -177,13 +177,13 @@
                   <a
                     aria-label="下载 macOS Apple Silicon DMG"
                     data-asset="mac-arm64-dmg"
-                    href="https://github.com/ihopefulChina/Larto/releases/download/v0.3.0/Larto-0.3.0-mac-arm64.dmg"
+                    href="https://github.com/ihopefulChina/Larto/releases/download/v0.4.0/Larto-0.4.0-mac-arm64.dmg"
                     >DMG <small data-size></small
                   ></a>
                   <a
                     aria-label="下载 macOS Apple Silicon ZIP"
                     data-asset="mac-arm64-zip"
-                    href="https://github.com/ihopefulChina/Larto/releases/download/v0.3.0/Larto-0.3.0-mac-arm64.zip"
+                    href="https://github.com/ihopefulChina/Larto/releases/download/v0.4.0/Larto-0.4.0-mac-arm64.zip"
                     >ZIP <small data-size></small
                   ></a>
                 </div>
@@ -192,13 +192,13 @@
                   <a
                     aria-label="下载 macOS Intel DMG"
                     data-asset="mac-x64-dmg"
-                    href="https://github.com/ihopefulChina/Larto/releases/download/v0.3.0/Larto-0.3.0-mac-x64.dmg"
+                    href="https://github.com/ihopefulChina/Larto/releases/download/v0.4.0/Larto-0.4.0-mac-x64.dmg"
                     >DMG <small data-size></small
                   ></a>
                   <a
                     aria-label="下载 macOS Intel ZIP"
                     data-asset="mac-x64-zip"
-                    href="https://github.com/ihopefulChina/Larto/releases/download/v0.3.0/Larto-0.3.0-mac-x64.zip"
+                    href="https://github.com/ihopefulChina/Larto/releases/download/v0.4.0/Larto-0.4.0-mac-x64.zip"
                     >ZIP <small data-size></small
                   ></a>
                 </div>
@@ -218,17 +218,17 @@
                   <span>x64</span>
                   <a
                     data-asset="windows-x64-setup"
-                    href="https://github.com/ihopefulChina/Larto/releases/download/v0.3.0/Larto-0.3.0-windows-x64-setup.exe"
+                    href="https://github.com/ihopefulChina/Larto/releases/download/v0.4.0/Larto-0.4.0-windows-x64-setup.exe"
                     >安装版 <small data-size></small
                   ></a>
                   <a
                     data-asset="windows-x64-portable"
-                    href="https://github.com/ihopefulChina/Larto/releases/download/v0.3.0/Larto-0.3.0-windows-x64-portable.exe"
+                    href="https://github.com/ihopefulChina/Larto/releases/download/v0.4.0/Larto-0.4.0-windows-x64-portable.exe"
                     >便携版 <small data-size></small
                   ></a>
                   <a
                     data-asset="windows-x64-zip"
-                    href="https://github.com/ihopefulChina/Larto/releases/download/v0.3.0/Larto-0.3.0-windows-x64.zip"
+                    href="https://github.com/ihopefulChina/Larto/releases/download/v0.4.0/Larto-0.4.0-windows-x64.zip"
                     >ZIP <small data-size></small
                   ></a>
                 </div>
@@ -248,22 +248,22 @@
                   <span>x64</span>
                   <a
                     data-asset="linux-x64-appimage"
-                    href="https://github.com/ihopefulChina/Larto/releases/download/v0.3.0/Larto-0.3.0-linux-x64.AppImage"
+                    href="https://github.com/ihopefulChina/Larto/releases/download/v0.4.0/Larto-0.4.0-linux-x64.AppImage"
                     >AppImage <small data-size></small
                   ></a>
                   <a
                     data-asset="linux-x64-deb"
-                    href="https://github.com/ihopefulChina/Larto/releases/download/v0.3.0/Larto-0.3.0-linux-x64.deb"
+                    href="https://github.com/ihopefulChina/Larto/releases/download/v0.4.0/Larto-0.4.0-linux-x64.deb"
                     >DEB <small data-size></small
                   ></a>
                   <a
                     data-asset="linux-x64-rpm"
-                    href="https://github.com/ihopefulChina/Larto/releases/download/v0.3.0/Larto-0.3.0-linux-x64.rpm"
+                    href="https://github.com/ihopefulChina/Larto/releases/download/v0.4.0/Larto-0.4.0-linux-x64.rpm"
                     >RPM <small data-size></small
                   ></a>
                   <a
                     data-asset="linux-x64-targz"
-                    href="https://github.com/ihopefulChina/Larto/releases/download/v0.3.0/Larto-0.3.0-linux-x64.tar.gz"
+                    href="https://github.com/ihopefulChina/Larto/releases/download/v0.4.0/Larto-0.4.0-linux-x64.tar.gz"
                     >tar.gz <small data-size></small
                   ></a>
                 </div>
@@ -279,14 +279,14 @@
             <a
               class="text-link"
               data-asset="checksums"
-              href="https://github.com/ihopefulChina/Larto/releases/download/v0.3.0/SHA256SUMS.txt"
+              href="https://github.com/ihopefulChina/Larto/releases/download/v0.4.0/SHA256SUMS.txt"
               >下载 SHA256SUMS.txt</a
             >
           </div>
           <p class="release-caveat">
             需要查看更新说明或手动选择下载文件？请前往
-            <a href="https://github.com/ihopefulChina/Larto/releases/tag/v0.3.0"
-              >0.3.0 Release 页面</a
+            <a href="https://github.com/ihopefulChina/Larto/releases/tag/v0.4.0"
+              >0.4.0 Release 页面</a
             >。
           </p>
         </div>
@@ -296,10 +296,10 @@
         <div class="shell">
           <div class="section-heading">
             <p class="eyebrow">WORKBENCH</p>
-            <h2 id="capabilities-title">熟悉的网页调试链路，集中在一个窗口。</h2>
+            <h2 id="capabilities-title">从复现问题到定位原因。</h2>
             <p>
-              只聚焦飞书 / Lark
-              H5，不加入小程序、网关或工作台等相邻模块。范围更窄，也更容易核验每条行为。
+              在模拟器里复现一次点击，再从失败的请求或 JSAPI
+              调用打开「同期活动」，对照当时的日志与回调。
             </p>
           </div>
 
@@ -313,7 +313,7 @@
               </p>
               <ul class="fact-list">
                 <li><strong>多类设备</strong><span>iPhone、Android、iPad 与 PC 预设</span></li>
-                <li><strong>50%–150%</strong><span>六档显示缩放</span></li>
+                <li><strong>自定义机型</strong><span>设置宽高与像素比，自动适应窗口</span></li>
                 <li><strong>PC viewport</strong><span>随窗口伸缩，或拖动 / 输入尺寸固定</span></li>
                 <li><strong>触屏派发</strong><span>移动设备中将鼠标交互转为触摸事件</span></li>
               </ul>
@@ -322,8 +322,8 @@
               <source srcset="public/simulator-dark.webp" media="(prefers-color-scheme: dark)" />
               <img
                 src="public/simulator-light.webp"
-                width="868"
-                height="2020"
+                width="888"
+                height="1796"
                 loading="lazy"
                 decoding="async"
                 alt="iPhone 17 Pro 预设下的设备模拟器"
@@ -334,27 +334,61 @@
           <div class="feature-chapter feature-chapter-reverse">
             <div class="feature-copy">
               <span class="chapter-index">02 / DEVTOOLS</span>
-              <h3>完整 Chromium DevTools，原位停靠。</h3>
+              <h3>调试器可以停靠，也能独立打开。</h3>
               <p>
                 Elements、Console、Sources、Network、Application 与页面共享同一个 Chromium
                 调试目标。选择元素时，移动端触摸模拟会暂时让位，完成后自动恢复。
               </p>
               <ul class="fact-list">
-                <li><strong>真实调试目标</strong><span>不是日志面板或精简替代品</span></li>
-                <li><strong>可拖分栏</strong><span>官方同款 sash，宽度会记住</span></li>
+                <li>
+                  <strong>JSAPI 调用</strong><span>按错误码查找，跟踪回调和命中的 Mock 规则</span>
+                </li>
+                <li><strong>分栏布局</strong><span>拖动分隔线调整宽度，下次打开时沿用</span></li>
                 <li><strong>一致外观</strong><span>DevTools 随应用切换深色 / 浅色</span></li>
-                <li><strong>正确层级</strong><span>菜单、登录窗口和弹窗不会被面板遮住</span></li>
+                <li>
+                  <strong>页面日志</strong><span>对照报错前后的请求和调用，复制脱敏摘要</span>
+                </li>
               </ul>
             </div>
             <picture class="feature-media feature-media-wide">
               <source srcset="public/devtools-dark.webp" media="(prefers-color-scheme: dark)" />
               <img
                 src="public/devtools-light.webp"
-                width="1492"
-                height="2020"
+                width="1472"
+                height="1796"
                 loading="lazy"
                 decoding="async"
                 alt="停靠在主窗口右侧的 Chromium DevTools Elements 面板"
+              />
+            </picture>
+          </div>
+
+          <div class="feature-chapter">
+            <div class="feature-copy">
+              <span class="chapter-index">03 / NETWORK</span>
+              <h3>找到慢请求，追踪实时消息。</h3>
+              <p>
+                打开「网络」对比两次操作，找出额外发出的请求。排查实时更新时，先在 WebSocket
+                面板开始录制，再刷新页面或触发新连接。
+              </p>
+              <ul class="fact-list">
+                <li><strong>请求瀑布图</strong><span>查看等待时间、重定向和并发峰值</span></li>
+                <li><strong>网络模拟</strong><span>切换慢网或断网，检查页面如何恢复</span></li>
+                <li>
+                  <strong>消息查找</strong><span>按方向、类型和大小筛选，跨连接定位文本</span>
+                </li>
+                <li><strong>文本预览</strong><span>默认关闭。开启后仅搜索本机保留的预览</span></li>
+              </ul>
+            </div>
+            <picture class="feature-media">
+              <source srcset="public/network-dark.webp" media="(prefers-color-scheme: dark)" />
+              <img
+                src="public/network-light.webp"
+                width="1500"
+                height="1380"
+                loading="lazy"
+                decoding="async"
+                alt="Larto 的 WebSocket 面板按关键词找到九条库存更新消息，选中一条查看文本预览"
               />
             </picture>
           </div>
@@ -367,8 +401,8 @@
             <p class="eyebrow">LOCAL MCP</p>
             <h2 id="mcp-title">让 AI 操作调试器，但不开放公网端口。</h2>
             <p>
-              内置的 Rust 服务只监听 <code>127.0.0.1</code>，通过 MCP 提供 18
-              个工具，可切换设备、截图或读取控制台。 Rust 服务不可用时，TypeScript
+              内置的 Rust 服务只监听 <code>127.0.0.1</code>，通过 MCP 提供 19
+              个工具，可切换设备、截图或读取控制台。Rust 服务不可用时，TypeScript
               会在同一端口接管新请求。stdio 桥只在实际调用工具时按需启动应用。
             </p>
             <pre
@@ -377,8 +411,8 @@
             <p class="command-note">
               也支持 <code>claude-code</code>、<code>claude-desktop</code> 与
               <code>codex</code>。安装器直接修改已有配置文件前会保留 <code>.bak</code>。 已配置
-              <code>larto-mcp@latest</code> 的客户端无需重装。HTTP 客户端可直接连接
-              <code>http://127.0.0.1:17331/mcp</code>。
+              <code>larto-mcp@latest</code> 的客户端可沿用配置。固定版本请同步升级至 0.4.0。HTTP
+              客户端可直接连接 <code>http://127.0.0.1:17331/mcp</code>。
             </p>
             <a
               class="text-link text-link-light"
@@ -403,7 +437,8 @@
               <li><code>evaluate</code><span>getComputedStyle(footer)</span><b>JSON</b></li>
             </ol>
             <p class="trace-result">
-              18 个工具覆盖导航、设备、缩放、截图、DOM、脚本、控制台和 JSAPI 调用记录。
+              用 <code>network_log</code> 查看 HTTP
+              请求元数据，按编号回到网络面板。返回结果省略路径、查询参数、请求头和正文。
             </p>
           </div>
         </div>
@@ -465,7 +500,9 @@
             </div>
             <div>
               <dt>MCP 网络范围</dt>
-              <dd>只监听本机回环地址；端口可修改，服务可在设置中关闭。</dd>
+              <dd>
+                只监听本机回环地址，无单独鉴权。本机进程可以截图或执行网页脚本。请勿转发端口，不使用时可在设置中关闭。
+              </dd>
             </div>
             <div>
               <dt>发布可追溯性</dt>
@@ -477,7 +514,7 @@
             <div class="evidence-warning">
               <dt>当前限制</dt>
               <dd>
-                0.3.0 尚未正式签名。真实账号登录、会话恢复、租户切换和 JSAPI
+                0.4.0 尚未正式签名。真实账号登录、会话恢复、租户切换和 JSAPI
                 鉴权仍需在实际租户环境中验收。
               </dd>
             </div>
@@ -530,9 +567,9 @@
             <details>
               <summary>macOS 应该选 Apple Silicon 还是 Intel？</summary>
               <p>
-                M1、M2、M3、M4 等芯片选择 <strong>arm64 / Apple Silicon</strong>；处理器显示 Intel
-                的 Mac 选择 <strong>x64 / Intel</strong>。浏览器通常无法可靠判断 Mac
-                芯片，所以官网不会擅自替你选择。
+                Apple M 系列芯片选择 <strong>arm64 / Apple Silicon</strong>；处理器显示 Intel 的 Mac
+                选择 <strong>x64 / Intel</strong>。无法判断芯片时请手动选择。从应用内的 Rosetta
+                提示进入官网时，页面会推荐 Apple Silicon 版。
               </p>
             </details>
             <details>
@@ -555,7 +592,7 @@
             <details>
               <summary>为什么 AppImage 不支持 <code>--no-sandbox</code>？</summary>
               <p>
-                该参数会关闭 Chromium 沙箱。0.3.0 的打包校验会检查 AppImage
+                该参数会关闭 Chromium 沙箱。0.4.0 的打包校验会检查 AppImage
                 桌面入口，应用本身也会在检测到该参数、Electron 实际开关或
                 <code>ELECTRON_DISABLE_SANDBOX</code> 时拒绝启动。若系统不支持所需沙箱，请修复 user
                 namespace 配置或改用其它包格式；不要绕过隔离保护。
@@ -571,7 +608,7 @@
               </p>
             </details>
             <details>
-              <summary>从 0.2.x 升级需要迁移配置吗？</summary>
+              <summary>从 0.3.x 或 0.2.x 升级需要迁移配置吗？</summary>
               <p>
                 直接安装对应平台的新版即可。Larto
                 沿用原有的设置和账号文件，继续使用系统提供的加密存储。
@@ -590,7 +627,7 @@
             <details>
               <summary>现在可以作为正式生产工具使用吗？</summary>
               <p>
-                0.3.0 仍是 pre-1.0 版本。自动化测试和构建通过不等于真实飞书账号
+                0.4.0 仍是 pre-1.0 版本。自动化测试和构建通过不等于真实飞书账号
                 UAT、代码签名或企业环境验证完成；请先在非关键项目中验证你的租户、代理和鉴权流程。
               </p>
             </details>
@@ -601,7 +638,7 @@
       <section class="closing">
         <div class="shell closing-inner">
           <div>
-            <p class="eyebrow" data-release-name>LARTO / 0.3.0</p>
+            <p class="eyebrow" data-release-name>LARTO / 0.4.0</p>
             <h2>选对平台，然后开始调试。</h2>
           </div>
           <div class="closing-actions">
@@ -649,6 +686,6 @@
       </div>
     </footer>
 
-    <script src="script.js?v=0.3.0" defer></script>
+    <script src="script.js?v=0.4.0" defer></script>
   </body>
 </html>

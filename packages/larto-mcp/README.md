@@ -10,18 +10,18 @@ Larto serves MCP over Streamable HTTP at `http://127.0.0.1:17331/mcp`. Clients t
 
 Requires Node.js 20 or newer and Larto installed on a supported desktop platform: macOS arm64 / x64, Windows x64 or Linux x64 ([download](https://github.com/ihopefulChina/Larto/releases/latest)).
 
-Use `larto-mcp@0.3.0` with Larto 0.3.0. The desktop app bundles its own Rust service.
-Existing HTTP and stdio clients can keep their configuration and use the same 18 tools.
+Use `larto-mcp@0.4.0` with Larto 0.4.0. The desktop app bundles its own Rust service.
+The desktop app and bridge provide 19 tools. Update pinned bridge versions to discover `network_log`.
 If a registry lookup cannot see the version you expect, use the app's local HTTP endpoint
 until it is visible. Install the bridge from the official npm registry.
 
 ## Install into a client
 
 ```bash
-npx --yes larto-mcp@0.3.0 install cursor          # add --project for ./.cursor/mcp.json
-npx --yes larto-mcp@0.3.0 install claude-code
-npx --yes larto-mcp@0.3.0 install claude-desktop  # writes the native config path for this OS
-npx --yes larto-mcp@0.3.0 install codex
+npx --yes larto-mcp@0.4.0 install cursor          # add --project for ./.cursor/mcp.json
+npx --yes larto-mcp@0.4.0 install claude-code
+npx --yes larto-mcp@0.4.0 install claude-desktop  # writes the native config path for this OS
+npx --yes larto-mcp@0.4.0 install codex
 ```
 
 Each of these registers a server named `larto` that runs `npx --yes larto-mcp@latest`. To see the entry without writing it:
@@ -57,13 +57,13 @@ instead of silently writing a user-level configuration.
 
 ## Tools
 
-The released 0.3.0 bridge includes these tools: `get_state`, `navigate`, `reload`, `list_devices`, `set_device`, `set_zoom`, `set_theme`, `toggle_devtools`, `clear_cache`, `screenshot`, `evaluate`, `get_dom`, `click`, `fill`, `get_console`, `clear_console`, `get_jsapi_log` and `focus_window`. The catalog is checked against the desktop app's tool contract by automated tests, so discovery works without starting the app. See the [project README](https://github.com/ihopefulChina/Larto#mcp) for details.
+The 0.4.0 bridge includes `get_state`, `navigate`, `reload`, `list_devices`, `set_device`, `set_zoom`, `set_theme`, `toggle_devtools`, `clear_cache`, `screenshot`, `evaluate`, `get_dom`, `click`, `fill`, `get_console`, `clear_console`, `get_jsapi_log`, `network_log` and `focus_window`. The catalog is checked against the desktop app's tool contract by automated tests, so discovery works without starting the app. See the [project README](https://github.com/ihopefulChina/Larto#mcp) for details.
 
-When using matching source builds, call `list_devices` to discover the built-in and saved custom devices. Pass an ID from that list to `set_device`. The app rejects unknown and deleted IDs. Custom device labels appear in the local tool response. Older bridges may restrict the offline tool schema to built-in IDs.
+Call `list_devices` to discover the built-in and saved custom devices. Pass an ID from that list to `set_device`. The app rejects unknown and deleted IDs. Custom device labels appear in the local tool response. Older bridges may restrict the offline tool schema to built-in IDs.
 
-The current source builds of the app and bridge also support `network_log` (19 tools total). Use `filter` to select `all`, `failed`, `pending`, `slow` or `xhr`, and `limit` to return the latest 1–300 records (default 50). Match the request ID with the Network panel in the app. The tool omits paths, queries, headers and bodies.
+For `network_log`, use `filter` to select `all`, `failed`, `pending`, `slow` or `xhr`, and `limit` to return the latest 1–300 records (default 50). Match the request ID with the Network panel in the app. The tool omits paths, queries, headers and bodies.
 
-With matching source builds, call `screenshot` with `{"target":"workspace"}` to include the visible docked inspector. The result includes `_meta["larto/dock"]` with `{x, y, width, height}` in PNG pixels, or `null` when the inspector is hidden or detached. The default target remains `page`. The app blocks `window` and `workspace` captures during web storage inspection and comparison.
+Call `screenshot` with `{"target":"workspace"}` to include the visible docked inspector. The result includes `_meta["larto/dock"]` with `{x, y, width, height}` in PNG pixels, or `null` when the inspector is hidden or detached. The default target remains `page`. The app blocks `window` and `workspace` captures during web storage inspection and comparison.
 
 ## How it works
 

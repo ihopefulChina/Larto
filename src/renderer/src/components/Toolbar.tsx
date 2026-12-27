@@ -104,6 +104,7 @@ function NetworkMenu() {
   const needsReset = useSimulator((s) => s.networkNeedsReset)
   const pending = useSimulator((s) => s.changingNetwork)
   const unavailable = useSimulator((s) => s.webContentsId === null || s.closed)
+  const recording = useSimulator((s) => s.recordingSockets)
   const label = t('network.simulate')
   const current = needsReset
     ? t('network.resetNeeded')
@@ -135,6 +136,22 @@ function NetworkMenu() {
     >
       {(close) => (
         <>
+          {recording && (
+            <button
+              type="button"
+              role="menuitem"
+              className="menu-item socketStop"
+              onClick={() => {
+                close()
+                void invoke('sockets:stop').catch(() =>
+                  useApp.getState().showToast(t('socket.stopFailed'))
+                )
+              }}
+            >
+              <span className="socketDot" aria-hidden />
+              {t('socket.stopNow')}
+            </button>
+          )}
           <div className="menu-label">{needsReset ? t('network.resetHint') : label}</div>
           {networkProfiles.map((key) => {
             const active = !needsReset && !custom && key === profile
@@ -219,6 +236,7 @@ export function Toolbar({ onClearCache, onToggleDevTools, focusSignal }: Toolbar
   const network = useSimulator((s) => s.networkProfile)
   const custom = useSimulator((s) => s.networkLimits)
   const needsReset = useSimulator((s) => s.networkNeedsReset)
+  const recording = useSimulator((s) => s.recordingSockets)
   const networkTitle = needsReset
     ? t('network.resetHint')
     : custom
@@ -229,12 +247,12 @@ export function Toolbar({ onClearCache, onToggleDevTools, focusSignal }: Toolbar
   const env = useApp((s) => s.settings.env)
 
   const { measure, visible, more, source } = useToolbar(
-    needsReset || !!custom || network !== 'normal'
+    recording || needsReset || !!custom || network !== 'normal'
   )
   const customize = () => openModal('toolbar')
   const run: Record<ToolbarAction, () => void> = {
     debugger: onToggleDevTools,
-    network: () => useApp.getState().openNetwork(),
+    network: () => useApp.getState().openNetwork(recording ? 'sockets' : undefined),
     jsapi: () => void revealTab('jsapi'),
     console: () => void revealTab('console'),
     preview: () => openModal('preview'),
@@ -260,7 +278,7 @@ export function Toolbar({ onClearCache, onToggleDevTools, focusSignal }: Toolbar
     const [key, Icon] = toolbarItems[id]
     const title =
       id === 'network'
-        ? networkTitle
+        ? networkTitle + (recording ? ' · ' + t('socket.active') : '')
         : id === 'preview'
           ? shortcutTitle(t(key), keys.openPreview)
           : t(key)
@@ -291,6 +309,7 @@ export function Toolbar({ onClearCache, onToggleDevTools, focusSignal }: Toolbar
         >
           <Icon aria-hidden />
           {labelFor(id)}
+          {id === 'network' && recording && <span className="socketDot" aria-hidden />}
         </button>
         {!close && id === 'network' && <NetworkMenu />}
       </Fragment>

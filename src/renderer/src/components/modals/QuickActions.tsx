@@ -110,6 +110,15 @@ function actionList(
       panel('network')
     ),
     item(
+      'sockets',
+      'socket.title',
+      NetworkIcon,
+      'ws wss 长连接 实时消息 消息录制 socket messages',
+      {
+        run: () => useApp.getState().openNetwork('sockets')
+      }
+    ),
+    item(
       'limits',
       'limits.title',
       NetworkIcon,

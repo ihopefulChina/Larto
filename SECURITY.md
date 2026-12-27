@@ -8,8 +8,8 @@ boundaries below before using it with a real account.
 
 | Version | Security updates |
 | --- | --- |
-| 0.3.0 | Supported |
-| 0.2.2 and earlier | Upgrade to the latest release for security updates |
+| 0.4.0 | Supported |
+| 0.3.0 and earlier | Upgrade to the latest release for security updates |
 
 ## Report a vulnerability
 
@@ -54,11 +54,15 @@ coordinate disclosure after the issue has been reproduced and a fix is available
   exits when that option, Electron's effective switch, or the `ELECTRON_DISABLE_SANDBOX`
   environment variable is detected at runtime. If Chromium sandbox support is unavailable, fix
   the system's user-namespace configuration or use another package format; do not bypass it.
+- WebSocket recording is opt-in. Message bodies are off by default. Optional text previews
+  are kept in memory until eviction, clearing, a new recording, an origin or identity change,
+  or page closure. Stopping a recording keeps its previews available. A window or workspace
+  screenshot may include visible previews. Review them before sharing.
 - MCP listens only on `127.0.0.1`. It intentionally has no separate authentication layer and can
   navigate, inspect, and evaluate code in the current guest page. Any process running as the same
   local user may be able to call it; disable MCP in Settings when it is not needed and do not
   forward its port.
-- In version 0.3.0, the `.app` inside each macOS DMG/ZIP is ad-hoc signed and not
+- In version 0.4.0, the `.app` inside each macOS DMG/ZIP is ad-hoc signed and not
   notarized, while the download containers have no Developer ID signature. Windows and Linux
   artifacts are unsigned. This is disclosed in the README, website, and Release.
 - Automated tests and packaged smoke checks do not establish real-account UAT, tenant-specific
@@ -71,8 +75,8 @@ Download artifacts only from this repository's
 Release, the checksum file is present, and attestation verification succeeds.
 
 ```bash
-sha256sum Larto-0.3.0-linux-x64.AppImage
-gh attestation verify Larto-0.3.0-mac-arm64.dmg \
+sha256sum Larto-0.4.0-linux-x64.AppImage
+gh attestation verify Larto-0.4.0-mac-arm64.dmg \
   --repo ihopefulChina/Larto
 ```
 

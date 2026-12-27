@@ -1499,6 +1499,55 @@ try {
       { intervalsMs: [5, 105, 62, 45, 3], longest: 1, toPaintMs: 28 }
     ],
     [
+      'network.sockets',
+      {
+        connections: 1,
+        frames: [
+          { slot: 0, offsetMs: 10, sent: true, bytes: 3 },
+          { slot: 0, offsetMs: 32, sent: false, bytes: 2 }
+        ]
+      },
+      {
+        streams: [{ sent: 1, received: 1, sentBytes: 3, receivedBytes: 2, longestGapMs: 22 }],
+        gapsMs: [null, 22]
+      }
+    ],
+    [
+      'network.sockets',
+      {
+        connections: 1,
+        filter: {
+          direction: 'received',
+          kind: 'binary',
+          minBytes: 2,
+          opcodes: [1, 2],
+          eligible: [true, true]
+        },
+        frames: [
+          { slot: 0, offsetMs: 10, sent: true, bytes: 3 },
+          { slot: 0, offsetMs: 32, sent: false, bytes: 2 }
+        ]
+      },
+      {
+        streams: [{ sent: 1, received: 1, sentBytes: 3, receivedBytes: 2, longestGapMs: 22 }],
+        gapsMs: [null, 22],
+        selection: [{ rows: [1], bytes: 2 }]
+      }
+    ],
+    [
+      'activity.summary',
+      {
+        events: [
+          { source: 'network', offsetMs: -3000, durationMs: 3060, problem: false },
+          { source: 'console', offsetMs: 0, durationMs: 0, problem: true },
+          { source: 'jsapi', offsetMs: 900, durationMs: 10, problem: true }
+        ],
+        selected: 2,
+        reference: 1
+      },
+      { keyRows: [0, 1, 2], problems: 2, crossing: 1, counts: [1, 1, 1] }
+    ],
+    [
       'activity.timeline',
       {
         events: [
@@ -1739,6 +1788,7 @@ try {
       'network.analyze',
       {
         nowMs: 2000,
+        includeClock: true,
         observations: [
           {
             startMs: 1,
@@ -1771,6 +1821,7 @@ try {
         ]
       },
       {
+        clock: { atMs: 2000, pending: [2], chainRows: [], extendPeak: false },
         timeline: { spanMs: 1999, busyMs: 1200, peak: 2 },
         peaks: [{ offsetMs: 0, durationMs: 1 }],
         summary: { total: 3, pending: 1, failed: 2, slow: 1, cached: 0 },

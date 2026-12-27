@@ -1,3 +1,4 @@
+.activityContent:not([hidden]),
 .activityOriginal:not([hidden]) {
   display: contents;
 }
@@ -290,6 +291,88 @@
   border-bottom: none;
   border-top: 1px solid var(--border);
   background: var(--strip);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  align-items: center;
+}
+.activityFoot span {
+  flex: 1 1 120px;
+}
+.activityFoot .activityShareOpen {
+  color: var(--command);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.6;
+  border-radius: 4px;
+  padding: 2px 6px;
+  margin-left: auto;
+}
+.activityShareOpen:hover:not(:disabled) {
+  background: var(--command-bg);
+}
+.activityShareOpen:disabled {
+  opacity: 0.5;
+}
+.activityShare {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  min-height: 0;
+  flex: 1;
+}
+.activityShareTools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.activityShareTools .activityShareNote {
+  flex: 1 1 220px;
+}
+.activityShare .activityFilters {
+  border-bottom: 0;
+  padding: 0;
+}
+.activityShareTools .btn {
+  margin-left: auto;
+  flex-shrink: 0;
+  font-size: 12px;
+}
+.activityShare pre {
+  flex: 1;
+  min-height: 100px;
+  margin: 0;
+  font: 12px/1.85 var(--mono);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 10px 12px;
+  user-select: text;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.activityShare pre .activityShareContext {
+  color: var(--fg-secondary);
+}
+.activityShare pre [data-problem] {
+  color: var(--issue);
+}
+.activityShare pre [data-selected] {
+  background: var(--command-bg);
+}
+.activityShare pre strong,
+.activityShare pre [data-anchor] {
+  font-weight: 600;
+  color: var(--command);
+}
+.activityShareNote {
+  margin: 0;
+  line-height: 1.55;
+  font-size: 12px;
+  color: var(--fg-secondary);
 }
 .activityEmpty {
   margin: 16px;

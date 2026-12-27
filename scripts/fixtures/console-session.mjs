@@ -187,6 +187,24 @@ export async function verifyConsole({
   await click('.activityRead button')
   await match('.activityRecord .consoleDetail')
   await match('.activityList:focus')
+  const previousCopy = readClipboard()
+  await click('.activityShareOpen')
+  await match('.activityShare[data-source=' + engine + '] pre [data-anchor][data-selected]')
+  const preview = await shell("document.querySelector('.activityShare pre').textContent")
+  assert.doesNotMatch(
+    preview,
+    /no stock|hidden-sentinel|dev\.test|preload\.js|\d\d:\d\d|Network|JSAPI/
+  )
+  assert.match(preview, /Logs · Error · Anchor · Selected/)
+  assert.equal(readClipboard(), previousCopy)
+  await click('.activityShare .primary')
+  await until(() => readClipboard() === preview, 'copy exactly the activity preview')
+  await key('.activityShare pre', 'Escape')
+  await until(
+    () => shell("document.activeElement.matches('.activityShareOpen')"),
+    'restore the activity summary button'
+  )
+  await match('.activityRecord[data-kind=console][data-id="' + middle + '"] .consoleDetail')
   assert.deepEqual(activityReads.slice(beforeDetail), [
     ['console:record', Number(middle)],
     ['console:record', Number(middle)]

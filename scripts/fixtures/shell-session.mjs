@@ -18,6 +18,7 @@ import { verifyNetworkEmulation } from './network-emulation.mjs'
 import { verifyProxy } from './proxy-session.mjs'
 import { verifyAddresses } from './address-session.mjs'
 import { verifyConsole } from './console-session.mjs'
+import { verifySockets } from './socket-session.mjs'
 import { verifyNetworkDock } from './network-dock.mjs'
 import { verifyFeedback } from './feedback-session.mjs'
 import { verifyMethodCatalog } from './method-catalog.mjs'
@@ -224,8 +225,11 @@ let failMockSave = false
 let pendingMockSave
 let statusQueries = 0
 let networkPolls = 0
+let networkTicks = 0
+let networkSelections = 0
 const activityReads = []
 let delayedTraceDetail
+let delayedActivitySummary
 let holdStatus
 ipcMain.handle = (channel, handler) => {
   if (['network:read', 'network:record', 'console:read', 'console:record'].includes(channel))
@@ -236,6 +240,19 @@ ipcMain.handle = (channel, handler) => {
         assert.deepEqual(args, [reply.id, reply.ts ?? reply.startMs])
       }
       activityReads.push([channel, args[0]])
+      return reply
+    })
+  if (channel === 'activity:summary')
+    return register(channel, async (event, selection) => {
+      assert.deepEqual(Object.keys(selection).sort(), ['events', 'reference', 'selected'])
+      for (const row of selection.events)
+        assert.deepEqual(Object.keys(row).sort(), ['durationMs', 'offsetMs', 'problem', 'source'])
+      const reply = await handler(event, selection)
+      const gate = delayedActivitySummary
+      if (gate) {
+        delayedActivitySummary = undefined
+        await gate.promise
+      }
       return reply
     })
   if (channel === 'jsapi:analyze')
@@ -312,9 +329,21 @@ ipcMain.handle = (channel, handler) => {
       }
       return handler(event, request)
     })
-  if (channel === 'network:poll')
-    return register(channel, (...args) => {
+  if (channel === 'network:poll' || channel === 'network:watch')
+    return register(channel, async (...args) => {
       networkPolls++
+      const reply = await handler(...args)
+      if (channel === 'network:watch' && reply && 'nowMs' in reply) {
+        assert.deepEqual(Object.keys(reply).sort(), ['nowMs', 'revision'])
+        assert.equal(reply.revision, args[1]?.revision)
+        assert.ok(reply.nowMs >= args[1]?.atMs)
+        networkTicks++
+      }
+      return reply
+    })
+  if (channel === 'network:selection')
+    return register(channel, (...args) => {
+      networkSelections++
       return handler(...args)
     })
   if (channel === 'mcp:getStatus')
@@ -1683,6 +1712,18 @@ async function verifyInspector(win, guest, shell, page, dismiss, readClipboard) 
     settings,
     match
   })
+  await verifySockets({
+    server,
+    guest,
+    page,
+    shell,
+    click,
+    match,
+    until,
+    settings,
+    nativeView,
+    engine
+  })
   await settings({ showDevTools: false })
   await until(() => !nativeView(), 'inspector closed')
   console.log('inspector-verified', engine)
@@ -1830,24 +1871,42 @@ async function verifyCallbackDiagnostics({
   assert.ok(
     await shell("!document.querySelector('.activityRecord').textContent.includes('sentinel')")
   )
+  await click('.activityShareOpen')
+  await match('.activityShare[data-source=' + engine + '] pre [data-anchor][data-selected]')
+  const authPreview = await shell("document.querySelector('.activityShare pre').textContent")
+  assert.match(authPreview, /99991691/)
+  assert.doesNotMatch(authPreview, /sentinel|cli_check|https?:|requestAuthCode/)
+  await click('.activityBack')
+  await until(
+    () => shell("document.activeElement.matches('.activityShareOpen')"),
+    'restore the activity summary button'
+  )
   const detail = { sent: Promise.withResolvers(), resume: Promise.withResolvers() }
   delayedTraceDetail = detail
   await click('.activityRead button')
   await until(() => !delayedTraceDetail, 'refresh only the selected auth diagnostic')
   assert.equal(await detail.sent.promise, 1)
+  const delayedPreview = Promise.withResolvers()
+  delayedActivitySummary = delayedPreview
+  await click('.activityShareOpen')
+  await until(() => !delayedActivitySummary, 'hold the summary until the snapshot expires')
   await shell("window.larto.invoke('network:clear')")
   await match('.activityPanel>.activityEmpty')
+  delayedPreview.resolve()
   detail.resume.resolve()
   await shell(
     'new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))'
   )
   assert.equal(
-    await shell("!!document.querySelector('.activityList,.activityDetail,.activityRecord')"),
+    await shell(
+      "!!document.querySelector('.activityList,.activityDetail,.activityRecord,.activityShare')"
+    ),
     false
   )
   await click('.activityBack')
   await match('.traceDetail[data-hint=login] [data-callback=missingFailure]')
   console.log('activity-jsapi-verified', engine)
+  console.log('activity-summary-verified', engine)
   assert.ok(
     await shell(
       "document.querySelector('.traceDetail .traceStatus').textContent.includes('99991691')"
@@ -2420,6 +2479,15 @@ async function verify() {
   const activePhase = () =>
     shell("document.querySelector('.networkPhases li[data-active=true]')?.dataset.phase")
   await until(async () => (await activePhase()) === 'wait', 'waiting for headers')
+  const liveDuration = () =>
+    shell("document.querySelector('.networkPhases li[data-active=true] b')?.textContent")
+  const waiting = await liveDuration()
+  const initialTicks = networkTicks
+  await until(
+    async () => networkTicks > initialTicks && (await liveDuration()) !== waiting,
+    'a clock tick advances header wait'
+  )
+  assert.equal(await activePhase(), 'wait')
   const pause = () => shell("document.querySelector('.networkActions button').click()")
   await pause()
   await until(
@@ -2438,6 +2506,22 @@ async function verify() {
   assert.equal(await activePhase(), 'wait')
   await pause()
   await until(async () => (await activePhase()) === 'receive', 'resumed mid-response')
+  await shell("document.querySelector('.networkTabs [data-filter=pending]').click()")
+  await until(
+    () => shell("!!document.querySelector('.networkSubset[data-source]')"),
+    'pending filter analysis'
+  )
+  const filteredCalls = networkSelections
+  const receiving = await liveDuration()
+  const resumed = networkTicks
+  await until(
+    async () => networkTicks >= resumed + 2 && (await liveDuration()) !== receiving,
+    'running response advances in a filtered list'
+  )
+  assert.equal(await activePhase(), 'receive')
+  assert.equal(networkSelections, filteredCalls)
+  await shell("document.querySelector('.networkTabs [data-filter=all]').click()")
+  console.log('network-clock-verified')
   console.log('network-stream-phases-verified')
   await shell("document.querySelector('.networkHeader button').click()")
   await until(

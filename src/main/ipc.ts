@@ -24,7 +24,7 @@ import { decodeScan } from './scan'
 import { ClearFailure, storageUsage } from './site-data'
 import { STORAGE_AUTHORIZE, STORAGE_REPLY, type GuestStorageReply } from '@shared/web-storage'
 import { storageAccess } from './web-storage'
-import { analyzeActivity } from './activity'
+import { analyzeActivity, readActivitySummary } from './activity'
 import { readCallSummary } from './jsapi-summary'
 import { analyzeOrigins, analyzeSelection } from './network-origins'
 import { isPrivateDiagnosticHost, navigationIssue } from './network-log'
@@ -946,14 +946,25 @@ export function registerIpc(deps: IpcDeps): void {
       deps.rustSidecar
     )
   })
+  handle('sockets:start', ({ sender }, id, documentId, text) =>
+    guestManager.startSockets(sender, id, documentId, text)
+  )
+  handle('sockets:stop', () => guestManager.sockets.stop())
+  handle('sockets:clear', () => guestManager.sockets.clear())
+  handle('sockets:read', (_event, since, filter) =>
+    guestManager.sockets.read(since, deps.rustSidecar, filter)
+  )
+  handle('sockets:preview', (_event, id) => guestManager.sockets.preview(id))
   handle('network:read', () => guestManager.network.read(deps.rustSidecar))
   handle('network:record', (_event, id, at) =>
     guestManager.network.record(id, at, deps.rustSidecar)
   )
+  handle('network:watch', (_event, cursor) => guestManager.network.watch(cursor, deps.rustSidecar))
   handle('network:poll', (_event, since) => guestManager.network.poll(since, deps.rustSidecar))
   handle('location:status', () => guestManager.location.status)
   handle('network:origins', (_event, groups) => analyzeOrigins(groups, deps.rustSidecar))
   handle('activity:timeline', (_event, events) => analyzeActivity(events, deps.rustSidecar))
+  handle('activity:summary', (_event, input) => readActivitySummary(input, deps.rustSidecar))
   handle('network:selection', (_event, rows) => analyzeSelection(rows, deps.rustSidecar))
   handle('network:mark', () => guestManager.network.setBaseline(deps.rustSidecar))
   handle('network:unmark', (_event, id) => guestManager.network.discardBaseline(id))

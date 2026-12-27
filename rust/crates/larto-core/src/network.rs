@@ -151,6 +151,8 @@ pub fn connectivity() -> std::collections::BTreeMap<&'static str, Connectivity> 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Snapshot {
+    #[serde(default)]
+    include_clock: bool,
     now_ms: u64,
     observations: Vec<Observation>,
 }
@@ -352,6 +354,8 @@ fn timeline(rows: &mut [Row]) -> (Timeline, Vec<PeakWindow>) {
 
 #[derive(Serialize, Debug)]
 pub struct Analysis {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    clock: Option<LiveClock>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     navigations: Vec<Navigation>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -584,7 +588,58 @@ fn navigation_groups(observations: &[Observation], rows: &[Row]) -> Option<Vec<N
     Some(groups.into_values().collect())
 }
 
+/// Once every real event precedes the sample, the open intervals share
+/// a single moving end. A new webRequest event invalidates the entire plan.
+#[derive(Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct LiveClock {
+    at_ms: u64,
+    pending: Vec<usize>,
+    chain_rows: Vec<usize>,
+    extend_peak: bool,
+}
+
 impl Snapshot {
+    fn clock(&self, chains: &[RedirectChain], peak: usize) -> Option<LiveClock> {
+        if !self.include_clock || self.now_ms > (1 << 53) - 1 {
+            return None;
+        }
+        let mut pending = Vec::new();
+        for (i, row) in self.observations.iter().enumerate() {
+            if row.start_ms >= self.now_ms
+                || [row.sent_ms, row.response_ms, row.end_ms]
+                    .into_iter()
+                    .flatten()
+                    .any(|t| t >= self.now_ms)
+            {
+                return None;
+            }
+            if row.end_ms.is_none() {
+                pending.push(i);
+            }
+        }
+        if pending.is_empty() {
+            return None;
+        }
+        // The UI displays the same chain duration on every hop.
+        let chain_rows = chains
+            .iter()
+            .filter(|c| {
+                c.span_ms.is_some()
+                    && c.members
+                        .last()
+                        .is_some_and(|&i| self.observations[i].end_ms.is_none())
+            })
+            .flat_map(|c| c.members.iter().copied())
+            .collect();
+        Some(LiveClock {
+            at_ms: self.now_ms,
+            extend_peak: pending.len() > 1 && pending.len() == peak,
+            pending,
+            chain_rows,
+        })
+    }
+
     pub fn analyze(self) -> Option<Analysis> {
         if self.observations.len() > 300 {
             return None;
@@ -622,6 +677,7 @@ impl Snapshot {
         }
         let (timeline, peaks) = timeline(&mut rows);
         Some(Analysis {
+            clock: self.clock(&chains, timeline.peak),
             navigations: navigation_groups(&self.observations, &rows)?,
             series: path_series(&self.observations, &rows)?,
             chains,
@@ -705,6 +761,60 @@ mod tests {
     }
 
     #[test]
+    fn only_advance_past_the_last_real_event() {
+        let sample = |now_ms, include_clock| {
+            Snapshot {
+                include_clock,
+                now_ms,
+                observations: vec![
+                    Observation {
+                        start_ms: 1,
+                        end_ms: Some(3),
+                        sent_ms: None,
+                        response_ms: None,
+                        redirect: true,
+                        status: Some(302),
+                        ..timed_request()
+                    },
+                    Observation {
+                        start_ms: 5,
+                        sent_ms: Some(8),
+                        response_ms: None,
+                        end_ms: None,
+                        status: None,
+                        ..timed_request()
+                    },
+                    Observation {
+                        start_ms: 4,
+                        sent_ms: Some(6),
+                        response_ms: Some(9),
+                        end_ms: None,
+                        status: None,
+                        redirect_from: Some(0),
+                        ..timed_request()
+                    },
+                ],
+            }
+            .analyze()
+            .unwrap()
+            .clock
+        };
+        assert_eq!(sample(2000, false), None);
+        assert_eq!(sample(9, true), None);
+        assert_eq!(sample(3, true), None);
+        assert_eq!(sample(u64::MAX, true), None);
+        assert_eq!(
+            sample(10, true),
+            Some(LiveClock {
+                at_ms: 10,
+                pending: vec![1, 2],
+                chain_rows: vec![0, 2],
+                extend_peak: true
+            })
+        );
+    }
+
+    #[test]
     fn path_comparisons_are_ordered_and_ignore_unfinished_durations() {
         let sample = |from, start, end, status, error: Option<&str>| Observation {
             series_from: from,
@@ -715,6 +825,7 @@ mod tests {
             ..timed_request()
         };
         let batch = Snapshot {
+            include_clock: false,
             now_ms: 5000,
             observations: vec![
                 sample(None, 15, Some(35), 503, None),
@@ -747,6 +858,7 @@ mod tests {
     fn invalid_path_references_are_rejected() {
         for (second, third) in [(1, 0), (7, 0), (0, 1)] {
             let batch = Snapshot {
+                include_clock: false,
                 now_ms: 2000,
                 observations: vec![
                     timed_request(),
@@ -771,6 +883,7 @@ mod tests {
         redirect.navigation_from = Some(1);
         redirect.status = Some(302);
         let snapshot = Snapshot {
+            include_clock: false,
             now_ms: 1300,
             observations: vec![
                 timed_request(),
@@ -826,6 +939,7 @@ mod tests {
             ],
         ] {
             assert!(Snapshot {
+                include_clock: false,
                 now_ms: 1400,
                 observations
             }
@@ -917,6 +1031,7 @@ mod tests {
     #[test]
     fn phases_drop_unreliable_boundaries_without_losing_total_duration() {
         let result = Snapshot {
+            include_clock: false,
             now_ms: 1600,
             observations: vec![
                 Observation {
@@ -971,6 +1086,7 @@ mod tests {
             error: None,
         };
         let result = Snapshot {
+            include_clock: false,
             now_ms: 900,
             observations: vec![
                 sample(800, None),
@@ -1004,6 +1120,7 @@ mod tests {
             }]
         );
         let batch = Snapshot {
+            include_clock: false,
             now_ms: u64::MAX,
             observations: (0..300).map(|_| sample(0, None)).collect(),
         }
@@ -1041,6 +1158,7 @@ mod tests {
             ..timed_request()
         };
         let result = Snapshot {
+            include_clock: false,
             now_ms: 40,
             observations: vec![
                 span(8, Some(30)),
@@ -1125,6 +1243,7 @@ mod tests {
             cached: status == Some(304),
         };
         let result = Snapshot {
+            include_clock: false,
             now_ms: 1100,
             observations: vec![
                 row(None, None, None, false),

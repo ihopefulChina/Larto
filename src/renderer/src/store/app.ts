@@ -116,11 +116,11 @@ interface AppState {
   info: AppInfo | null
   debugTab: Settings['startupPanel']
   focusJsapiMethod: string | { event: string }
-  focusNetworkFailure: boolean
+  networkTarget: 'failure' | 'sockets' | null
   fileQuota: 'temporary' | 'saved' | null
   openFileQuota: (group: 'temporary' | 'saved') => void
   openQuickActions: () => void
-  openNetwork: (failure?: boolean) => void
+  openNetwork: (target?: 'failure' | 'sockets') => void
   modal: ModalId
   bookmarkTarget: string
   settingsStart: SettingsStart
@@ -190,7 +190,7 @@ export const useApp = create<AppState>((set, get) => ({
   info: null,
   debugTab: 'devtools',
   focusJsapiMethod: '',
-  focusNetworkFailure: false,
+  networkTarget: null,
   fileQuota: null,
   openFileQuota(group) {
     if (get().consent) return
@@ -199,10 +199,10 @@ export const useApp = create<AppState>((set, get) => ({
   openQuickActions() {
     if (!get().modal) get().openModal('quick')
   },
-  openNetwork(failure = false) {
+  openNetwork(target) {
     if (get().modal) return
-    if (get().settings.showDevTools) set({ debugTab: 'network', focusNetworkFailure: failure })
-    else set({ modal: 'network', focusNetworkFailure: failure })
+    if (get().settings.showDevTools) set({ debugTab: 'network', networkTarget: target ?? null })
+    else set({ modal: 'network', networkTarget: target ?? null })
   },
   modal: null,
   bookmarkTarget: '',
@@ -509,7 +509,7 @@ export function useCoversDevTools(open: boolean, ref: RefObject<HTMLElement | nu
  */
 export async function revealTab(tab: AppState['debugTab']) {
   const app = useApp.getState()
-  useApp.setState({ debugTab: tab, focusNetworkFailure: false })
+  useApp.setState({ debugTab: tab, networkTarget: null })
   if (!app.settings.showDevTools) {
     try {
       await app.setSetting('showDevTools', true)

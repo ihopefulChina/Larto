@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { NetworkEntry, NetworkPeak, NetworkNavigation } from '@shared/network'
 import { selectionStats, type SelectionReport } from '@shared/network-selection'
+import { selectionSample, advanceSelection } from '@shared/network-clock'
 import type { NavigationScope } from '@/lib/network-view'
 import { queryFields, queryStates, setQueryField, type QueryField } from '@/lib/network-query'
 import { invoke } from '@/lib/bridge'
@@ -154,12 +155,14 @@ export function NetworkBuilder({
 
 export function SelectionTotals({
   rows,
+  advancedMs,
   total,
   inspect,
   active
 }: {
   rows: NetworkEntry[]
   total: number
+  advancedMs: number
   inspect: (peaks: NetworkPeak[]) => void
   active: boolean
 }) {
@@ -168,12 +171,9 @@ export function SelectionTotals({
   const [report, setReport] = useState<{ key: string; data: SelectionReport }>()
   // Local matching is immediate. A late reply may only replace the exact same
   // timing sample, including after a pause, a new query or a live refresh.
-  const samples = useMemo(
-    () => rows.map(({ offsetMs, durationMs, state }) => ({ offsetMs, durationMs, state })),
-    [rows]
-  )
+  const samples = useMemo(() => selectionSample(rows, advancedMs), [rows, advancedMs])
   const key = JSON.stringify(samples)
-  const local = useMemo(() => selectionStats(samples), [samples])
+  const local = useMemo(() => selectionStats(samples), [key])
   useEffect(() => {
     if (!active || !samples.length) return
     let current = true
@@ -192,7 +192,10 @@ export function SelectionTotals({
     }
   }, [key, active])
   const result = report?.key === key ? report.data : undefined
-  const { timeline, peaks, complete, failed, pending, medianMs, p95Ms } = result?.stats ?? local
+  const { timeline, peaks, complete, failed, pending, medianMs, p95Ms } = advanceSelection(
+    result?.stats ?? local,
+    advancedMs
+  )
   return (
     <section
       className="networkSubset"

@@ -1,0 +1,340 @@
+.socketOpen {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--command);
+  background: var(--command-bg);
+  padding: 3px 6px;
+  font-weight: 500;
+  border-radius: 4px;
+}
+.socketOpen:hover {
+  text-decoration: underline;
+}
+.socketDot {
+  display: inline-block;
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--danger);
+}
+.socketView {
+  container-type: inline-size;
+}
+.socketView .networkActions strong {
+  margin-right: auto;
+  font-weight: 600;
+}
+.socketRecord {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.socketRecord[aria-pressed='true'] .socketDot {
+  border-radius: 1px;
+}
+.socketOption,
+.socketHint,
+.socketFoot,
+.socketWarning {
+  padding: 7px 10px;
+  font-size: 11px;
+  color: var(--fg-secondary);
+  overflow-wrap: anywhere;
+}
+.socketOption {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  border-bottom: 1px solid var(--border);
+}
+.socketOption label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--fg);
+}
+.socketOption input {
+  margin: 0;
+  accent-color: var(--command);
+}
+.socketOption span,
+.socketWarning {
+  color: var(--net-warn);
+}
+.socketEmpty {
+  margin: auto;
+  max-width: 370px;
+  text-align: center;
+  padding: 24px 18px;
+  line-height: 1.65;
+}
+.socketEmpty strong {
+  font-size: 14px;
+  font-weight: 600;
+}
+.socketEmpty p {
+  color: var(--fg-secondary);
+  margin: 8px 0;
+}
+.socketFoot,
+.socketHint,
+.socketPreview {
+  border-top: 1px solid var(--border);
+}
+.socketBody {
+  display: flex;
+  flex: 1;
+  min-height: 260px;
+}
+.socketConnections {
+  width: clamp(154px, 27%, 260px);
+  overflow: auto;
+  border-right: 1px solid var(--border);
+  background: var(--bg-panel);
+}
+.socketConnections strong {
+  color: var(--fg-secondary);
+  font-size: 11px;
+  padding: 9px 10px;
+  display: block;
+}
+.socketConnections button {
+  width: 100%;
+  text-align: left;
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--border);
+}
+.socketConnections small {
+  display: block;
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--fg-secondary);
+}
+.socketConnections span,
+.socketAddress {
+  white-space: nowrap;
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font: 12px var(--mono);
+}
+.socketAddress {
+  margin: 11px 10px 6px;
+  user-select: text;
+  flex: none;
+}
+.socketStream {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+.socketSelect {
+  display: none;
+}
+.socketStats {
+  padding: 0 10px 4px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 12px;
+  color: var(--fg-secondary);
+  font-size: 11px;
+}
+.socketStats strong {
+  font-weight: 600;
+}
+.socketView [data-state='error'] {
+  color: var(--net-error);
+}
+.socketView [data-state='open'],
+.socketView [data-direction='received'] span:first-child {
+  color: var(--command);
+}
+.socketView [data-direction='sent'] span:first-child {
+  color: color-mix(in srgb, var(--accent) 70%, var(--fg));
+}
+.socketView .networkTabs {
+  border-top: 1px solid var(--border);
+  padding: 4px;
+}
+.socketView .socketLatest {
+  margin-left: auto;
+  color: var(--command);
+}
+.socketRows {
+  overflow: auto;
+  flex: 1;
+  min-height: 74px;
+}
+.socketGrid {
+  display: grid;
+  align-items: center;
+  gap: 5px;
+  grid-template-columns: 1.1fr 1fr 1.25fr 1.5fr 1.3fr;
+  width: 100%;
+  min-height: 27px;
+  text-align: right;
+  padding: 5px 10px;
+  font-size: 12px;
+  border-bottom: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.socketGrid span:nth-child(-n + 2) {
+  text-align: left;
+}
+.socketHead {
+  color: var(--fg-secondary);
+  font-size: 11px;
+  background: var(--strip);
+  border-top: 1px solid var(--border);
+}
+.socketConnections button:hover,
+.socketRows button:hover {
+  background: var(--bg-hover);
+}
+.socketBody button[aria-pressed='true'] {
+  background: var(--command-bg);
+}
+.socketRows button[aria-pressed='true'],
+.socketConnections button[aria-pressed='true'] {
+  box-shadow: inset 2px 0 var(--command);
+}
+.socketPreview {
+  min-height: 66px;
+  max-height: 38%;
+  overflow: auto;
+  background: var(--strip);
+}
+.socketPreview div {
+  position: sticky;
+  top: 0;
+  background: var(--bg-panel);
+  padding: 6px 10px;
+  display: flex;
+  justify-content: space-between;
+  color: var(--fg-secondary);
+}
+.socketPreview button {
+  color: var(--command);
+}
+.socketPreview pre {
+  font: 12px/1.6 var(--mono);
+  padding: 8px 10px;
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+@container (max-width:555px) {
+  .socketConnections,
+  .socketAddress {
+    display: none;
+  }
+  .socketSelect {
+    display: block;
+    min-width: 0;
+    margin: 8px;
+    background: var(--bg-url);
+    padding: 4px;
+    border: 1px solid var(--url-border);
+    border-radius: 4px;
+    text-overflow: ellipsis;
+  }
+  .socketGrid {
+    font-size: 11px;
+    grid-template-columns: 69px 1fr 1fr 1.28fr 1.12fr;
+    padding-inline: 6px;
+    gap: 3px;
+  }
+}
+
+/* A recording can outlive the entire dock. Mark the existing network icon
+   without growing the compact toolbar row or changing its width estimate. */
+.toolBar-actions > button[data-network] {
+  position: relative;
+}
+.toolBar-actions > button[data-network] .socketDot {
+  position: absolute;
+  top: 4px;
+  left: calc(50% + 6px);
+  box-shadow: 0 0 0 2px var(--bg-toolbar);
+}
+.networkMenu .socketStop {
+  gap: 8px;
+}
+
+.socketFilters {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 87px 80px;
+  padding: 0 9px 6px;
+  gap: 6px;
+}
+.socketFilters :is(select, input) {
+  min-width: 0;
+  width: 100%;
+  height: 25px;
+  padding: 0 6px;
+  font-size: 12px;
+  border: 1px solid var(--url-border);
+  border-radius: 4px;
+  background: var(--bg-url);
+}
+.socketFilters input::placeholder {
+  color: var(--fg-secondary);
+}
+.socketFilters input:disabled {
+  opacity: 0.72;
+  cursor: default;
+}
+.socketMatches {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  flex-wrap: wrap;
+  padding: 0 9px 5px;
+  font-size: 11px;
+  color: var(--fg-secondary);
+}
+.socketMatches button {
+  padding: 3px 6px;
+  border-radius: 4px;
+  color: var(--command);
+  font-size: 12px;
+}
+.socketMatches button:enabled:hover {
+  background: var(--command-bg);
+}
+.socketMatches button:disabled {
+  opacity: 0.45;
+}
+.socketMatches .socketReset {
+  margin-left: auto;
+}
+.socketMatches .socketCoverage {
+  width: 100%;
+  color: var(--net-warn);
+}
+.socketPreview mark {
+  color: var(--fg);
+  background: color-mix(in srgb, var(--warn) 38%, transparent);
+  border-radius: 2px;
+}
+@container (max-width:380px) {
+  .socketFilters {
+    grid-template-columns: minmax(0, 1fr) 77px 70px;
+    gap: 4px;
+    padding-inline: 6px;
+  }
+  .socketFilters :is(select, input) {
+    padding-inline: 4px;
+    font-size: 11px;
+  }
+  .socketMatches {
+    padding-inline: 6px;
+  }
+}

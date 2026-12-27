@@ -28,6 +28,8 @@ import { invoke, on } from '@/lib/bridge'
 import { useApp, useT } from '@/store/app'
 import { BackIcon } from './icons'
 import { ActivityRecord } from './ActivityRecord'
+import { ActivityShare } from './ActivityShare'
+import { activityDraft, type ActivityDraft, type ActivityFilter } from '@/lib/activity-summary'
 
 const ActivityContext = createContext<
   ((row: ActivityTarget, button: HTMLButtonElement) => void) | null
@@ -58,7 +60,7 @@ export function ActivityScope({ children }: { children: (reading: boolean) => Re
   // over any snapshot left open on the destination tab.
   const requested = useApp(
     (s) =>
-      (target?.source === 'network' && s.focusNetworkFailure) ||
+      (target?.source === 'network' && !!s.networkTarget) ||
       (target?.source === 'jsapi' && !!s.focusJsapiMethod)
   )
   useLayoutEffect(() => {
@@ -98,6 +100,15 @@ function ActivityPanel({ target, close }: { target: ActivityTarget; close: () =>
   const [data, setData] = useState<ActivitySnapshot | null>()
   const [radius, setRadius] = useState(2000)
   const [expanded, setExpanded] = useState(false)
+  const [draft, setDraft] = useState<ActivityDraft>()
+  const shareButton = useRef<HTMLButtonElement>(null)
+  const sharing = useRef(false)
+  const goBack = () => (draft ? setDraft(undefined) : close())
+  useLayoutEffect(() => {
+    if (draft) back.current?.focus()
+    else if (sharing.current) shareButton.current?.focus({ preventScroll: true })
+    sharing.current = !!draft
+  }, [draft])
   const list = useRef<HTMLDivElement>(null)
   function showRecord(open: boolean) {
     setExpanded(open)
@@ -113,6 +124,7 @@ function ActivityPanel({ target, close }: { target: ActivityTarget; close: () =>
       live = false
       setData(null)
       setExpanded(false)
+      setDraft(undefined)
       if (back.current?.closest('.activityPanel')?.contains(document.activeElement))
         back.current.focus()
     }
@@ -151,8 +163,8 @@ function ActivityPanel({ target, close }: { target: ActivityTarget; close: () =>
         if (e.key !== 'Escape' || e.nativeEvent.isComposing || e.keyCode === 229) return
         e.stopPropagation()
         e.preventDefault()
-        if (expanded) showRecord(false)
-        else close()
+        if (!draft && expanded) showRecord(false)
+        else goBack()
       }}
     >
       <div className="activityHead">
@@ -160,14 +172,14 @@ function ActivityPanel({ target, close }: { target: ActivityTarget; close: () =>
           ref={back}
           className="activityBack"
           type="button"
-          onClick={close}
+          onClick={goBack}
           title={t('activity.back') + ' (Esc)'}
           aria-label={t('activity.back')}
         >
           <BackIcon aria-hidden />
         </button>
-        <strong>{t('activity.title')}</strong>
-        {data && (
+        <strong>{t(draft ? 'activity.share' : 'activity.title')}</strong>
+        {data && !draft && (
           <>
             <span>{t('activity.frozen')}</span>
             <select
@@ -185,13 +197,20 @@ function ActivityPanel({ target, close }: { target: ActivityTarget; close: () =>
         )}
       </div>
       {data ? (
-        <ActivityTable
-          data={data}
-          radius={radius}
-          list={list}
-          expanded={expanded}
-          showRecord={showRecord}
-        />
+        <>
+          <div className="activityContent" hidden={!!draft}>
+            <ActivityTable
+              data={data}
+              radius={radius}
+              list={list}
+              expanded={expanded}
+              showRecord={showRecord}
+              shareButton={shareButton}
+              share={setDraft}
+            />
+          </div>
+          {draft && <ActivityShare draft={draft} />}
+        </>
       ) : (
         <p className="activityEmpty" role="status">
           {t(data === null ? 'activity.expired' : 'activity.loading')}
@@ -206,20 +225,22 @@ function clock(at: number) {
   return d.toTimeString().slice(0, 8) + '.' + String(d.getMilliseconds()).padStart(3, '0')
 }
 
-type Filter = 'all' | 'problems' | ActivitySource
-
 function ActivityTable({
   data,
   radius,
   list,
   expanded,
-  showRecord
+  showRecord,
+  shareButton,
+  share
 }: {
   data: ActivitySnapshot
   radius: number
   list: React.RefObject<HTMLDivElement | null>
   expanded: boolean
   showRecord: (open: boolean) => void
+  shareButton: React.RefObject<HTMLButtonElement | null>
+  share: (draft: ActivityDraft) => void
 }) {
   const t = useT()
   const { items, anchor } = data
@@ -227,7 +248,7 @@ function ActivityTable({
   const reference = items[base]!
   const [end, setEnd] = useState(() => hasEnd(reference))
   const center = reference.at + (end ? reference.durationMs : 0)
-  const [filter, setFilter] = useState<Filter>('all')
+  const [filter, setFilter] = useState<ActivityFilter>('all')
   const [selected, setSelected] = useState(base)
   const [analysis, setAnalysis] = useState<{ center: number; report: ActivityReport }>()
   const sourceName = (source: ActivitySource) =>
@@ -284,7 +305,7 @@ function ActivityTable({
     }
     activeRow.current?.scrollIntoView({ block: 'nearest' })
   }, [index, filter, radius, base, center, expanded, range])
-  const chip = (key: Filter, title: string, count: number) => (
+  const chip = (key: ActivityFilter, title: string, count: number) => (
     <button
       key={key}
       data-filter={key}
@@ -473,8 +494,23 @@ function ActivityTable({
         </div>
       )}
       <div className="activityFoot">
-        {t('activity.hint')}
-        {data.omitted > 0 && ' · ' + t('activity.omitted') + ' ' + data.omitted}
+        <span>
+          {t('activity.hint')}
+          {data.omitted > 0 && ' · ' + t('activity.omitted') + ' ' + data.omitted}
+        </span>
+        <button
+          type="button"
+          className="activityShareOpen"
+          ref={shareButton}
+          disabled={index === undefined}
+          title={t('activity.shareHint')}
+          onClick={() => {
+            if (index !== undefined)
+              share(activityDraft(data, rows, index, base, end, radius, filter))
+          }}
+        >
+          {t('activity.share')}
+        </button>
       </div>
     </>
   )

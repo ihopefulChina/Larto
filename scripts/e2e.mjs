@@ -1710,6 +1710,10 @@ try {
     )
   )
   check(
+    'nearby activity copies only the filtered redacted preview and drops late results on clear',
+    shellTest.includes('activity-summary-verified ' + engine)
+  )
+  check(
     'repeat log navigation, context, search counts and exact clipboard timestamp',
     shellTest.includes('console-occurrences-verified')
   )
@@ -1809,6 +1813,18 @@ try {
     'request timing distinguishes header delays, slow bodies, redirects and paused streams',
     shellTest.includes('network-dock-phases-verified') &&
       shellTest.includes('network-stream-phases-verified')
+  )
+  check(
+    'pending requests update wait and receive times without resending the waterfall or repeating filtered analysis',
+    shellTest.includes('network-clock-verified')
+  )
+  check(
+    'WebSocket recording isolates message previews, measures text and binary traffic and coexists with DevTools',
+    shellTest.includes('socket-verified ' + engine)
+  )
+  check(
+    'WebSocket search, retained selection, type and minimum size filters',
+    shellTest.includes('socket-search-verified ' + engine)
   )
   check(
     'network waterfall, keyboard navigation, hidden snapshots and identity isolation',

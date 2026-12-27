@@ -1,8 +1,15 @@
 import type { ProxyInspection } from './proxy'
 import type { PageTiming } from './network'
 import type { OriginReport, OriginSample } from './network-origins'
-import type { ActivityReport, ActivitySample } from './activity'
+import type {
+  ActivityReport,
+  ActivitySample,
+  ActivitySelection,
+  ActivitySummaryReport
+} from './activity'
 import type { CallSample, CallSummary } from './jsapi-summary'
+import type { SocketFilter, SocketPreview, SocketSnapshot } from './sockets'
+import type { NetworkCursor, NetworkRefresh } from './network-clock'
 import type { SelectionReport } from './network-selection'
 import type { ToolbarPlan } from './toolbar'
 import type { FitSteps } from './auto-fit'
@@ -433,14 +440,21 @@ export interface IpcRequests {
   'network:limitPresets': [[], LimitPresets]
   'network:loadIssue': [[code: string], NetworkIssue | null]
   'network:timing': [[id: number, documentId: string], PageTiming | null]
+  'sockets:start': [[id: number, documentId: string, text: boolean], boolean]
+  'sockets:stop': [[], void]
+  'sockets:clear': [[], void]
+  'sockets:read': [[since?: number, filter?: SocketFilter], SocketSnapshot | null]
+  'sockets:preview': [[id: number], SocketPreview | null]
   'network:read': [[], NetworkReport]
   'network:record': [[id: number, at: number], NetworkEntry | null]
+  'network:watch': [[cursor?: NetworkCursor], NetworkRefresh | null]
   'network:poll': [
     [since?: number],
     { revision: number; report: NetworkReport; baseline?: NetworkBaseline } | null
   ]
   'network:origins': [[groups: OriginSample[][]], OriginReport]
   'activity:timeline': [[events: ActivitySample[]], ActivityReport]
+  'activity:summary': [[input: ActivitySelection], ActivitySummaryReport]
   'network:selection': [[rows: OriginSample[]], SelectionReport]
   'network:mark': [[], NetworkBaseline | null]
   'network:unmark': [[id: number], boolean]
@@ -480,6 +494,7 @@ export type IpcResult<C extends IpcRequestChannel> = IpcRequests[C][1]
 
 /** event channel → payload */
 export interface IpcEvents {
+  'sockets:recording': boolean
   'network:cleared': undefined
   'console:changed': ConsoleStatus
   'network:preparation': NetworkPreparation
